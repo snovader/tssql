@@ -1,0 +1,156 @@
+# tssql
+
+The runtime of `.tssql` files: a `sql` tag that builds a parameterized
+statement, adapters that run it with Kysely, pg or postgres.js, and the ways to
+run and publish `.tssql` files.
+
+A `.tssql` file is a TypeScript module. The content mapper types its `sql`
+templates from the database; at run time a query is a plain `{ text, values }`
+with `$1`, `$2`, … placeholders. Running a `.tssql` file only needs its types
+stripped.
+
+Requires Node.js 24 or later. Only Node 26 is tested.
+
+## Exports
+
+| Import            | What it is                                                  | Needs      |
+| ----------------- | ----------------------------------------------------------- | ---------- |
+| `tssql`           | `sql`, `sql.fragment`, `isFragment`, and the `Query` types  |            |
+| `tssql/kysely`    | `compile(query)` and `execute(db, query)`                   | `kysely`   |
+| `tssql/pg`        | `prepared(query)`, `run(client, query)` and `statementName` | `pg`       |
+| `tssql/postgres`  | `run(sql, query)`                                           | `postgres` |
+| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports |            |
+| `tssql/vite`      | `tssql()`, a Vite plugin                                    | `vite` 8   |
+| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries             |            |
+
+The drivers and Vite are optional peer dependencies. The package has no
+dependencies of its own.
+
+## Drivers
+
+```ts
+import { execute } from 'tssql/kysely';
+import { run } from 'tssql/pg';
+import { activeUsers } from './queries.tssql';
+
+// Kysely: a Kysely instance or a transaction
+const rows = await execute(db, activeUsers(true));
+
+// pg: a Client, Pool or PoolClient. pg prepares the statement on the server
+// under a name derived from its text.
+const rows2 = await run(pool, activeUsers(true));
+```
+
+`tssql/postgres`'s `run(sql, query)` takes a postgres.js `sql`, a reserved
+connection or a transaction, and runs the query as a prepared statement.
+
+pg and postgres.js keep a prepared statement for each text on each connection
+until it closes. A query whose text varies, such as one that splices a fragment
+per item of a list, prepares a statement for every length it's run with. Pass
+the list as one value instead: `where id = any(${ids})`.
+
+## Running `.tssql` files
+
+### Node
+
+```sh
+node --import tssql/register main.ts
+```
+
+The hook hands `.tssql` files to Node's own type stripping, which also strips
+`main.ts`. Stack traces show the `.tssql` file's own lines and columns, since
+Node replaces types with spaces.
+
+The hook loads the source through the hooks registered before it, which may
+serve or change it. It works under `--no-strip-types` as well, such as beside
+the TypeScript hook of `@snovader/node-hooks`:
+
+```sh
+node --no-strip-types --import @snovader/node-hooks/register --import tssql/register main.ts
+```
+
+Node doesn't strip types inside `node_modules`, so a library publishes the
+JavaScript of its `.tssql` files ([below](#publishing-a-library)).
+
+### Vite
+
+```ts
+// vite.config.ts
+import { defineConfig } from 'vite';
+import { tssql } from 'tssql/vite';
+
+export default defineConfig({ plugins: [tssql()] });
+```
+
+The plugin compiles `.tssql` files with Vite's own TypeScript transform, in the
+dev server and in builds.
+
+### esbuild
+
+No plugin: tell esbuild that `.tssql` files are TypeScript.
+
+```js
+await esbuild.build({
+    entryPoints: ['src/main.ts'],
+    bundle: true,
+    loader: { '.tssql': 'ts' }
+});
+```
+
+### rolldown
+
+No plugin either:
+
+```js
+export default defineConfig({
+    input: 'src/main.ts',
+    moduleTypes: { '.tssql': 'ts' }
+});
+```
+
+## Publishing a library
+
+The content mapper tells `tsc` that a `.tssql` file's output is `.js`. So `tsc`
+emits `queries.d.ts` for `queries.tssql`, and rewrites imports of
+`./queries.tssql` to `./queries.js`, but writes no `queries.js`, as it writes no
+JavaScript for a mapped file. `tssql strip` writes it:
+
+```json
+{
+    "type": "module",
+    "scripts": {
+        "build": "tsc && tssql strip src dist"
+    }
+}
+```
+
+`tssql strip <rootDir> <outDir>` writes the JavaScript of each `.tssql` file
+under `rootDir` to the same path under `outDir`, with `.js` for `.tssql`, as
+`tsc` does for `.ts` files with `rewriteRelativeImportExtensions`:
+
+- It strips types with Node's own type stripping, as `tssql/register` does, so
+  syntax that needs more than stripping, such as an `enum`, fails in both.
+- It rewrites relative imports of `.ts`, `.tsx`, `.mts`, `.cts` and `.tssql`
+  files to `.js`, `.js`, `.mjs`, `.cjs` and `.js`, but not of declarations. A
+  dynamic import whose argument isn't a string literal, such as
+  ``import(`./${name}.ts`)``, stays as it is, where `tsc` would rewrite it at
+  run time with a helper.
+- Lines and columns stay those of the `.tssql` file, except on a rewritten
+  import, so the output needs no source map.
+- It writes ES modules, and fails where a package.json above `outDir` has a
+  `type` other than `module`, as Node would load them as CommonJS. Without a
+  `type`, Node detects their syntax.
+- It fails where `tsc` writes the same file for another one, such as
+  `queries.ts` beside `queries.tssql`.
+- It checks and strips every file before it writes any.
+
+Pass `tsc`'s `rootDir` and `outDir`. It skips `node_modules` and hidden
+directories, and follows symbolic links.
+
+## Developing
+
+`yarn build` bundles the package into `dist/` with rolldown and writes the
+declarations with `tsc`. The exports of `package.json` name the source, and
+those of its `publishConfig` name `dist/`, which `yarn pack` and
+`yarn npm publish` use; npm would pack the source's, so `prepack` refuses any
+package manager but Yarn.
