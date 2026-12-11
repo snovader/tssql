@@ -10,7 +10,8 @@
         "packages/*/source",
         "packages/*/test"
     ],
-    // Projects that the tests build and run, which import `.tssql` files
-    // that TypeScript can't resolve without the content mapper
+    // A package's test fixtures are projects of their own, which its tests
+    // build and run: they import `.tssql` files that TypeScript can't resolve
+    // without the content mapper, and some have errors on purpose
     "exclude": ["packages/*/test/fixtures"]
 }

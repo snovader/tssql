@@ -1,0 +1,3 @@
+import { sql } from "tssql";
+
+export const one = () => sql`select 1 as one`;

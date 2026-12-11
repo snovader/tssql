@@ -1,0 +1,210 @@
+// The mapper as an editor sees it: `tsc --lsp --stdio`, driven the way VS Code
+// drives it
+import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
+import { fixtures, linkMapper, tscBin } from './helpers.ts';
+
+interface Position {
+    line: number;
+    character: number;
+}
+
+interface Message {
+    id?: number;
+    method?: string;
+    params?: { items?: unknown[] };
+    result?: unknown;
+    error?: unknown;
+}
+
+class Client {
+    readonly #server: ChildProcess;
+    readonly #pending = new Map<number, (message: Message) => void>();
+    #seq = 0;
+    #buffer = Buffer.alloc(0);
+
+    constructor(cwd: string) {
+        const env = { ...process.env };
+        delete env.DATABASE_URL;
+        this.#server = spawn(tscBin, ['--lsp', '--stdio'], {
+            cwd,
+            env,
+            stdio: ['pipe', 'pipe', 'ignore']
+        });
+        this.#server.stdout?.on('data', (chunk: Buffer) => {
+            this.#read(chunk);
+        });
+    }
+
+    #write(message: object): void {
+        const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }));
+        this.#server.stdin?.write(`Content-Length: ${body.length}\r\n\r\n`);
+        this.#server.stdin?.write(body);
+    }
+
+    #read(chunk: Buffer): void {
+        this.#buffer = Buffer.concat([this.#buffer, chunk]);
+        for (;;) {
+            const end = this.#buffer.indexOf('\r\n\r\n');
+            if (end === -1) {
+                return;
+            }
+            const length = Number(
+                /Content-Length: (\d+)/i.exec(this.#buffer.subarray(0, end).toString())?.[1]
+            );
+            if (this.#buffer.length < end + 4 + length) {
+                return;
+            }
+            const message = JSON.parse(
+                this.#buffer.subarray(end + 4, end + 4 + length).toString()
+            ) as Message;
+            this.#buffer = this.#buffer.subarray(end + 4 + length);
+            const pending = message.id === undefined ? undefined : this.#pending.get(message.id);
+            if (pending && message.id !== undefined) {
+                pending(message);
+                this.#pending.delete(message.id);
+            } else if (message.id !== undefined && message.method) {
+                // Requests from the server (configuration, capability
+                // registration) get empty answers
+                this.#write({
+                    id: message.id,
+                    result:
+                        message.method === 'workspace/configuration'
+                            ? (message.params?.items ?? []).map(() => null)
+                            : null
+                });
+            }
+        }
+    }
+
+    request<T>(method: string, params: object): Promise<T> {
+        const id = ++this.#seq;
+        this.#write({ id, method, params });
+        return new Promise(done => {
+            this.#pending.set(id, m => {
+                done((m.result ?? m.error) as T);
+            });
+        });
+    }
+
+    notify(method: string, params: object): void {
+        this.#write({ method, params });
+    }
+
+    async close(): Promise<void> {
+        await this.request('shutdown', {});
+        this.notify('exit', {});
+        this.#server.kill();
+    }
+}
+
+let client: Client;
+const project = join(fixtures, 'basic');
+const uri = (file: string): string => pathToFileURL(join(project, file)).href;
+const text = (file: string): string => readFileSync(join(project, file), 'utf8');
+
+/** The LSP position of `needle` in a text, `delta` characters in */
+function positionIn(t: string, needle: string, delta = 0): Position {
+    const index = t.indexOf(needle);
+    if (index === -1) {
+        throw new Error(`${needle} not found`);
+    }
+    const before = t.slice(0, index + delta);
+    return {
+        line: before.split('\n').length - 1,
+        character: before.length - before.lastIndexOf('\n') - 1
+    };
+}
+
+const position = (file: string, needle: string, delta = 0): Position =>
+    positionIn(text(file), needle, delta);
+
+beforeAll(async () => {
+    linkMapper();
+    client = new Client(project);
+    await client.request('initialize', {
+        processId: process.pid,
+        rootUri: pathToFileURL(project).href,
+        capabilities: { textDocument: { hover: { contentFormat: ['plaintext'] } } },
+        initializationOptions: { runExternalCode: true },
+        // Since 7.1 RC the language server loads a content mapper only from a
+        // node_modules inside an open workspace folder
+        // (microsoft/TypeScript#64837), so the fixtures folder, whose
+        // node_modules links to the mapper, is the workspace
+        workspaceFolders: [{ uri: pathToFileURL(fixtures).href, name: 'fixtures' }]
+    });
+    client.notify('initialized', {});
+    for (const file of ['src/queries.tssql', 'src/main.ts']) {
+        client.notify('textDocument/didOpen', {
+            textDocument: { uri: uri(file), languageId: 'typescript', version: 1, text: text(file) }
+        });
+    }
+});
+
+afterAll(() => client.close());
+
+describe('the language server', () => {
+    it('completes inside a ${} of a .tssql file', async () => {
+        const result = await client.request<{ items?: Array<{ label: string }> }>(
+            'textDocument/completion',
+            {
+                textDocument: { uri: uri('src/queries.tssql') },
+                position: position('src/queries.tssql', '${opts.authorId}', 7)
+            }
+        );
+        const labels = (result.items ?? []).map(i => i.label.replace(/\?$/, ''));
+        expect(labels.toSorted()).toEqual(['authorId', 'search', 'withBody']);
+    });
+
+    it('shows the row the database gave a query on hover', async () => {
+        const result = await client.request<{ contents: { value: string } }>('textDocument/hover', {
+            textDocument: { uri: uri('src/queries.tssql') },
+            position: position('src/queries.tssql', 'getUser', 2)
+        });
+        expect(result.contents.value).toMatch(
+            /function getUser\(id: number\): Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}>/
+        );
+    });
+
+    it('goes to the definition in the .tssql file from a .ts file', async () => {
+        interface Location {
+            uri?: string;
+            targetUri?: string;
+            range?: { start: Position };
+            targetSelectionRange?: { start: Position };
+        }
+        const result = await client.request<Location | Location[]>('textDocument/definition', {
+            textDocument: { uri: uri('src/main.ts') },
+            position: position('src/main.ts', 'getUser,', 2)
+        });
+        const target = Array.isArray(result) ? result[0] : result;
+        expect(target?.uri ?? target?.targetUri).toBe(uri('src/queries.tssql'));
+        expect((target?.range ?? target?.targetSelectionRange)?.start).toEqual(
+            position('src/queries.tssql', 'getUser')
+        );
+    });
+
+    it('reports an edit that breaks a statement where it is', async () => {
+        const broken = text('src/queries.tssql').replace('u.name as author', 'u.nmae as author');
+        client.notify('textDocument/didChange', {
+            textDocument: { uri: uri('src/queries.tssql'), version: 2 },
+            contentChanges: [{ text: broken }]
+        });
+        const result = await client.request<{
+            items: Array<{ source: string; message: string; range: { start: Position } }>;
+        }>('textDocument/diagnostic', { textDocument: { uri: uri('src/queries.tssql') } });
+        expect(
+            result.items.map(d => ({ source: d.source, message: d.message, start: d.range.start }))
+        ).toEqual([
+            {
+                source: 'tssql',
+                message:
+                    'column u.nmae does not exist. Perhaps you meant to reference the column "u.name".',
+                start: positionIn(broken, 'u.nmae')
+            }
+        ]);
+    });
+});

@@ -10,7 +10,8 @@ export default defineConfig({
         '.yarn',
         'packages/*/dist',
         // Projects that the tests build and run, outside the TypeScript
-        // project that gives the type-aware rules their types
+        // project that gives the type-aware rules their types: some have
+        // errors on purpose, and the rules can't run their content mappers
         'packages/*/test/fixtures'
     ]
 });

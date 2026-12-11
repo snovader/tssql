@@ -1,0 +1,287 @@
+// A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag.
+//
+//   sql`select id, name from users where id = ${id}`
+//   sql<{ id: number; name: string }, [number]>`select id, name from users where id = ${id}`
+//
+// Every character of the file maps back verbatim, so hover, completion, rename and go-to-definition
+// work in its TypeScript as in any .ts file, and TypeScript checks each `${value}` against the type
+// the database gave its parameter. Errors the database reports become diagnostics at their place.
+import {
+    Code,
+    SpanMapKind,
+    type Diagnostic,
+    type SpanMapSegment,
+    type TransformResult
+} from './protocol.ts';
+import { report, type SqlErrors } from './report.ts';
+import { scan, type Template, type ValueSlot } from './scan.ts';
+import type { StatementError, StatementTypes, Typer } from './typer.ts';
+import {
+    choicesOf,
+    describePicks,
+    toFile,
+    utf16Offset,
+    variants,
+    type Variant
+} from './variants.ts';
+
+/** Why nothing can type a project's statements, with the code to report it under */
+export interface Unavailable {
+    unavailable: string;
+    code: number;
+}
+
+export interface TransformOptions {
+    modules: string[];
+    maxVariants: number;
+    /** What types statements, or why nothing can */
+    typer: Typer | Unavailable;
+    /** How the statements' errors reach TypeScript */
+    sqlErrors: SqlErrors;
+}
+
+export function identity(source: string): TransformResult {
+    return {
+        text: source,
+        extension: '.ts',
+        mappings: [[0, source.length, 0, source.length, SpanMapKind.Verbatim]]
+    };
+}
+
+export async function transform(
+    source: string,
+    options: TransformOptions
+): Promise<TransformResult> {
+    const scanned = scan(source, options.modules);
+    if (!scanned || scanned.roots.length === 0) {
+        return identity(source);
+    }
+
+    const diagnostics: Diagnostic[] = [];
+    const insertions: Array<{ at: number; text: string }> = [];
+    const assigned = new Set<Template>();
+    const roots = new Set(scanned.roots);
+
+    const tagRange = (t: Template): { start: number; length: number } => ({
+        start: t.node.start,
+        length: t.tagEnd - t.node.start
+    });
+
+    for (const root of scanned.roots) {
+        if ('unavailable' in options.typer) {
+            diagnostics.push({
+                messageText: options.typer.unavailable,
+                ...tagRange(root),
+                code: options.typer.code
+            });
+            continue;
+        }
+        const count = 2 ** choicesOf(root).length;
+        if (count > options.maxVariants) {
+            diagnostics.push({
+                messageText: `This statement has ${count} combinations of optional fragments, more than maxVariants (${options.maxVariants}) allows tssql to check.`,
+                ...tagRange(root),
+                code: Code.TooManyVariants
+            });
+            continue;
+        }
+
+        const rows: string[] = [];
+        const params = new Map<ValueSlot, string>();
+        const failures: Array<{ failure: StatementError; variant: Variant }> =
+            [];
+        let total = 0;
+        for (const variant of variants(root, source)) {
+            total++;
+            const result = await options.typer.statement(variant.text);
+            if (!result.ok) {
+                failures.push({ failure: result, variant });
+                continue;
+            }
+            const row = rowType(result, root, diagnostics);
+            if (!rows.includes(row)) {
+                rows.push(row);
+            }
+            variant.values.forEach((slot, i) => {
+                if (!params.has(slot)) {
+                    params.set(slot, result.params.at(i) ?? 'unknown');
+                }
+            });
+        }
+        if (failures.length > 0) {
+            diagnostics.push(...placeFailures(failures, total, root, source));
+            continue;
+        }
+
+        const row = rows.join(' | ');
+        const assign = (t: Template, isRoot: boolean): void => {
+            // A fragment used by several statements takes its types from the first; a statement used
+            // as a subquery types itself.
+            if (assigned.has(t) || (!isRoot && roots.has(t))) {
+                return;
+            }
+            assigned.add(t);
+            const slots = t.slots.map(s =>
+                s.kind === 'value'
+                    ? (params.get(s) ?? 'unknown')
+                    : `ReturnType<typeof ${t.local}.fragment>`
+            );
+            if (!t.typed) {
+                insertions.push({
+                    at: t.tagEnd,
+                    text:
+                        t.tag === 'fragment'
+                            ? `<[${slots.join(', ')}]>`
+                            : `<${isRoot ? row : 'never'}, [${slots.join(', ')}]>`
+                });
+            }
+            for (const s of t.slots) {
+                if (s.kind === 'fragment') {
+                    assign(s.template, false);
+                }
+                if (s.kind === 'choice') {
+                    s.arms.forEach(a => assign(a, false));
+                }
+            }
+        };
+        assign(root, true);
+    }
+
+    insertions.sort((a, b) => a.at - b.at);
+    let text = '';
+    let from = 0;
+    const mappings: SpanMapSegment[] = [];
+    for (const insertion of insertions) {
+        mappings.push([
+            text.length,
+            insertion.at - from,
+            from,
+            insertion.at - from,
+            SpanMapKind.Verbatim
+        ]);
+        text += source.slice(from, insertion.at) + insertion.text;
+        from = insertion.at;
+    }
+    mappings.push([
+        text.length,
+        source.length - from,
+        from,
+        source.length - from,
+        SpanMapKind.Verbatim
+    ]);
+    text += source.slice(from);
+    return report({ text, mappings }, diagnostics, options.sqlErrors);
+}
+
+const ident = (name: string): string =>
+    /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
+
+/** `{ id: number; name: string }`, or `never` for a statement that returns no rows. */
+function rowType(
+    result: StatementTypes,
+    root: Template,
+    diagnostics: Diagnostic[]
+): string {
+    if (result.columns.length === 0) {
+        return 'never';
+    }
+    const byName = new Map<string, string>();
+    for (const c of result.columns) {
+        if (
+            byName.has(c.name) &&
+            !diagnostics.some(
+                d =>
+                    d.start === root.node.start &&
+                    d.messageText.includes(`'${c.name}'`)
+            )
+        ) {
+            diagnostics.push({
+                messageText: `The column '${c.name}' appears more than once; a row object keeps only the last one. Give the others an alias.`,
+                start: root.node.start,
+                length: root.tagEnd - root.node.start,
+                code: Code.Database
+            });
+        }
+        // Delete first, so the last one also takes the last place, as in the row object.
+        byName.delete(c.name);
+        byName.set(c.name, c.type);
+    }
+    return `{ ${[...byName].map(([name, type]) => `${ident(name)}: ${type}`).join('; ')} }`;
+}
+
+/** One diagnostic per distinct error; one that only some variants hit says which. */
+function placeFailures(
+    failures: Array<{ failure: StatementError; variant: Variant }>,
+    total: number,
+    root: Template,
+    source: string
+): Diagnostic[] {
+    const groups = new Map<
+        string,
+        {
+            diagnostic: Diagnostic;
+            hint?: string;
+            variant: Variant;
+            count: number;
+        }
+    >();
+    for (const { failure, variant } of failures) {
+        let start = root.node.start;
+        let length = root.tagEnd - root.node.start;
+        // "$2" in a message is the second value of this variant; name it as it is written.
+        const valueOf = (n: number): ValueSlot | undefined =>
+            n >= 1 ? variant.values.at(n - 1) : undefined;
+        const written = (slot: ValueSlot): string => {
+            const s = source
+                .slice(slot.node.start, slot.node.end)
+                .replaceAll(/\s+/g, ' ');
+            return `\${${s.length > 40 ? s.slice(0, 39) + '…' : s}}`;
+        };
+        const message = failure.message.replaceAll(/\$(\d+)/g, (m, n) => {
+            const slot = valueOf(Number(n));
+            return slot ? written(slot) : m;
+        });
+        const placed = failure.position
+            ? toFile(variant, utf16Offset(variant.text, failure.position - 1))
+            : undefined;
+        const value =
+            placed?.value ??
+            (() => {
+                const n = /\$(\d+)/.exec(failure.message)?.[1];
+                return n ? valueOf(Number(n)) : undefined;
+            })();
+        if (value) {
+            start = value.node.start;
+            length = value.node.end - value.node.start;
+        } else if (placed) {
+            start = placed.start;
+            length = Math.max(
+                1,
+                /^[\w$."]+/.exec(source.slice(start))?.[0].length ?? 0
+            );
+        }
+        const key = `${start}:${length}:${message}`;
+        const group = groups.get(key);
+        if (group) {
+            group.count++;
+        } else {
+            groups.set(key, {
+                diagnostic: {
+                    messageText: message,
+                    start,
+                    length,
+                    code: Code.Database
+                },
+                ...(failure.hint && { hint: failure.hint }),
+                variant,
+                count: 1
+            });
+        }
+    }
+    return [...groups.values()].map(({ diagnostic, hint, variant, count }) => {
+        const where =
+            count === total ? '' : ` (${describePicks(variant, source)})`;
+        diagnostic.messageText += `${where}${hint ? `. ${hint}` : ''}`;
+        return diagnostic;
+    });
+}
