@@ -48,7 +48,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@electric-sql/pglite@npm:^0.6.3":
+"@electric-sql/pglite@npm:0.6.3, @electric-sql/pglite@npm:^0.6.3":
   version: 0.6.3
   resolution: "@electric-sql/pglite@npm:0.6.3"
   checksum: 10c0/e2f0f3d6eb04793d569008baa2704dc9098370aee9aaf53152c8de4e2407dec8b5693a9629e89104195984a6d13fb52191f701fc1a6e2f44dd41535763b6a1bc
@@ -1167,6 +1167,20 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@tssql/typer@workspace:packages/typer":
+  version: 0.0.0-use.local
+  resolution: "@tssql/typer@workspace:packages/typer"
+  dependencies:
+    "@electric-sql/pglite": "npm:0.6.3"
+    libpg-query: "npm:18.3.0"
+  peerDependencies:
+    "@electric-sql/pglite": 0.6.3
+  peerDependenciesMeta:
+    "@electric-sql/pglite":
+      optional: true
+  languageName: unknown
+  linkType: soft
+
 "@types/chai@npm:^5.2.2":
   version: 5.2.3
   resolution: "@types/chai@npm:5.2.3"
@@ -1624,6 +1638,15 @@ __metadata:
   dependencies:
     "@pgsql/types": "npm:^18.0.0"
   checksum: 10c0/57d07899bd04ac6cf5cacd093212f904c7ee3d54cd53365714918b626c792494311868dfb637363c0c72dbca7d174637bc8844d7ea7fab383ddb6b1f68ed5752
+  languageName: node
+  linkType: hard
+
+"libpg-query@npm:18.3.0":
+  version: 18.3.0
+  resolution: "libpg-query@npm:18.3.0"
+  dependencies:
+    "@pgsql/types": "npm:^18.0.0"
+  checksum: 10c0/d12bcc29219c5639ed921bdf35a657cbfc11bad3f901a273044c54031f1e750c2cde52f679d10a5b46489024aa7fe33f9ee92725046a2c13ab9a0b3aa6893e4d
   languageName: node
   linkType: hard
 

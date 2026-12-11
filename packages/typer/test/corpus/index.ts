@@ -1,0 +1,99 @@
+// The corpus the static typer is checked against Postgres (PGlite) with: suites of statements,
+// each over its schema files.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { q, type Case } from '../case.ts';
+import { cases as blog } from './blog/cases.ts';
+import { cases as kysely } from './kysely/cases.ts';
+import { cases as landscape } from './landscape/cases.ts';
+import { cases as shop } from './shop/cases.ts';
+import { cases as grouping } from './shop/grouping.ts';
+import { cases as probe } from './shop/probe.ts';
+import { cases as typer } from './typer/cases.ts';
+
+export interface Suite {
+    name: string;
+    files: string[];
+    cases: Case[];
+}
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+
+/** The .sql files of a directory, in name order, as migrations are applied. */
+function sqlFiles(dir: string): string[] {
+    return readdirSync(dir)
+        .filter(f => f.endsWith('.sql'))
+        .toSorted()
+        .map(f => join(dir, f));
+}
+
+const shopFiles = sqlFiles(join(here, 'shop', 'migrations'));
+
+/** Statements from a JSON file of `{ sql, category?, note? }`. */
+function jsonCases(file: string): Case[] {
+    return (
+        JSON.parse(readFileSync(file, 'utf8')) as Array<{
+            sql: string;
+            category?: string;
+            note?: string;
+        }>
+    ).map(c =>
+        q(c.sql, undefined, [c.category, c.note].filter(Boolean).join(': '))
+    );
+}
+
+const heldout = (
+    JSON.parse(
+        readFileSync(join(here, 'shop', 'heldout.json'), 'utf8')
+    ) as Array<{
+        sql: string;
+    }>
+).map(c => q(c.sql));
+
+export const suites: Suite[] = [
+    { name: 'blog', files: [join(here, 'blog', 'schema.sql')], cases: blog },
+    {
+        name: 'kysely',
+        files: [join(here, 'kysely', 'schema.sql')],
+        cases: kysely
+    },
+    { name: 'typer', files: [join(here, 'typer', 'schema.sql')], cases: typer },
+    { name: 'shop', files: shopFiles, cases: shop },
+    // Written by a separate agent from the schema files alone, without seeing the static typer.
+    { name: 'held-out', files: shopFiles, cases: heldout },
+    // The independent probe's failures against the spike, and their neighbours.
+    { name: 'probe', files: shopFiles, cases: probe },
+    // The nullability bugs other tools have documented.
+    {
+        name: 'landscape',
+        files: [join(here, 'landscape', 'schema.sql')],
+        cases: landscape
+    },
+    // Written independently of the typer, over the shop migrations, in the categories where the
+    // probe's failures cluster.
+    {
+        name: 'long-tail',
+        files: shopFiles,
+        cases: jsonCases(join(here, 'shop', 'longtail.json'))
+    },
+    // Written independently of the typer, with a schema of its own: ranges, multiranges, arrays,
+    // composites and domains over them.
+    {
+        name: 'bookings',
+        files: [join(here, 'bookings', 'schema.sql')],
+        cases: jsonCases(join(here, 'bookings', 'cases.json'))
+    },
+    // Written blind to the typer after the fixes, with a schema of its own (parcel logistics):
+    // the held-out measure of the fixed typer.
+    {
+        name: 'parcels',
+        files: [join(here, 'parcels', 'schema.sql')],
+        cases: jsonCases(join(here, 'parcels', 'cases.json'))
+    },
+    // GROUP BY validity: valid grouped shapes and the errors.
+    { name: 'grouping', files: shopFiles, cases: grouping }
+];
+
+/** The shop schema's files, for tests of their own. */
+export const shopSchema = shopFiles;

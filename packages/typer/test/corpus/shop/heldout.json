@@ -1,0 +1,402 @@
+[
+    {
+        "sql": "select * from customers where id = $1",
+        "invalid": false,
+        "note": "pk lookup"
+    },
+    {
+        "sql": "select id, name, email from customers where email = $1",
+        "invalid": false,
+        "note": "domain param"
+    },
+    {
+        "sql": "select id, name, handle from customers order by created_at desc limit $1 offset $2",
+        "invalid": false,
+        "note": "pagination"
+    },
+    {
+        "sql": "select id, name from customers where name ilike $1 || '%' order by name",
+        "invalid": false,
+        "note": "param concat"
+    },
+    {
+        "sql": "insert into customers (email, name, handle) values ($1, $2, $3) returning id, created_at",
+        "invalid": false,
+        "note": "insert returning"
+    },
+    {
+        "sql": "update customers set name = $2 where id = $1 returning *",
+        "invalid": false,
+        "note": "update returning star"
+    },
+    {
+        "sql": "delete from customers where id = $1 returning id",
+        "invalid": false,
+        "note": "delete returning"
+    },
+    {
+        "sql": "insert into customers (email, name) values ($1, $2) on conflict (email) do update set name = excluded.name returning id",
+        "invalid": false,
+        "note": "upsert"
+    },
+    {
+        "sql": "select * from products where sku = $1",
+        "invalid": false,
+        "note": "by sku"
+    },
+    {
+        "sql": "select id, sku, title, price from products where not discontinued and price between $1 and $2 order by price limit $3",
+        "invalid": false,
+        "note": "domain between"
+    },
+    {
+        "sql": "insert into products (sku, title, price, tags, attrs) values ($1, $2, $3, $4, $5) returning id",
+        "invalid": false,
+        "note": "insert with array/jsonb"
+    },
+    {
+        "sql": "update products set discontinued = true where id = any($1::int[]) returning id",
+        "invalid": false,
+        "note": "any array"
+    },
+    {
+        "sql": "insert into products (sku, title, price) values ($1, $2, $3) on conflict on constraint products_sku_key do update set price = excluded.price, title = excluded.title returning id",
+        "invalid": false,
+        "note": "upsert on constraint"
+    },
+    {
+        "sql": "select o.id, o.status, o.placed_at, c.name from orders o join customers c on c.id = o.customer_id where o.status = $1 order by o.placed_at desc limit 50",
+        "invalid": false,
+        "note": "join enum param"
+    },
+    {
+        "sql": "insert into orders (customer_id, note) values ($1, $2) returning id, status, placed_at",
+        "invalid": false,
+        "note": "insert defaults"
+    },
+    {
+        "sql": "update orders set status = 'shipped', shipped_at = now() where id = $1 and status = 'paid' returning id, shipped_at",
+        "invalid": false,
+        "note": "enum literal update"
+    },
+    {
+        "sql": "insert into order_lines (order_id, product_id, qty, unit_cents) values ($1, $2, $3, $4) on conflict (order_id, product_id) do update set qty = order_lines.qty + excluded.qty returning total_cents",
+        "invalid": false,
+        "note": "upsert generated col returning"
+    },
+    {
+        "sql": "select * from order_summaries where id = $1",
+        "invalid": false,
+        "note": "view lookup"
+    },
+    {
+        "sql": "select id, customer, total_cents from order_summaries where status = $1 and total_cents > $2 order by total_cents desc",
+        "invalid": false,
+        "note": "view filter"
+    },
+    {
+        "sql": "select * from big_orders order by total_cents desc limit 10",
+        "invalid": false,
+        "note": "view on view"
+    },
+    {
+        "sql": "select id, sku, title, price from all_products where discontinued = $1",
+        "invalid": false,
+        "note": "star view"
+    },
+    {
+        "sql": "select * from customer_handles where customer_id = $1",
+        "invalid": false,
+        "note": "renamed view cols"
+    },
+    {
+        "sql": "select product_id, title, sold from product_sales order by sold desc limit $1",
+        "invalid": false,
+        "note": "matview"
+    },
+    {
+        "sql": "select * from activity where who = $1 order by at desc limit 20",
+        "invalid": false,
+        "note": "cte/union view"
+    },
+    {
+        "sql": "select c.id, c.name, cl.latest from customers c join customer_latest cl on cl.id = c.id where cl.latest < now() - $1::interval",
+        "invalid": false,
+        "note": "interval param cast"
+    },
+    {
+        "sql": "select * from order_totals where total > $1",
+        "invalid": false,
+        "note": "view calling function"
+    },
+    {
+        "sql": "select order_total($1) as total",
+        "invalid": false,
+        "note": "scalar fn strict"
+    },
+    {
+        "sql": "select * from customer_orders($1) where status = $2",
+        "invalid": false,
+        "note": "table fn"
+    },
+    {
+        "sql": "select slugify(title) as slug from products where id = $1",
+        "invalid": false,
+        "note": "plpgsql fn"
+    },
+    {
+        "sql": "select id, at, actor, payload from audit.events where actor = $1 order by at desc limit $2",
+        "invalid": false,
+        "note": "audit select"
+    },
+    {
+        "sql": "insert into audit.events (actor, payload) values ($1, $2) returning id, at",
+        "invalid": false,
+        "note": "audit insert uuid"
+    },
+    {
+        "sql": "select payload->>'type' as type, count(*) as n from audit.events where at >= $1 group by 1",
+        "invalid": false,
+        "note": "jsonb group"
+    },
+    {
+        "sql": "select status, count(*) as n from orders group by status",
+        "invalid": false,
+        "note": "group enum"
+    },
+    {
+        "sql": "select c.id, c.name, count(distinct o.id) as orders, coalesce(sum(ol.total_cents), 0) as spent from customers c left join orders o on o.customer_id = c.id left join order_lines ol on ol.order_id = o.id group by c.id, c.name order by spent desc limit $1",
+        "invalid": false,
+        "note": "dashboard"
+    },
+    {
+        "sql": "select p.title, sum(ol.qty) as units from order_lines ol join products p on p.id = ol.product_id group by p.title having sum(ol.qty) > $1",
+        "invalid": false,
+        "note": "having"
+    },
+    {
+        "sql": "select date_trunc('day', placed_at) as day, count(*) from orders where placed_at >= $1 group by day order by day",
+        "invalid": false,
+        "note": "date_trunc"
+    },
+    {
+        "sql": "select ol.*, p.title from order_lines ol join products p on p.id = ol.product_id where ol.order_id = $1",
+        "invalid": false,
+        "note": "qualified star"
+    },
+    {
+        "sql": "select id, title from products where $1 = any(tags)",
+        "invalid": false,
+        "note": "param = any(col)"
+    },
+    {
+        "sql": "update products set tags = array_append(tags, $2) where id = $1 returning tags",
+        "invalid": false,
+        "note": "array_append"
+    },
+    {
+        "sql": "select attrs->>'color' as color, weight_grams from products where id = $1",
+        "invalid": false,
+        "note": "jsonb text op, added col"
+    },
+    {
+        "sql": "delete from audit.events where at < now() - interval '90 days' returning id",
+        "invalid": false,
+        "note": "purge"
+    },
+    {
+        "sql": "select p.id, p.title from products p where not exists (select 1 from order_lines l where l.product_id = p.id)",
+        "invalid": false,
+        "note": "not exists"
+    },
+    {
+        "sql": "select c.email, o.id from customers c join orders o on o.customer_id = c.id where c.id = $1 and o.status = any($2::order_status[])",
+        "invalid": false,
+        "note": "enum array any"
+    },
+    {
+        "sql": "select id, customer_id, count(*) over () as total from orders where customer_id = $1 order by placed_at desc limit $2 offset $3",
+        "invalid": false,
+        "note": "pagination with total"
+    },
+    {
+        "sql": "with recursive n(i) as (select 1 union all select i + 1 from n where i < $1) select i from n",
+        "invalid": false,
+        "note": "recursive cte param"
+    },
+    {
+        "sql": "with d as (delete from order_lines where order_id = $1 returning total_cents) select coalesce(sum(d.total_cents), 0) as removed from d",
+        "invalid": false,
+        "note": "data-modifying cte"
+    },
+    {
+        "sql": "select id, customer_id, row_number() over (partition by customer_id order by placed_at desc) as rn from orders",
+        "invalid": false,
+        "note": "row_number"
+    },
+    {
+        "sql": "select id, total_cents, sum(total_cents) over (order by id rows between unbounded preceding and current row) as running, lag(total_cents) over (order by id) as prev from order_summaries",
+        "invalid": false,
+        "note": "window nullable"
+    },
+    {
+        "sql": "select c.id as cid, o.id as oid, o.placed_at from customers c left join lateral (select id, placed_at from orders where customer_id = c.id order by placed_at desc limit $1) o on true",
+        "invalid": false,
+        "note": "left lateral"
+    },
+    {
+        "sql": "select p.id, (select count(*) from order_lines l where l.product_id = p.id) as uses from products p where p.price > (select avg(price) from products where discontinued = $1)",
+        "invalid": false,
+        "note": "scalar subqueries"
+    },
+    {
+        "sql": "select t.customer_id, t.n from (select customer_id, count(*) as n from orders group by customer_id) t where t.n > $1",
+        "invalid": false,
+        "note": "subquery from"
+    },
+    {
+        "sql": "select id from customers except select customer_id from orders",
+        "invalid": false,
+        "note": "except"
+    },
+    {
+        "sql": "select product_id from order_lines where order_id = $1 intersect select product_id from order_lines where order_id = $2",
+        "invalid": false,
+        "note": "intersect"
+    },
+    {
+        "sql": "select attrs @> $1::jsonb as has, attrs ? $2 as haskey from products",
+        "invalid": false,
+        "note": "jsonb ? and @>"
+    },
+    {
+        "sql": "select jsonb_build_object('id', id, 'name', name, 'email', email) as j from customers where id = $1",
+        "invalid": false,
+        "note": "jsonb_build_object"
+    },
+    {
+        "sql": "select e->>'sku' as sku from audit.events, jsonb_array_elements(payload->'items') as e where actor = $1",
+        "invalid": false,
+        "note": "jsonb_array_elements"
+    },
+    {
+        "sql": "select o.id, jsonb_agg(jsonb_build_object('product', l.product_id, 'qty', l.qty)) as lines from orders o join order_lines l on l.order_id = o.id where o.customer_id = $1 group by o.id",
+        "invalid": false,
+        "note": "jsonb_agg"
+    },
+    {
+        "sql": "select unnest(tags) as tag, count(*) from products group by 1 order by 2 desc",
+        "invalid": false,
+        "note": "unnest"
+    },
+    {
+        "sql": "select customer_id, array_agg(id order by placed_at) as ids from orders group by customer_id",
+        "invalid": false,
+        "note": "array_agg"
+    },
+    {
+        "sql": "select id, placed_at + interval '7 days' as due, age(now(), placed_at) as age, extract(epoch from (shipped_at - placed_at)) as secs from orders where shipped_at is not null",
+        "invalid": false,
+        "note": "date math"
+    },
+    {
+        "sql": "select id::text as idt, created_at::date as d, ($1::text)::int + id as shifted from customers",
+        "invalid": false,
+        "note": "casts"
+    },
+    {
+        "sql": "select id, case when status = 'paid' then 1 when status = 'shipped' then 2 else 0 end as rank, coalesce(nullif(note, ''), 'none') as note, greatest(placed_at, shipped_at) as last_touch from orders",
+        "invalid": false,
+        "note": "case/nullif/greatest"
+    },
+    {
+        "sql": "select id, price * $1 + $2 as adj from products where id in ($3, $4, $5) limit $6",
+        "invalid": false,
+        "note": "params arithmetic/in/limit"
+    },
+    {
+        "sql": "select count(*) filter (where status = 'paid') as paid, count(*) filter (where status = 'shipped') as shipped, count(*) as total from orders where customer_id = $1",
+        "invalid": false,
+        "note": "filter"
+    },
+    {
+        "sql": "select distinct on (customer_id) customer_id, id, placed_at from orders order by customer_id, placed_at desc",
+        "invalid": false,
+        "note": "distinct on"
+    },
+    {
+        "sql": "select status, customer_id, count(*) from orders group by grouping sets ((status), (customer_id), ())",
+        "invalid": false,
+        "note": "grouping sets"
+    },
+    {
+        "sql": "select upper(left(name, 1)) || lower(substr(name, 2)) as nm, length(email) as len, split_part(email, '@', 2) as host, position('@' in email) as at_pos, lpad(id::text, 8, '0') as padded, concat_ws(' ', name, handle) as label from customers where id = $1",
+        "invalid": false,
+        "note": "string funcs"
+    },
+    {
+        "sql": "select round(avg(unit_cents)::numeric, 2) as avg_unit, ceil(sum(qty) / 3.0) as boxes, power(2, $1) as p, mod(count(*), $2) as m from order_lines",
+        "invalid": false,
+        "note": "numeric math"
+    },
+    {
+        "sql": "select d::date as day, count(o.id) as n from generate_series($1::date, $2::date, interval '1 day') as d left join orders o on o.placed_at::date = d::date group by 1 order by 1",
+        "invalid": false,
+        "note": "generate_series left join"
+    },
+    {
+        "sql": "with src as (select id from customers where created_at < $1) insert into audit.events (actor, payload) select id, jsonb_build_object('note', $2::text) from src returning id",
+        "invalid": false,
+        "note": "insert select cte"
+    },
+    {
+        "sql": "update orders o set status = 'cancelled' from customers c where c.id = o.customer_id and c.email = $1 and o.status = 'pending' returning o.id",
+        "invalid": false,
+        "note": "update from"
+    },
+    {
+        "sql": "select ('USD', price)::money_amount as amt from products where id = $1",
+        "invalid": false,
+        "note": "composite cast"
+    },
+    {
+        "sql": "select id, nme from customers where id = $1",
+        "invalid": true,
+        "note": "wrong column name"
+    },
+    {
+        "sql": "select * from customers where id = $1 and email = 5",
+        "invalid": true,
+        "note": "domain/text = integer"
+    },
+    {
+        "sql": "select order_total($1, $2)",
+        "invalid": true,
+        "note": "wrong function arity"
+    },
+    {
+        "sql": "select id, count(*) from orders",
+        "invalid": true,
+        "note": "missing group by"
+    },
+    {
+        "sql": "select id from orders o join customers c on c.id = o.customer_id",
+        "invalid": true,
+        "note": "ambiguous id"
+    },
+    {
+        "sql": "select slugify(id) from products",
+        "invalid": true,
+        "note": "slugify(integer) no function"
+    },
+    {
+        "sql": "insert into order_lines (order_id, product_id, qty, unit_cents, total_cents) values ($1, $2, $3, $4, $5)",
+        "invalid": true,
+        "note": "insert into generated column"
+    },
+    {
+        "sql": "select id, weight_grams from all_products",
+        "invalid": true,
+        "note": "view star expanded before weight_grams added"
+    }
+]

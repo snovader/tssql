@@ -1,0 +1,123 @@
+// The static typer with Postgres (PGlite) behind it, and the verify run over both.
+import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
+import { verify, CheckedTyper } from '../source/pglite.ts';
+import { Schema, type Typing } from '../source/typer.ts';
+import { shopSchema } from './corpus/index.ts';
+
+const schemaSql = [
+    {
+        file: 'schema.sql',
+        sql: 'create table t (id int primary key, name text not null);'
+    }
+];
+
+describe('CheckedTyper with a stand-in describer', () => {
+    let starts = 0;
+    let asked: string[] = [];
+    const answer: Typing = {
+        kind: 'typed',
+        columns: [],
+        params: [],
+        cardinality: 'many'
+    };
+    const describer = (): Promise<{
+        type: (sql: string) => Promise<Typing>;
+        close: () => Promise<void>;
+    }> => {
+        starts++;
+        return Promise.resolve({
+            type: (sql: string) => {
+                asked.push(sql);
+                return Promise.resolve(
+                    sql.includes('nope')
+                        ? { kind: 'error', message: 'from postgres', position: 8 }
+                        : answer
+                );
+            },
+            close: () => Promise.resolve()
+        });
+    };
+
+    it('does not start Postgres while the static typer types every statement', async () => {
+        starts = 0;
+        const typer = await CheckedTyper.open(schemaSql, { describer });
+        const got = await typer.type('select id, name from t where id = $1');
+        expect(got.kind).toBe('typed');
+        expect(typer.started).toBe(false);
+        expect(starts).toBe(0);
+    });
+
+    it('asks Postgres about a static error, once, and returns its answer', async () => {
+        starts = 0;
+        asked = [];
+        const typer = await CheckedTyper.open(schemaSql, { describer });
+        const got = await typer.type('select nope from t');
+        expect(got).toEqual({ kind: 'error', message: 'from postgres', position: 8 });
+        await typer.type('select nope from t');
+        await typer.type('select nope, 1 from t');
+        expect(starts).toBe(1);
+        expect(asked).toEqual(['select nope from t', 'select nope, 1 from t']);
+        expect(typer.started).toBe(true);
+        await typer.close();
+        expect(typer.started).toBe(false);
+    });
+});
+
+describe('CheckedTyper over PGlite', () => {
+    let typer: CheckedTyper;
+    beforeAll(async () => {
+        typer = await CheckedTyper.open(shopSchema);
+    });
+    afterAll(async () => {
+        await typer.close();
+    });
+
+    it('returns a confirmed error with Postgres’ message and position', async () => {
+        expect(await typer.type('select nope from orders')).toEqual({
+            kind: 'error',
+            message: 'column "nope" does not exist',
+            position: 8
+        });
+    });
+
+    it('returns Postgres’ types for what the static typer gives up on, all nullable, with a note', async () => {
+        const got = await typer.type('select json_array(select id from orders) as ids');
+        expect(got.kind).toBe('typed');
+        if (got.kind !== 'typed') {
+            return;
+        }
+        expect(got.columns).toEqual([
+            {
+                name: 'ids',
+                type: { name: 'json', schema: 'pg_catalog', kind: 'base', category: 'U' },
+                nullable: true
+            }
+        ]);
+        expect(got.notes?.[0]).toMatch(/^typed by Postgres \(PGlite\): the static typer gave up/u);
+    });
+
+    it('keeps the static answer, nullability and cardinality included, where there is one', async () => {
+        const own = (await Schema.load(shopSchema)).type('select id from orders where id = $1');
+        expect(await typer.type('select id from orders where id = $1')).toEqual(own);
+    });
+});
+
+describe('verify', () => {
+    it('lists only the statements where the static typer and Postgres differ', async () => {
+        const report = await verify(shopSchema, [
+            'select id, status from orders',
+            'select count(*) over (order by sku range between 1 preceding and current row) from products',
+            'select json_array(select id from orders)',
+            'select nope from orders'
+        ]);
+        expect(report.statements).toBe(4);
+        expect(report.agree).toBe(2);
+        expect(report.differences.map(d => [d.kind, d.sql])).toEqual([
+            [
+                'missed-error',
+                'select count(*) over (order by sku range between 1 preceding and current row) from products'
+            ],
+            ['gave-up', 'select json_array(select id from orders)']
+        ]);
+    });
+});
