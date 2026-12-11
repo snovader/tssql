@@ -403,6 +403,11 @@ __metadata:
   dependencies:
     "@electric-sql/pglite": "npm:0.6.3"
     libpg-query: "npm:18.3.0"
+  peerDependencies:
+    "@electric-sql/pglite": 0.6.3
+  peerDependenciesMeta:
+    "@electric-sql/pglite":
+      optional: true
   languageName: unknown
   linkType: soft
 
