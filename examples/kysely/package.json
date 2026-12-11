@@ -1,0 +1,19 @@
+{
+  "name": "example-kysely",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --runExternalCode",
+    "start": "node --import tssql/register src/main.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.5.11",
+    "kysely": "0.29.7",
+    "tssql": "workspace:*"
+  },
+  "devDependencies": {
+    "@tssql/mapper": "workspace:*",
+    "@types/node": "^26.6.5",
+    "typescript": "7.1.0-beta"
+  }
+}

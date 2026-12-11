@@ -1,0 +1,5 @@
+import { sql } from "tssql";
+
+export const byEmail = (email: number) => sql`select id from users where email = ${email}`;
+
+export const getUser = (id: number) => sql`select id, name from users where id = ${id}`;

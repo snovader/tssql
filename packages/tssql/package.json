@@ -1,0 +1,31 @@
+{
+  "name": "tssql",
+  "version": "0.0.0",
+  "description": "SQL in TypeScript template literals, typed by your database through a TypeScript 7.1 content mapper.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./kysely": "./src/kysely.ts",
+    "./pg": "./src/pg.ts",
+    "./postgres": "./src/postgres.ts",
+    "./register": "./src/register.ts",
+    "./vite": "./src/vite.ts"
+  },
+  "scripts": {
+    "test": "node --test 'test/**/*.test.ts'"
+  },
+  "peerDependencies": {
+    "kysely": ">=0.27",
+    "vite": ">=7"
+  },
+  "peerDependenciesMeta": {
+    "kysely": { "optional": true },
+    "vite": { "optional": true }
+  },
+  "devDependencies": {
+    "kysely": "0.29.7",
+    "vite": "8.3.5"
+  }
+}

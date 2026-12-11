@@ -1,0 +1,43 @@
+import { sql } from "tssql";
+
+// Shared logic is ordinary TypeScript.
+const likePattern = (search: string) => `%${search.replace(/[\\%_]/g, "\\$&")}%`;
+
+// A fragment that several statements use.
+const visible = sql.fragment`p.status = 'published'`;
+
+export const createUser = (name: string, email: string | null) =>
+  sql`insert into users (name, email) values (${name}, ${email}) returning id`;
+
+export const createPost = (post: { authorId: number; title: string; body?: string; status: "draft" | "published" }) =>
+  sql`insert into posts (author_id, title, body, status)
+      values (${post.authorId}, ${post.title}, ${post.body ?? null}, ${post.status})
+      returning id, created_at`;
+
+export type PostFilter = { authorId?: number; search?: string; includeBody?: boolean };
+
+// Optional fragments: tssql checks every combination against the database, and the row type is
+// the union of what they return.
+export function listPosts(filter: PostFilter = {}) {
+  return sql`
+    select p.id, p.title, ${filter.includeBody ? sql`p.body,` : sql``} u.name as author, p.created_at
+    from posts p join users u on u.id = p.author_id
+    where ${visible}
+    ${filter.authorId !== undefined ? sql`and p.author_id = ${filter.authorId}` : sql``}
+    ${filter.search ? sql`and p.title ilike ${likePattern(filter.search)}` : sql``}
+    order by p.created_at desc, p.id desc`;
+}
+
+// Columns from the null side of a left join are nullable; count() is not.
+export const authorsWithPostCounts = () => sql`
+  select u.id, u.name, count(p.id)::int as posts, max(p.created_at) as latest
+  from users u left join posts p on p.author_id = u.id and ${visible}
+  group by u.id, u.name
+  order by u.name`;
+
+// Branching between whole statements is plain TypeScript.
+export function findUser(by: { id: number } | { email: string }) {
+  return "id" in by
+    ? sql`select id, name, email from users where id = ${by.id}`
+    : sql`select id, name, email from users where email = ${by.email}`;
+}

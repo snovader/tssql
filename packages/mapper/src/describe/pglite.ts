@@ -1,0 +1,62 @@
+// Statements described by PGlite, an in-process Postgres loaded with the project's schema files:
+// no database to run, and the same answers in an editor, in CI and on a plane.
+import { readFileSync } from "node:fs";
+import { relative } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import type { Described, DescribeFailure, Describer } from "./types.ts";
+
+export class SchemaError extends Error {}
+
+export async function openPglite(files: string[], root: string): Promise<Describer> {
+  const pg = new PGlite();
+  // One statement at a time: a describe is three protocol messages, and the catalog queries the
+  // typer runs between them must not land inside one.
+  let queue: Promise<unknown> = pg.waitReady;
+  const serial = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.then(work);
+    queue = run.catch(() => {});
+    return run;
+  };
+
+  for (const file of files) {
+    try {
+      await serial(() => pg.exec(readFileSync(file, "utf8")));
+    } catch (e) {
+      await pg.close().catch(() => {});
+      throw new SchemaError(`${relative(root, file)}: ${(e as Error).message}`);
+    }
+  }
+
+  return {
+    describe: (text) => serial(() => describe(pg, text)),
+    query: (text, values = []) => serial(async () => (await pg.query<Record<string, any>>(text, values)).rows),
+    close: () => serial(() => pg.close()),
+  };
+}
+
+/** Parse, Describe and Sync, written out: PGlite's own `describeQuery` drops the columns' tables. */
+async function describe(pg: PGlite, text: string): Promise<Described | DescribeFailure> {
+  const bytes = Buffer.concat([
+    message("P", Buffer.concat([cstring(""), cstring(text), Buffer.from([0, 0])])),
+    message("D", Buffer.concat([Buffer.from("S"), cstring("")])),
+    message("S", Buffer.alloc(0)),
+  ]);
+  const { messages } = await pg.execProtocol(new Uint8Array(bytes), { throwOnError: false });
+  const error = messages.find((m) => m.name === "error") as { message: string; position?: string; hint?: string } | undefined;
+  if (error) {
+    return { ok: false, message: error.message, ...(error.position && { position: Number(error.position) }), ...(error.hint && { hint: error.hint }) };
+  }
+  const params = (messages.find((m) => m.name === "parameterDescription") as { dataTypeIDs?: number[] } | undefined)?.dataTypeIDs ?? [];
+  const fields = (messages.find((m) => m.name === "rowDescription") as { fields?: { name: string; tableID: number; columnID: number; dataTypeID: number }[] } | undefined)?.fields ?? [];
+  return { ok: true, params, columns: fields.map((f) => ({ name: f.name, type: f.dataTypeID, table: f.tableID, attnum: f.columnID })) };
+}
+
+function message(type: string, body: Buffer): Buffer {
+  const out = Buffer.alloc(5 + body.length);
+  out.write(type, 0, "ascii");
+  out.writeInt32BE(4 + body.length, 1);
+  body.copy(out, 5);
+  return out;
+}
+
+const cstring = (s: string) => Buffer.from(s + "\0", "utf8");
