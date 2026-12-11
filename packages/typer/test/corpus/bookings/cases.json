@@ -1,0 +1,824 @@
+[
+    {
+        "sql": "select room_id, percentile_cont(0.5) within group (order by headcount) as median_headcount from bookings group by room_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "percentile_cont over int yields float8"
+    },
+    {
+        "sql": "select room_id, percentile_cont(0.9) within group (order by duration) as p90 from bookings group by room_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "percentile_cont over interval (generated column) yields interval"
+    },
+    {
+        "sql": "select percentile_disc(0.5) within group (order by lower(during)) from bookings",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "percentile_disc keeps timestamptz"
+    },
+    {
+        "sql": "select room_id, percentile_disc(array[0.25, 0.5, 0.75]) within group (order by price) from bookings group by room_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "array of fractions yields numeric[]"
+    },
+    {
+        "sql": "select percentile_cont(array[0.1, 0.9]) within group (order by duration) as spread from bookings",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "array form over interval yields interval[]"
+    },
+    {
+        "sql": "select mode() within group (order by status) as common_status from bookings",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "mode over enum keeps enum"
+    },
+    {
+        "sql": "select room_id, rank(100) within group (order by price) from bookings group by room_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "hypothetical rank, int literal vs numeric column"
+    },
+    {
+        "sql": "select percent_rank($1) within group (order by headcount) from bookings",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "param in hypothetical-set takes the ORDER BY type"
+    },
+    {
+        "sql": "select room_id, dense_rank('2026-01-01'::date, 5) within group (order by logged_on, peak_headcount) from room_usage group by room_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "two-arg hypothetical over partitioned table"
+    },
+    {
+        "sql": "select room_id, percentile_cont($1) within group (order by peak_headcount) from room_usage group by room_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "fraction param is float8"
+    },
+    {
+        "sql": "select building_id, percentile_disc(0.5) within group (order by seats desc) filter (where floor > 0) from rooms group by building_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "ordered-set with DESC and FILTER"
+    },
+    {
+        "sql": "select date_trunc('month', lower(during)) as month, percentile_cont(0.5) within group (order by price::float8) from bookings group by 1",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "group by ordinal, cast sort key"
+    },
+    {
+        "sql": "select mode() within group (order by amenities) from rooms",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "mode over enum array"
+    },
+    {
+        "sql": "select percentile_disc(0.5) within group (order by during) from bookings",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "percentile_disc over a range type"
+    },
+    {
+        "sql": "select percent_rank('2026-06-01 09:00+00') within group (order by lower(during)) from bookings",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "unknown literal in hypothetical arg resolves to timestamptz"
+    },
+    {
+        "sql": "select room_id, percentile_cont(0.5) within group (order by headcount), count(*) from bookings group by room_id having percentile_cont(0.5) within group (order by headcount) > $1",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "param compared with ordered-set result in HAVING"
+    },
+    {
+        "sql": "select percentile_cont(0.5) within group (order by status) from bookings",
+        "category": "ordered-set",
+        "invalid": true,
+        "note": "percentile_cont over enum does not exist"
+    },
+    {
+        "sql": "select rank(1, 2) within group (order by headcount) from bookings",
+        "category": "ordered-set",
+        "invalid": true,
+        "note": "hypothetical arg count mismatch"
+    },
+    {
+        "sql": "select r.id, t.tag, t.n from rooms r, unnest(r.tags) with ordinality as t(tag, n)",
+        "category": "srf",
+        "invalid": false,
+        "note": "unnest of domain-over-array with ordinality"
+    },
+    {
+        "sql": "select * from unnest(array[1, 2, 3], array['a', 'b']) as u(num, letter)",
+        "category": "srf",
+        "invalid": false,
+        "note": "multi-array unnest"
+    },
+    {
+        "sql": "select u.a, u.s from rooms r, unnest(r.amenities, r.tags) as u(a, s)",
+        "category": "srf",
+        "invalid": false,
+        "note": "multi-array unnest of enum[] and domain"
+    },
+    {
+        "sql": "select m.r from availability, unnest(free) as m(r)",
+        "category": "srf",
+        "invalid": false,
+        "note": "unnest of a multirange gives ranges"
+    },
+    {
+        "sql": "select lower(x), upper(x) from availability a, unnest(a.booked) x",
+        "category": "srf",
+        "invalid": false,
+        "note": "unnest of nullable multirange, alias without column list"
+    },
+    {
+        "sql": "select * from rows from (unnest(array[1, 2]), generate_series(1, 5)) with ordinality as t(a, b, ord)",
+        "category": "srf",
+        "invalid": false,
+        "note": "ROWS FROM with ordinality"
+    },
+    {
+        "sql": "select * from rows from (jsonb_to_recordset('[{\"a\":1}]'::jsonb) as (a int, b text), generate_series(1, 3)) as t",
+        "category": "srf",
+        "invalid": false,
+        "note": "ROWS FROM with a column definition list"
+    },
+    {
+        "sql": "select e.k, e.v from rooms r, jsonb_each(r.attributes) as e(k, v)",
+        "category": "srf",
+        "invalid": false,
+        "note": "jsonb_each renamed columns"
+    },
+    {
+        "sql": "select x from bookings b, jsonb_array_elements(b.metadata -> 'equipment') as x",
+        "category": "srf",
+        "invalid": false,
+        "note": "jsonb_array_elements, whole-row alias reference"
+    },
+    {
+        "sql": "select r.* from jsonb_to_recordset($1::jsonb) as r(room_id int, during tstzrange, note text)",
+        "category": "srf",
+        "invalid": false,
+        "note": "definition list with range column"
+    },
+    {
+        "sql": "select * from jsonb_to_record('{\"a\":1,\"b\":[1,2]}') as x(a int, b int[])",
+        "category": "srf",
+        "invalid": false,
+        "note": "unknown literal argument, array column in definition list"
+    },
+    {
+        "sql": "select g.d from generate_series('2026-01-01'::date, '2026-01-31'::date, '1 day') as g(d)",
+        "category": "srf",
+        "invalid": false,
+        "note": "generate_series over dates resolves to a timestamp variant"
+    },
+    {
+        "sql": "select slot from generate_series(lower($1::tstzrange), upper($1::tstzrange), interval '30 minutes') as slot",
+        "category": "srf",
+        "invalid": false,
+        "note": "generate_series over timestamptz from a range param"
+    },
+    {
+        "sql": "select g, count(b.id) from generate_series(timestamptz '2026-01-01', timestamptz '2026-01-07', '1 day') g left join bookings b on b.during @> g group by g",
+        "category": "srf",
+        "invalid": false,
+        "note": "SRF on the left of an outer join"
+    },
+    {
+        "sql": "select r.name, s.slot from rooms r, lateral generate_series(1, r.seats) s(slot)",
+        "category": "srf",
+        "invalid": false,
+        "note": "LATERAL SRF using outer column"
+    },
+    {
+        "sql": "select t.* from json_to_recordset((select conditions from pricing_rules limit 1)) as t(kind text, value numeric)",
+        "category": "srf",
+        "invalid": false,
+        "note": "json_to_recordset over scalar subquery"
+    },
+    {
+        "sql": "select ord, val from unnest($1::int[]) with ordinality as u(val, ord)",
+        "category": "srf",
+        "invalid": false,
+        "note": "ordinality is bigint"
+    },
+    {
+        "sql": "select * from unnest(array[[1, 2], [3, 4]]) as flat",
+        "category": "srf",
+        "invalid": false,
+        "note": "unnest flattens 2-D array"
+    },
+    {
+        "sql": "select p.id, d.tier from pricing_rules p, unnest(p.discount_tiers) as d(tier)",
+        "category": "srf",
+        "invalid": false,
+        "note": "unnest of declared numeric[][]"
+    },
+    {
+        "sql": "select w.n, w.r from maintenance_windows w0, unnest(w0.recurrence) with ordinality w(r, n)",
+        "category": "srf",
+        "invalid": false,
+        "note": "unnest of daterange[]"
+    },
+    {
+        "sql": "select b.name, j.* from buildings b, jsonb_each(to_jsonb(b.location)) j",
+        "category": "srf",
+        "invalid": false,
+        "note": "jsonb_each of a composite converted to jsonb"
+    },
+    {
+        "sql": "select * from unnest(array[1.5, 2], array[now()], array[true]) as u(n, t, f)",
+        "category": "srf",
+        "invalid": false,
+        "note": "three-array unnest, numeric element"
+    },
+    {
+        "sql": "select * from jsonb_to_recordset('[{\"a\":1}]'::jsonb) as r",
+        "category": "srf",
+        "invalid": true,
+        "note": "record-returning function needs a definition list"
+    },
+    {
+        "sql": "select * from generate_series(1, 5) as g(n int)",
+        "category": "srf",
+        "invalid": true,
+        "note": "definition list not allowed for non-record function"
+    },
+    {
+        "sql": "select lower(during), upper(during), isempty(during), lower_inc(during), upper_inf(during) from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range accessors"
+    },
+    {
+        "sql": "select range_merge(during, $1) from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range_merge param takes the range type"
+    },
+    {
+        "sql": "select range_merge(free) from availability",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range_merge(anymultirange) returns the range type"
+    },
+    {
+        "sql": "select id from bookings where during @> $1",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range @> untyped param: overload resolution"
+    },
+    {
+        "sql": "select during -|- tstzrange(now(), now() + interval '1 hour') from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "adjacency"
+    },
+    {
+        "sql": "select during << $1::tstzrange, during >> $1::tstzrange, during &< $1::tstzrange from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "strictly left/right, does-not-extend"
+    },
+    {
+        "sql": "select during + tstzrange(lower(during), lower(during) + interval '1h') from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range union"
+    },
+    {
+        "sql": "select during * $1 from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range intersection with untyped param"
+    },
+    {
+        "sql": "select free - booked, free + booked, free * booked from availability",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "multirange arithmetic"
+    },
+    {
+        "sql": "select multirange(during) from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "multirange() of tstzrange"
+    },
+    {
+        "sql": "select int4range(1, 10, '[]'), numrange(1.5, 2.5), daterange(current_date, null), floatrange(0, 1.5)",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range constructors incl. user-defined, int args to floatrange"
+    },
+    {
+        "sql": "select room_id, range_agg(during) from bookings group by room_id",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range_agg to multirange"
+    },
+    {
+        "sql": "select range_intersect_agg(valid_for) from pricing_rules",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range_intersect_agg over daterange"
+    },
+    {
+        "sql": "select range_agg(temperature_band) from rooms",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range_agg over user-defined range yields floatmultirange"
+    },
+    {
+        "sql": "select multirange(temperature_band), temperature_band * floatrange(18, 22), lower(temperature_band) from rooms",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "user-defined range ops"
+    },
+    {
+        "sql": "select isempty(blocked), upper(blocked), blocked * tstzrange(now(), null) from maintenance_windows",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range functions over a domain-over-range column"
+    },
+    {
+        "sql": "select lower(capacity) + 1, upper(capacity) - lower(capacity), capacity @> seats from rooms",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "domain over int4range"
+    },
+    {
+        "sql": "select array_append(tags, 'new'), array_prepend('first', roles), array_cat(roles, $1) from rooms, members",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "array_append on domain over array; array_cat param"
+    },
+    {
+        "sql": "select array_remove(amenities, 'phone'), array_replace(amenities, 'phone', 'video') from rooms",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "enum-array functions with unknown literals"
+    },
+    {
+        "sql": "select array_position(r.amenities, $1), array_positions(b.attendees, $2) from rooms r, bookings b",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "params typed from array element types"
+    },
+    {
+        "sql": "select room_id, array_agg(attendees) from bookings where attendees is not null group by room_id",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "array_agg of arrays yields same array type"
+    },
+    {
+        "sql": "select coalesce(headcount, price, 0) from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "coalesce int and numeric"
+    },
+    {
+        "sql": "select greatest(seats, 2.5, $1) from rooms",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "greatest int, numeric and param"
+    },
+    {
+        "sql": "select array[seats, 1.5] from rooms",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "ARRAY[int, numeric]"
+    },
+    {
+        "sql": "select coalesce(tags, roles) from rooms, members",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "coalesce of domain array and base array"
+    },
+    {
+        "sql": "select array_cat(attendees, array[1.5]), array_append(attendees, 2.5) from bookings",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "anycompatiblearray promotion to numeric[]"
+    },
+    {
+        "sql": "select during + valid_for from bookings, pricing_rules",
+        "category": "polymorphic",
+        "invalid": true,
+        "note": "tstzrange + daterange has no operator"
+    },
+    {
+        "sql": "select array_append(amenities, 5) from rooms",
+        "category": "polymorphic",
+        "invalid": true,
+        "note": "enum and int have no common type"
+    },
+    {
+        "sql": "insert into bookings (room_id, member_id, during, status) values (1, 2, '[2026-01-01 09:00, 2026-01-01 10:00)', 'confirmed') returning id, duration",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "range and enum literals in VALUES"
+    },
+    {
+        "sql": "insert into bookings (room_id, during, attendees, metadata) values ($1, $2, '{1,2,3}', '{\"source\":\"web\"}') returning *",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "params and array/jsonb literals, RETURNING *"
+    },
+    {
+        "sql": "insert into rooms (building_id, name, capacity, seats, amenities, tags, temperature_band, dimensions) values (1, 'A', '[1,10)', 8, '{projector,video}', '{quiet}', '[18.5,22)', '{{1,2},{3,4}}') returning id, tags, capacity",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "domain, enum-array, user range and 2-D literals"
+    },
+    {
+        "sql": "insert into members (email, display_name, contact, active_during) values ($1, $2, '(Ann,ann@example.com,555)', '[2026-01-01,)') returning full_label, contact",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "composite literal, generated column in RETURNING"
+    },
+    {
+        "sql": "insert into members (email, display_name, contact, active_during) values ($1, $2, row($3, $4, null), daterange(current_date, null)) returning id",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "params inside ROW coerced to composite fields"
+    },
+    {
+        "sql": "insert into maintenance_windows (room_id, blocked, reason) values (1, '[2026-02-01, 2026-02-02)', 'paint')",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal into domain over range"
+    },
+    {
+        "sql": "insert into maintenance_windows (room_id, blocked, affected_amenities) select id, $1, '{projector}' from rooms where building_id = $2",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "INSERT SELECT: unknowns resolved from target columns"
+    },
+    {
+        "sql": "insert into availability (room_id, week_of, free) values (1, '2026-03-02', '{[2026-03-02 08:00, 2026-03-02 18:00)}')",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "multirange literal"
+    },
+    {
+        "sql": "insert into pricing_rules (room_id, valid_for, hour_band, rate, discount_tiers, conditions) values ($1, $2, '[8,18)', $3, '{{0.1,0.2},{0.3,0.4}}', '{\"weekday\":true}') returning rate_band",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "json literal, generated numrange"
+    },
+    {
+        "sql": "insert into bookings (room_id, during, status) select id, tstzrange($1, $2), 'tentative' from rooms where $3 = any(amenities) returning id",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "params into range constructor and ANY over enum[]"
+    },
+    {
+        "sql": "update bookings set during = $1, status = $2, attendees = $3 where id = $4 returning duration",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "UPDATE params from target columns"
+    },
+    {
+        "sql": "update rooms set amenities = amenities || $1 where id = $2",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "enum[] || untyped param"
+    },
+    {
+        "sql": "select 'confirmed' union select status from bookings",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal first in UNION resolves to enum"
+    },
+    {
+        "sql": "select status from bookings union all select 'tentative'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal second in UNION ALL"
+    },
+    {
+        "sql": "select during from bookings except select '[2026-01-01, 2026-01-02)'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "range literal in EXCEPT"
+    },
+    {
+        "sql": "select tags from rooms union select '{a,b}'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "domain column UNION literal"
+    },
+    {
+        "sql": "select null union select '{1,2}' union select attendees from bookings",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "first UNION pair resolves null/unknown to text before attendees int[] is seen"
+    },
+    {
+        "sql": "select $1 union select room_id from bookings",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "param typed by other UNION branch"
+    },
+    {
+        "sql": "values (1, '[1,5)'::int4range), (2.5, '[2,3)')",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "VALUES numeric promotion and range literal"
+    },
+    {
+        "sql": "values ('a', 1), ('b', 2.0), (null, $1)",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "VALUES with null and param"
+    },
+    {
+        "sql": "select * from (values ('[2026-01-01,2026-02-01)'), ('[2026-02-01,2026-03-01)')) v(r) where r::daterange @> current_date",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "all-unknown VALUES column resolves to text"
+    },
+    {
+        "sql": "insert into maintenance_windows (room_id, blocked, recurrence) select id, $1, array['[2026-01-01,2026-01-02)'] from rooms",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "ARRAY[literal] is text[], no assignment cast to daterange[]"
+    },
+    {
+        "sql": "insert into bookings (room_id, during, status) values (1, '[2026-01-01, 2026-01-02)', 'pending')",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "invalid enum label"
+    },
+    {
+        "sql": "insert into members (email, display_name, active_during, full_label) values ('a', 'b', '[2026-01-01,)', 'x')",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "cannot insert into generated column"
+    },
+    {
+        "sql": "select id from rooms where amenities @> '{projector}'",
+        "category": "array-row",
+        "invalid": false,
+        "note": "enum[] contains literal"
+    },
+    {
+        "sql": "select id from rooms where amenities && $1",
+        "category": "array-row",
+        "invalid": false,
+        "note": "overlap with param"
+    },
+    {
+        "sql": "select id from rooms where tags @> array[$1]",
+        "category": "array-row",
+        "invalid": false,
+        "note": "domain array contains ARRAY[param]"
+    },
+    {
+        "sql": "select id from bookings where attendees = '{1,2}' or attendees < $1",
+        "category": "array-row",
+        "invalid": false,
+        "note": "array equality and ordering"
+    },
+    {
+        "sql": "select id from bookings where member_id = any($1)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "ANY with array param"
+    },
+    {
+        "sql": "select id from rooms where $1 = all(amenities)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "param = ALL(enum[])"
+    },
+    {
+        "sql": "select dimensions[1][2], dimensions[2:3], dimensions[1:1][1:2], dimensions[:2] from rooms",
+        "category": "array-row",
+        "invalid": false,
+        "note": "2-D subscripts and slices"
+    },
+    {
+        "sql": "select tags[1], tags[2:] from rooms",
+        "category": "array-row",
+        "invalid": false,
+        "note": "subscripting a domain over array"
+    },
+    {
+        "sql": "select attendees[$1], attendees[$2:$3] from bookings",
+        "category": "array-row",
+        "invalid": false,
+        "note": "subscript params are int"
+    },
+    {
+        "sql": "select (location).lat, (location).lng from buildings",
+        "category": "array-row",
+        "invalid": false,
+        "note": "composite field access"
+    },
+    {
+        "sql": "select ((contact).name, (contact).email) = ($1, $2) from members",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row compare with composite fields and params"
+    },
+    {
+        "sql": "select id from bookings where (room_id, lower(during)) < ($1, $2)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row comparison typing params"
+    },
+    {
+        "sql": "select id from bookings where (room_id, status) in ((1, 'confirmed'), (2, 'tentative'))",
+        "category": "array-row",
+        "invalid": false,
+        "note": "IN with row list and enum literals"
+    },
+    {
+        "sql": "select id from members where contact = row('Ann', 'ann@x.com', null)::contact",
+        "category": "array-row",
+        "invalid": false,
+        "note": "ROW cast to composite"
+    },
+    {
+        "sql": "select id from members where contact = $1",
+        "category": "array-row",
+        "invalid": false,
+        "note": "composite = untyped param resolves via record = record"
+    },
+    {
+        "sql": "select * from rooms where (building_id, name) = ($1, $2)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row equality on unique pair"
+    },
+    {
+        "sql": "select (manager).* , manager from buildings",
+        "category": "array-row",
+        "invalid": false,
+        "note": "nullable composite expansion and whole value"
+    },
+    {
+        "sql": "select attendees || headcount, headcount || attendees, attendees || array[headcount] from bookings",
+        "category": "array-row",
+        "invalid": false,
+        "note": "array concatenation variants"
+    },
+    {
+        "sql": "select recurrence[1], recurrence[1] @> current_date, affected_amenities[1:1] from maintenance_windows",
+        "category": "array-row",
+        "invalid": false,
+        "note": "subscript of range array"
+    },
+    {
+        "sql": "select (r.temperature_band).lower from rooms r",
+        "category": "array-row",
+        "invalid": false,
+        "note": "field notation on a range falls back to function call lower(range)"
+    },
+    {
+        "sql": "select id from rooms where amenities @> '{teleporter}'",
+        "category": "array-row",
+        "invalid": true,
+        "note": "invalid enum value inside array literal"
+    },
+    {
+        "sql": "select id from bookings where (room_id, member_id) = (1, 2, 3)",
+        "category": "array-row",
+        "invalid": true,
+        "note": "unequal row lengths"
+    },
+    {
+        "sql": "select metadata -> 'equipment' -> 0 ->> 'name', metadata #> '{payment,method}', metadata #>> '{payment,amount}' from bookings",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb arrow chains and path operators"
+    },
+    {
+        "sql": "select attributes['sensors'][0], attributes['floor'] from rooms",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb subscripting"
+    },
+    {
+        "sql": "update rooms set attributes['hvac'] = '\"zoned\"' where id = $1",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb subscript assignment"
+    },
+    {
+        "sql": "select preferences @> '{\"theme\":\"dark\"}', preferences ? 'theme', preferences ?| array['a', 'b'], preferences ?& $1 from members",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb containment and existence"
+    },
+    {
+        "sql": "select jsonb_path_query_first(attributes, '$.sensors[*] ? (@.kind == $k)', jsonb_build_object('k', $1::text)) from rooms",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonpath with vars"
+    },
+    {
+        "sql": "select attributes @? '$.sensors[*] ? (@.temp > 25)', attributes @@ '$.floor == 2' from rooms",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonpath operators with unknown literal"
+    },
+    {
+        "sql": "select legacy_profile -> 'name', legacy_profile ->> 'name', legacy_profile #> '{a,b}' from members",
+        "category": "other",
+        "invalid": false,
+        "note": "json (not jsonb) operators"
+    },
+    {
+        "sql": "select numrange(lower(hour_band), upper(hour_band)), daterange(lower(during)::date, upper(during)::date) from pricing_rules, bookings",
+        "category": "other",
+        "invalid": false,
+        "note": "converting between range types via bounds"
+    },
+    {
+        "sql": "select during::text::tstzrange, hour_band::text::numrange from bookings, pricing_rules",
+        "category": "other",
+        "invalid": false,
+        "note": "cast between ranges through text"
+    },
+    {
+        "sql": "select jsonb_set(attributes, '{floor}', to_jsonb($1::int)) from rooms",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb_set with text[] literal path"
+    },
+    {
+        "sql": "select jsonb_populate_record(null::contact, '{\"name\":\"x\"}')",
+        "category": "other",
+        "invalid": false,
+        "note": "populate_record returns composite"
+    },
+    {
+        "sql": "select * from room_schedule where during && $1",
+        "category": "other",
+        "invalid": false,
+        "note": "outer-join view, param from range column"
+    },
+    {
+        "sql": "select room_id, booked, total_time, statuses, avg_headcount from room_utilization where booking_count > $1",
+        "category": "other",
+        "invalid": false,
+        "note": "aggregating view: multirange, interval, enum[], numeric"
+    },
+    {
+        "sql": "select booked * $1::tstzmultirange from room_utilization",
+        "category": "other",
+        "invalid": false,
+        "note": "multirange intersect on view column"
+    },
+    {
+        "sql": "select json_object('a': 1, 'b': during) from bookings",
+        "category": "other",
+        "invalid": false,
+        "note": "SQL/JSON constructor"
+    },
+    {
+        "sql": "select json_value(metadata, '$.price' returning numeric), json_query(metadata, '$.tags' with wrapper) from bookings",
+        "category": "other",
+        "invalid": false,
+        "note": "SQL/JSON query functions"
+    },
+    {
+        "sql": "select case when $1 then during else null end from bookings",
+        "category": "other",
+        "invalid": false,
+        "note": "CASE condition param is boolean"
+    },
+    {
+        "sql": "select id from bookings where lower(during) at time zone 'UTC' between $1 and $2",
+        "category": "other",
+        "invalid": false,
+        "note": "BETWEEN params typed as timestamp"
+    },
+    {
+        "sql": "select hour_band::numrange from pricing_rules",
+        "category": "other",
+        "invalid": true,
+        "note": "no direct cast int4range to numrange"
+    },
+    {
+        "sql": "select legacy_profile @> '{}' from members",
+        "category": "other",
+        "invalid": true,
+        "note": "json has no containment operator"
+    },
+    {
+        "sql": "select legacy_profile['name'] from members",
+        "category": "other",
+        "invalid": true,
+        "note": "json is not subscriptable"
+    }
+]

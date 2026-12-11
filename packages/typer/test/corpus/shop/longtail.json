@@ -1,0 +1,1034 @@
+[
+    {
+        "sql": "select percentile_cont(0.5) within group (order by qty) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "median of int is float8"
+    },
+    {
+        "sql": "select percentile_cont(array[0.25, 0.5, 0.75]) within group (order by unit_cents) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "array fractions give float8[]"
+    },
+    {
+        "sql": "select percentile_disc(0.5) within group (order by unit_cents) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "disc keeps input type int8"
+    },
+    {
+        "sql": "select percentile_disc(array[0.1, 0.9]) within group (order by placed_at) from orders",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "disc array over timestamptz"
+    },
+    {
+        "sql": "select percentile_cont(0.5) within group (order by shipped_at - placed_at) from orders",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "cont over interval gives interval"
+    },
+    {
+        "sql": "select percentile_cont(array[0.5, 0.9]) within group (order by shipped_at - placed_at) from orders",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "cont array over interval gives interval[]"
+    },
+    {
+        "sql": "select mode() within group (order by status) from orders",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "mode over enum"
+    },
+    {
+        "sql": "select customer_id, mode() within group (order by status) as common_status from orders group by customer_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "mode with group by"
+    },
+    {
+        "sql": "select mode() within group (order by email) from customers",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "mode over domain"
+    },
+    {
+        "sql": "select mode() within group (order by tags) from products",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "mode over array"
+    },
+    {
+        "sql": "select rank(100) within group (order by unit_cents) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "hypothetical rank is bigint"
+    },
+    {
+        "sql": "select dense_rank(5, 2) within group (order by qty, product_id) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "two-column hypothetical dense_rank"
+    },
+    {
+        "sql": "select percent_rank($1) within group (order by qty) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "param typed from order by column"
+    },
+    {
+        "sql": "select cume_dist($1::int8) within group (order by unit_cents desc) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "cume_dist is float8"
+    },
+    {
+        "sql": "select rank('2026-01-01') within group (order by placed_at) from orders",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "unknown literal direct arg"
+    },
+    {
+        "sql": "select order_id, percentile_cont(0.9) within group (order by total_cents) filter (where qty > 1) from order_lines group by order_id",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "filter on ordered-set aggregate"
+    },
+    {
+        "sql": "select percentile_disc($1) within group (order by qty) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "fraction param"
+    },
+    {
+        "sql": "select percentile_cont(0.5) within group (order by price) from products",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "domain over int8 input"
+    },
+    {
+        "sql": "select percentile_disc(0.5) within group (order by total_cents) from order_summaries",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "view sum is numeric"
+    },
+    {
+        "sql": "select percentile_cont(0.5) within group (order by sold) from product_sales",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "matview coalesce(sum) column"
+    },
+    {
+        "sql": "select o.id, (select percentile_cont(0.5) within group (order by l.qty) from order_lines l where l.order_id = o.id) as median_qty from orders o",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "ordered-set in scalar subquery"
+    },
+    {
+        "sql": "select status, percentile_disc(0.5) within group (order by placed_at) as median_placed, count(*) from orders group by status",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "disc timestamptz with group by"
+    },
+    {
+        "sql": "select s.p[2] from (select percentile_cont(array[0.25, 0.75]) within group (order by qty) as p from order_lines) s",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "subscript array result in subquery"
+    },
+    {
+        "sql": "select percentile_disc(0.5) within group (order by qty desc) filter (where unit_cents > $1) from order_lines",
+        "category": "ordered-set",
+        "invalid": false,
+        "note": "filter param int8"
+    },
+    {
+        "sql": "select percentile_cont(0.5) within group (order by status) from orders",
+        "category": "ordered-set",
+        "invalid": true,
+        "note": "no percentile_cont over enum"
+    },
+    {
+        "sql": "select rank(1) within group (order by qty, unit_cents) from order_lines",
+        "category": "ordered-set",
+        "invalid": true,
+        "note": "direct and ordered arg counts differ"
+    },
+    {
+        "sql": "select percentile_cont(0.5) within group (order by qty) over () from order_lines",
+        "category": "ordered-set",
+        "invalid": true,
+        "note": "ordered-set aggregate cannot be a window"
+    },
+    {
+        "sql": "select x from unnest(array[1, 2, 3]) as x",
+        "category": "srf",
+        "invalid": false,
+        "note": "scalar srf alias names the column"
+    },
+    {
+        "sql": "select t.x, t.y from unnest(array[1, 2], array['a', 'b']) as t(x, y)",
+        "category": "srf",
+        "invalid": false,
+        "note": "multi-array unnest"
+    },
+    {
+        "sql": "select p.id, t.tag, t.n from products p, unnest(p.tags) with ordinality as t(tag, n)",
+        "category": "srf",
+        "invalid": false,
+        "note": "ordinality is bigint"
+    },
+    {
+        "sql": "select * from unnest(array[1, 2]) with ordinality",
+        "category": "srf",
+        "invalid": false,
+        "note": "default ordinality column name"
+    },
+    {
+        "sql": "select n, t.ordinality from unnest(array['x']) with ordinality t(n)",
+        "category": "srf",
+        "invalid": false,
+        "note": "partial alias list keeps ordinality name"
+    },
+    {
+        "sql": "select * from rows from (generate_series(1, 3), unnest(array['a', 'b'])) as t(n, s)",
+        "category": "srf",
+        "invalid": false,
+        "note": "rows from two functions"
+    },
+    {
+        "sql": "select * from rows from (jsonb_to_record('{\"a\":1}') as (a int), generate_series(1, 2)) as t",
+        "category": "srf",
+        "invalid": false,
+        "note": "rows from with column definition list"
+    },
+    {
+        "sql": "select key, value from jsonb_each('{\"a\":1}'::jsonb)",
+        "category": "srf",
+        "invalid": false,
+        "note": "jsonb_each columns"
+    },
+    {
+        "sql": "select p.id, e.key, e.value from products p, jsonb_each_text(p.attrs) e",
+        "category": "srf",
+        "invalid": false,
+        "note": "jsonb_each_text lateral"
+    },
+    {
+        "sql": "select * from json_each('{\"a\":1}')",
+        "category": "srf",
+        "invalid": false,
+        "note": "json_each with unknown literal"
+    },
+    {
+        "sql": "select value from jsonb_array_elements($1)",
+        "category": "srf",
+        "invalid": false,
+        "note": "param inferred jsonb"
+    },
+    {
+        "sql": "select elem from jsonb_array_elements_text('[1,2]') as elem",
+        "category": "srf",
+        "invalid": false,
+        "note": "text elements"
+    },
+    {
+        "sql": "select r.a, r.b from jsonb_to_record('{\"a\":1,\"b\":\"x\"}') as r(a int, b text)",
+        "category": "srf",
+        "invalid": false,
+        "note": "definition list types"
+    },
+    {
+        "sql": "select * from jsonb_to_recordset($1) as r(sku text, qty int)",
+        "category": "srf",
+        "invalid": false,
+        "note": "recordset from param"
+    },
+    {
+        "sql": "select g from generate_series(1.0, 2.0, 0.5) g",
+        "category": "srf",
+        "invalid": false,
+        "note": "numeric series"
+    },
+    {
+        "sql": "select g from generate_series('2026-01-01'::timestamp, '2026-01-02', '1 hour') g",
+        "category": "srf",
+        "invalid": false,
+        "note": "timestamp series"
+    },
+    {
+        "sql": "select g from generate_series(now(), now() + interval '1 day', interval '1 hour') g",
+        "category": "srf",
+        "invalid": false,
+        "note": "timestamptz series"
+    },
+    {
+        "sql": "select g from generate_series($1::date, $2, '1 day') g",
+        "category": "srf",
+        "invalid": false,
+        "note": "date args pick timestamptz"
+    },
+    {
+        "sql": "select count(*) from generate_series(1, $1)",
+        "category": "srf",
+        "invalid": false,
+        "note": "param bound typed int4"
+    },
+    {
+        "sql": "select m from regexp_matches('a1b2', '[0-9]', 'g') m",
+        "category": "srf",
+        "invalid": false,
+        "note": "regexp_matches gives text[]"
+    },
+    {
+        "sql": "select s from string_to_table('a,b,c', ',') s",
+        "category": "srf",
+        "invalid": false,
+        "note": "string_to_table"
+    },
+    {
+        "sql": "select i from generate_subscripts(array[1, 2, 3], 1) i",
+        "category": "srf",
+        "invalid": false,
+        "note": "generate_subscripts int4"
+    },
+    {
+        "sql": "select o.id, x.* from orders o cross join lateral customer_orders(o.customer_id) x",
+        "category": "srf",
+        "invalid": false,
+        "note": "lateral table function star"
+    },
+    {
+        "sql": "select c from customer_orders($1) c",
+        "category": "srf",
+        "invalid": false,
+        "note": "whole-row reference to function alias"
+    },
+    {
+        "sql": "select (c).status from customer_orders(1) c",
+        "category": "srf",
+        "invalid": false,
+        "note": "field of whole-row alias"
+    },
+    {
+        "sql": "select t from unnest(array[1, 2]) t",
+        "category": "srf",
+        "invalid": false,
+        "note": "scalar function alias as value"
+    },
+    {
+        "sql": "select p.id, a.k from products p left join lateral jsonb_object_keys(p.attrs) a(k) on true",
+        "category": "srf",
+        "invalid": false,
+        "note": "left join lateral"
+    },
+    {
+        "sql": "select * from jsonb_to_record('{\"a\":1}')",
+        "category": "srf",
+        "invalid": true,
+        "note": "column definition list required"
+    },
+    {
+        "sql": "select * from unnest(array[1, 2], array['a']) as t(x, y, z)",
+        "category": "srf",
+        "invalid": true,
+        "note": "too many column aliases"
+    },
+    {
+        "sql": "select * from generate_series(1, 3) as g(a int)",
+        "category": "srf",
+        "invalid": true,
+        "note": "definition list not allowed for non-record function"
+    },
+    {
+        "sql": "select array_append(tags, 'new') from products",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "append unknown to text[]"
+    },
+    {
+        "sql": "select array_prepend(0, array[1, 2])",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "prepend"
+    },
+    {
+        "sql": "select array_cat(tags, array['x']) from products",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "cat"
+    },
+    {
+        "sql": "select array_remove(tags, $1) from products",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "param inferred text"
+    },
+    {
+        "sql": "select array_position(tags, 'sale'), array_positions(tags, 'sale') from products",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "positions int4 and int4[]"
+    },
+    {
+        "sql": "select array_position(array[1, 2], $1)",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "param from array element"
+    },
+    {
+        "sql": "select array_append(array[1, 2], 2.5)",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "anycompatible promotes to numeric[]"
+    },
+    {
+        "sql": "select tags || 'sale' from products",
+        "category": "polymorphic",
+        "invalid": true,
+        "note": "unknown literal taken as text[], malformed array literal"
+    },
+    {
+        "sql": "select coalesce(price, 0) from products",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "coalesce domain with int"
+    },
+    {
+        "sql": "select greatest(qty, 1.5, unit_cents) from order_lines",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "greatest numeric"
+    },
+    {
+        "sql": "select nullif(handle, '') from customers",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "nullif varchar"
+    },
+    {
+        "sql": "select array_fill(0, array[3]), array_fill('x'::text, array[2, 2])",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "array_fill"
+    },
+    {
+        "sql": "select cardinality(tags), array_dims(tags), array_length(tags, 1), array_ndims(tags) from products",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "array introspection"
+    },
+    {
+        "sql": "select lower(int4range(1, 10)), upper(numrange(1.5, 2.5)), upper(daterange('2026-01-01', '2026-02-01'))",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range bounds"
+    },
+    {
+        "sql": "select isempty(daterange('2026-01-01', '2026-01-01')), lower_inc(tstzrange(now(), null)), upper_inf(int8range(1, null))",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range predicates"
+    },
+    {
+        "sql": "select range_merge(int8range(1, 2), int8range(5, 6))",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range_merge"
+    },
+    {
+        "sql": "select tsrange(placed_at::timestamp, shipped_at::timestamp) from orders",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "tsrange constructor"
+    },
+    {
+        "sql": "select tstzrange(placed_at, shipped_at, '[)') from orders",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "tstzrange with bounds"
+    },
+    {
+        "sql": "select lower(daterange($1, $2))",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "params inferred date"
+    },
+    {
+        "sql": "select multirange(int4range(1, 3)), range_agg(int4range(qty, qty + 1)) from order_lines group by order_id",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "multirange and range_agg"
+    },
+    {
+        "sql": "select r from unnest('{[1,3), [5,7)}'::int4multirange) r",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "unnest multirange"
+    },
+    {
+        "sql": "select int4range(1, 5) @> 3, int4range(1, 5) && int4range(4, 9), int4range(1, 5) -|- int4range(5, 9)",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range operators"
+    },
+    {
+        "sql": "select int4range(1, 5) + int4range(3, 9), numrange(1, 5) * numrange(3, 9), int8range(1, 9) - int8range(3, 4)",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "range union intersection difference"
+    },
+    {
+        "sql": "select int4range(1, 5) @> $1",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "unknown param resolves to range not element"
+    },
+    {
+        "sql": "select width_bucket(unit_cents, 0, 10000, 10) from order_lines",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "width_bucket numeric form"
+    },
+    {
+        "sql": "select width_bucket(qty, array[1, 5, 10]) from order_lines",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "width_bucket thresholds"
+    },
+    {
+        "sql": "select to_jsonb(array[1, 2]), to_jsonb(row(1, 'a')), row_to_json(c) from customers c",
+        "category": "polymorphic",
+        "invalid": false,
+        "note": "to_jsonb array and record"
+    },
+    {
+        "sql": "select array_append(tags, 1) from products",
+        "category": "polymorphic",
+        "invalid": true,
+        "note": "text[] and integer have no common type"
+    },
+    {
+        "sql": "select coalesce(qty, 'x'::text) from order_lines",
+        "category": "polymorphic",
+        "invalid": true,
+        "note": "coalesce int and text"
+    },
+    {
+        "sql": "select int4range(1, 5) + int8range(3, 9)",
+        "category": "polymorphic",
+        "invalid": true,
+        "note": "mismatched range types"
+    },
+    {
+        "sql": "insert into orders (customer_id, status, placed_at) select 1, 'paid', '2026-01-01' returning id, status",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "insert select literals into enum and timestamptz"
+    },
+    {
+        "sql": "insert into orders (customer_id, status, placed_at) select 1, 'paid', '2026-01-01' union all select 2, 'shipped', '2026-01-02'",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "union resolves literals to text first"
+    },
+    {
+        "sql": "insert into orders (customer_id, status, placed_at) select customer_id, 'cancelled', now() from orders where id = $1 returning status",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "enum value added later"
+    },
+    {
+        "sql": "insert into products (sku, title, price, attrs) values ('a', 'A', 100, '{\"x\":1}'), ($1, $2, $3, $4) returning id, price",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "multi-row values mixing literals and params"
+    },
+    {
+        "sql": "insert into audit.events (payload, at) values ($1, '2026-01-01 00:00+00') returning id, at",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "jsonb param and timestamptz literal"
+    },
+    {
+        "sql": "insert into order_lines (order_id, product_id, qty, unit_cents) values (1, 2, '3', '400'), ($1, $2, $3, $4) returning total_cents",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "string literals into int columns"
+    },
+    {
+        "sql": "insert into customers (email, name) values ('a@b.c', 'A') returning email, id",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal into domain"
+    },
+    {
+        "sql": "insert into orders (customer_id, placed_at) values ($1, $2) on conflict do nothing returning id, status",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "params with on conflict"
+    },
+    {
+        "sql": "update orders set status = 'shipped', shipped_at = $1 where id = $2 returning status, shipped_at",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "update with literal and params"
+    },
+    {
+        "sql": "select status from orders union select 'pending'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal unioned with enum"
+    },
+    {
+        "sql": "select 'pending' union select status from orders",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal first in union"
+    },
+    {
+        "sql": "select placed_at from orders union all select '2026-01-01'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal unioned with timestamptz"
+    },
+    {
+        "sql": "select '2026-01-01' intersect select placed_at from orders",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "literal first in intersect"
+    },
+    {
+        "sql": "select id from orders except select '5'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "except with bigint"
+    },
+    {
+        "sql": "select $1 union select status from orders",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "param first in union"
+    },
+    {
+        "sql": "select status from orders union all select $1",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "param second in union"
+    },
+    {
+        "sql": "select * from (values (1, 'a'), (2.5, 'b')) as v(n, s)",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "values promotes to numeric"
+    },
+    {
+        "sql": "select * from (values ('2026-01-01'::date), ('2026-01-02')) v(d)",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "values literal joins date"
+    },
+    {
+        "sql": "select * from (values ($1::int), ($2)) v(x)",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "param in later values row"
+    },
+    {
+        "sql": "select case when qty > 1 then 'many' else 'one' end from order_lines",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "case literals text"
+    },
+    {
+        "sql": "select case when $1 then status else 'paid' end from orders",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "case literal joins enum, param bool"
+    },
+    {
+        "sql": "select case when true then 1 when false then 2.5 else null end",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "case numeric"
+    },
+    {
+        "sql": "select coalesce(shipped_at, '2026-01-01') from orders",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "coalesce literal timestamptz"
+    },
+    {
+        "sql": "select coalesce($1, note) from orders",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "coalesce param text"
+    },
+    {
+        "sql": "select coalesce(null, null)",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "all-unknown coalesce"
+    },
+    {
+        "sql": "select 'abc', null",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "bare literals"
+    },
+    {
+        "sql": "select $1 = 'x'",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "unknown = unknown resolves text"
+    },
+    {
+        "sql": "select id, 'shipped'::order_status from orders where status in ('paid', 'shipped')",
+        "category": "unknown-literal",
+        "invalid": false,
+        "note": "in list literals to enum"
+    },
+    {
+        "sql": "select * from (values ('a'), (1)) v(x)",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "literal a not an integer"
+    },
+    {
+        "sql": "select status from orders union select 1",
+        "category": "unknown-literal",
+        "invalid": true,
+        "note": "enum and integer cannot be matched"
+    },
+    {
+        "sql": "select array[1, 2] < array[1, 3]",
+        "category": "array-row",
+        "invalid": false,
+        "note": "array ordering"
+    },
+    {
+        "sql": "select tags = array['a', 'b'] from products",
+        "category": "array-row",
+        "invalid": false,
+        "note": "array equality"
+    },
+    {
+        "sql": "select tags @> $1 from products",
+        "category": "array-row",
+        "invalid": false,
+        "note": "contains param text[]"
+    },
+    {
+        "sql": "select tags <@ '{a,b}' from products",
+        "category": "array-row",
+        "invalid": false,
+        "note": "contained-by literal"
+    },
+    {
+        "sql": "select tags && array[$1] from products",
+        "category": "array-row",
+        "invalid": false,
+        "note": "overlap param element"
+    },
+    {
+        "sql": "select array[1, 2] = '{1,2}', array[1] <> array[2], array[1, 2] || array[3]",
+        "category": "array-row",
+        "invalid": false,
+        "note": "mixed array ops"
+    },
+    {
+        "sql": "select * from order_lines where (order_id, product_id) = (1, 2)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row equality"
+    },
+    {
+        "sql": "select row(qty, unit_cents) < row(2, 100) from order_lines",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row ordering"
+    },
+    {
+        "sql": "select * from order_lines where (order_id, product_id) in ((1, 2), (3, 4))",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row in list"
+    },
+    {
+        "sql": "select * from customers where (id, name) > ($1, $2)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row compare params"
+    },
+    {
+        "sql": "select row(1, 'a') = row(1, 'a')",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row with unknowns"
+    },
+    {
+        "sql": "select * from products where 'sale' = any(tags)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "literal any column"
+    },
+    {
+        "sql": "select * from orders where id = any($1)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "param bigint[]"
+    },
+    {
+        "sql": "select * from orders where status = any('{paid,shipped}')",
+        "category": "array-row",
+        "invalid": false,
+        "note": "literal array to enum[]"
+    },
+    {
+        "sql": "select * from order_lines where qty > all(array[1, 2])",
+        "category": "array-row",
+        "invalid": false,
+        "note": "all"
+    },
+    {
+        "sql": "select * from order_lines where qty = any(array[$1, $2])",
+        "category": "array-row",
+        "invalid": true,
+        "note": "array of unknown params resolves to text[]"
+    },
+    {
+        "sql": "select * from order_lines where (order_id, product_id) in (select order_id, product_id from order_lines where qty > 5)",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row in subquery"
+    },
+    {
+        "sql": "select tags[1], tags[1:2], tags[:2] from products",
+        "category": "array-row",
+        "invalid": false,
+        "note": "subscripts and slices"
+    },
+    {
+        "sql": "select (array[1, 2, 3])[$1]",
+        "category": "array-row",
+        "invalid": false,
+        "note": "param subscript int4"
+    },
+    {
+        "sql": "select (array[[1, 2], [3, 4]])[1][2], (array[[1, 2], [3, 4]])[1:1][1:2]",
+        "category": "array-row",
+        "invalid": false,
+        "note": "multi-dim subscript and slice"
+    },
+    {
+        "sql": "select (array_agg(id order by id))[1] from orders",
+        "category": "array-row",
+        "invalid": false,
+        "note": "subscript aggregate result"
+    },
+    {
+        "sql": "select (tags)[array_length(tags, 1)] from products where tags[1] = $1",
+        "category": "array-row",
+        "invalid": false,
+        "note": "computed subscript and param"
+    },
+    {
+        "sql": "select (o.id, o.status) is distinct from (1, 'paid') from orders o",
+        "category": "array-row",
+        "invalid": false,
+        "note": "row is distinct from"
+    },
+    {
+        "sql": "select tags is distinct from null, attrs -> 'tags' @> '[\"x\"]' from products",
+        "category": "array-row",
+        "invalid": false,
+        "note": "is distinct null and jsonb contains"
+    },
+    {
+        "sql": "select row(1, 2) = row(1, 2, 3)",
+        "category": "array-row",
+        "invalid": true,
+        "note": "row lengths differ"
+    },
+    {
+        "sql": "select array[1, 2] = array['a', 'b']",
+        "category": "array-row",
+        "invalid": true,
+        "note": "int[] = text[]"
+    },
+    {
+        "sql": "select * from orders where status = any(array['paid', 'shipped'])",
+        "category": "array-row",
+        "invalid": true,
+        "note": "text[] against enum"
+    },
+    {
+        "sql": "select make_interval(days => 3)",
+        "category": "other",
+        "invalid": false,
+        "note": "named arg"
+    },
+    {
+        "sql": "select make_interval(hours => $1)",
+        "category": "other",
+        "invalid": false,
+        "note": "named arg param int4"
+    },
+    {
+        "sql": "select make_timestamptz(2026, 1, 2, 3, 4, 5.5)",
+        "category": "other",
+        "invalid": false,
+        "note": "positional make_timestamptz"
+    },
+    {
+        "sql": "select make_timestamptz(year => 2026, month => 1, mday => 1, hour => 0, min => 0, sec => 0, timezone => 'UTC')",
+        "category": "other",
+        "invalid": false,
+        "note": "all named"
+    },
+    {
+        "sql": "select order_total(order_id => 1)",
+        "category": "other",
+        "invalid": false,
+        "note": "named arg to user function"
+    },
+    {
+        "sql": "select * from customer_orders(cid => $1)",
+        "category": "other",
+        "invalid": false,
+        "note": "named arg to table function param bigint"
+    },
+    {
+        "sql": "select concat_ws(',', variadic array['a', 'b'])",
+        "category": "other",
+        "invalid": false,
+        "note": "variadic concat_ws"
+    },
+    {
+        "sql": "select format('%s-%s', variadic array[1, 2])",
+        "category": "other",
+        "invalid": false,
+        "note": "variadic format"
+    },
+    {
+        "sql": "select format('%1$s %2$s', variadic array[name, email]) from customers",
+        "category": "other",
+        "invalid": false,
+        "note": "variadic array of text and domain"
+    },
+    {
+        "sql": "select ('USD', 100)::money_amount",
+        "category": "other",
+        "invalid": false,
+        "note": "cast row to composite"
+    },
+    {
+        "sql": "select (('USD', 100)::money_amount).cents",
+        "category": "other",
+        "invalid": false,
+        "note": "field of cast composite"
+    },
+    {
+        "sql": "select (m).* from (select row('EUR', 5)::money_amount as m) s",
+        "category": "other",
+        "invalid": false,
+        "note": "star of composite"
+    },
+    {
+        "sql": "select (o).* from (select o from orders o) s",
+        "category": "other",
+        "invalid": false,
+        "note": "star of whole-row"
+    },
+    {
+        "sql": "select (customer_orders(1)).*",
+        "category": "other",
+        "invalid": false,
+        "note": "star of srf call"
+    },
+    {
+        "sql": "select c.id, c.name, c.email, count(o.id) from customers c left join orders o on o.customer_id = c.id group by c.id",
+        "category": "other",
+        "invalid": false,
+        "note": "functional dependency on pk"
+    },
+    {
+        "sql": "select l.order_id, l.product_id, l.qty, l.total_cents from order_lines l group by l.order_id, l.product_id",
+        "category": "other",
+        "invalid": false,
+        "note": "dependency on composite pk"
+    },
+    {
+        "sql": "select order_id, sum(qty) over (partition by order_id order by product_id rows between unbounded preceding and current row) from order_lines",
+        "category": "other",
+        "invalid": false,
+        "note": "rows frame"
+    },
+    {
+        "sql": "select placed_at, count(*) over (order by placed_at range between interval '1 day' preceding and current row) from orders",
+        "category": "other",
+        "invalid": false,
+        "note": "range frame interval offset"
+    },
+    {
+        "sql": "select qty, avg(unit_cents) over (order by qty groups between 1 preceding and 1 following exclude current row) from order_lines",
+        "category": "other",
+        "invalid": false,
+        "note": "groups frame with exclude"
+    },
+    {
+        "sql": "select sum(total_cents) filter (where qty > $1) over w from order_lines window w as (partition by order_id)",
+        "category": "other",
+        "invalid": false,
+        "note": "named window with filter param"
+    },
+    {
+        "sql": "select lag(placed_at, 1, $1) over (order by id) from orders",
+        "category": "other",
+        "invalid": false,
+        "note": "lag default param"
+    },
+    {
+        "sql": "select first_value(status) over w, nth_value(id, 2) over w, ntile(4) over w from orders window w as (order by placed_at rows between unbounded preceding and unbounded following)",
+        "category": "other",
+        "invalid": false,
+        "note": "window functions on named window"
+    },
+    {
+        "sql": "select extract(epoch from placed_at), date_part('year', placed_at), date_trunc('day', placed_at) from orders",
+        "category": "other",
+        "invalid": false,
+        "note": "extract numeric vs date_part float8"
+    },
+    {
+        "sql": "select c.id, o.status from customers c join orders o on o.customer_id = c.id group by c.id",
+        "category": "other",
+        "invalid": true,
+        "note": "non-dependent column not grouped"
+    },
+    {
+        "sql": "select customer_id, handle from customer_handles group by customer_id",
+        "category": "other",
+        "invalid": true,
+        "note": "views carry no pk dependency"
+    },
+    {
+        "sql": "select count(*) over (order by sku range between 1 preceding and current row) from products",
+        "category": "other",
+        "invalid": true,
+        "note": "range offset on text"
+    },
+    {
+        "sql": "select weight_grams from all_products",
+        "category": "other",
+        "invalid": true,
+        "note": "column added after view creation"
+    },
+    {
+        "sql": "select make_interval(day => 3)",
+        "category": "other",
+        "invalid": true,
+        "note": "unknown named arg"
+    }
+]

@@ -12,6 +12,8 @@ export const OID = {
     int8: 20,
     int2: 21,
     int4: 23,
+    int2vector: 22,
+    oidvector: 30,
     text: 25,
     oid: 26,
     tid: 27,
@@ -148,6 +150,11 @@ export interface Relation {
     foreignKeys: ForeignKey[];
     /** Relations a view or materialized view reads, as `schema.name`. */
     dependsOn: string[];
+    /**
+     * Why the static typer could not type this view's query: statements that read it give up,
+     * for Postgres to answer.
+     */
+    untyped?: string;
 }
 
 export interface Warning {

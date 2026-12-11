@@ -16,6 +16,7 @@
 import type { SelectStmt } from 'libpg-query';
 import {
     conjuncts,
+    exprLocation,
     get,
     is,
     kindOf,
@@ -35,12 +36,15 @@ import {
     type Relation,
     type StaticCatalog
 } from './catalog.ts';
+import { literalError } from './literal.ts';
 import {
+    canCast,
     canCoerce,
     commonType,
     expandArgs,
     resolvePolymorphic,
     selectCandidate,
+    CommonTypeError,
     ResolveError,
     type Candidate
 } from './resolve.ts';
@@ -84,6 +88,13 @@ type FromNode = { entry: Entry } | { join: JoinNode };
 interface Resolved {
     type: number;
     nullable: boolean;
+    /** The fields of a record whose type has no catalog entry: a function's row in FROM. */
+    fields?: Field[];
+}
+
+interface Field {
+    name: string;
+    type: number;
 }
 
 /** A name a FROM item makes visible; `ignore` leaves out one join's NULL-extension. */
@@ -101,6 +112,8 @@ class Scope {
     grouped = false;
     /** ROLLUP, CUBE or GROUPING SETS: grouped columns are NULL in the subtotal rows. */
     groupingSets = false;
+    /** An aggregate call belongs to this query level: it is grouped, if only into one group. */
+    aggregates = false;
     readonly parent: Scope | undefined;
     readonly ctes: Map<string, Col[]>;
 
@@ -126,6 +139,14 @@ interface Expr {
     nullParam?: number;
     /** The column a bare reference names. */
     ref?: { entry: Entry; column: string };
+    /** The fields of a record with no catalog type. */
+    fields?: Field[];
+    /** Where it is written. */
+    location?: number;
+    /** A row constructor's fields, which a composite type can take one by one. */
+    row?: Expr[];
+    /** An untyped string literal, which a conversion checks. */
+    literal?: { value: string; location?: number };
 }
 
 interface Selected {
@@ -201,6 +222,67 @@ const nonStrictButNotNull = new Set([
     'jsonb_object'
 ]);
 /** Set-returning functions whose rows can be NULL though their input is not. */
+/** JSON_ARRAYAGG's and JSON_OBJECTAGG's ORDER BY, FILTER and OVER. */
+interface JsonAgg {
+    agg_filter?: Node;
+    over?: unknown;
+}
+
+/** The SQL/JSON expressions: their type without RETURNING, when they are NULL, their name. */
+const jsonExprs: Record<
+    string,
+    | {
+          type: number;
+          ops?: Record<string, number>;
+          nullable: 'always' | 'input' | 'never';
+          name?: string;
+          names?: Record<string, string>;
+      }
+    | undefined
+> = {
+    JsonObjectConstructor: {
+        type: OID.json,
+        nullable: 'never',
+        name: 'json_object'
+    },
+    JsonArrayConstructor: {
+        type: OID.json,
+        nullable: 'never',
+        name: 'json_array'
+    },
+    JsonObjectAgg: {
+        type: OID.json,
+        nullable: 'never',
+        name: 'json_objectagg'
+    },
+    JsonArrayAgg: { type: OID.json, nullable: 'never', name: 'json_arrayagg' },
+    JsonFuncExpr: {
+        type: OID.text,
+        ops: { JSON_QUERY_OP: OID.jsonb, JSON_EXISTS_OP: OID.bool },
+        nullable: 'always',
+        names: {
+            JSON_VALUE_OP: 'json_value',
+            JSON_QUERY_OP: 'json_query',
+            JSON_EXISTS_OP: 'json_exists'
+        }
+    },
+    JsonIsPredicate: { type: OID.bool, nullable: 'input' },
+    JsonParseExpr: { type: OID.json, nullable: 'input', name: 'json' },
+    JsonScalarExpr: { type: OID.json, nullable: 'input', name: 'json_scalar' },
+    JsonSerializeExpr: {
+        type: OID.text,
+        nullable: 'input',
+        name: 'json_serialize'
+    }
+};
+
+/** Columns of set-returning functions that are never NULL. */
+const srfNotNullColumns: Record<string, string[] | undefined> = {
+    jsonb_each: ['key', 'value'],
+    json_each: ['key', 'value'],
+    jsonb_each_text: ['key'],
+    json_each_text: ['key']
+};
 const srfMayYieldNull = new Set([
     'unnest',
     'jsonb_array_elements_text',
@@ -394,6 +476,19 @@ export class Inferrer {
                 }
                 continue;
             }
+            const fieldStar = this.#fieldStar(res.val, scope);
+            if (fieldStar !== undefined) {
+                for (const f of fieldStar) {
+                    cols.push({ name: f.name, type: f.type, nullable: true });
+                    exprs.push({
+                        type: f.type,
+                        nullable: true,
+                        name: f.name,
+                        strength: 2
+                    });
+                }
+                continue;
+            }
             const hint = opts.hints?.[cols.length];
             const e = this.#expr(res.val, scope);
             if (hint !== undefined && e.param !== undefined) {
@@ -443,6 +538,7 @@ export class Inferrer {
             }
         }
         this.#limit(s, scope);
+        this.#checkGrouping(s, scope);
 
         const out = opts.resolveUnknowns
             ? cols.map(c => resolveUnknown(c))
@@ -465,7 +561,10 @@ export class Inferrer {
         }
         const cols = l.cols.map((c, i) => {
             const rc = r.cols[i] ?? c;
-            const type = this.#common([c.type, rc.type], op);
+            const type = this.#common([c.type, rc.type], op, [
+                targetLocation(s.larg ?? {}, i),
+                targetLocation(s.rarg ?? {}, i)
+            ]);
             const nullable =
                 op === 'UNION'
                     ? c.nullable || rc.nullable
@@ -510,10 +609,7 @@ export class Inferrer {
             const type =
                 hint !== undefined && exprs.every(e => e.type === OID.unknown)
                     ? hint
-                    : this.#common(
-                          exprs.map(e => e.type),
-                          'VALUES'
-                      );
+                    : this.#commonOf(exprs, 'VALUES');
             for (const e of exprs) {
                 this.#coerce(e, type);
             }
@@ -530,6 +626,166 @@ export class Inferrer {
                 : cols,
             cardinality: rows.length === 1 ? 'one' : 'many'
         };
+    }
+
+    /**
+     * In a grouped query (GROUP BY, HAVING or an aggregate), every column the output, HAVING and
+     * ORDER BY read outside an aggregate must be grouped, or belong to a table whose primary key
+     * is (check_ungrouped_columns). Subqueries, stars, grouping sets and columns merged by USING
+     * are left to Postgres.
+     */
+    #checkGrouping(s: SelectStmt, scope: Scope): void {
+        const groups = s.groupClause ?? [];
+        if (
+            scope.groupingSets ||
+            groups.some(g => is(g, 'GroupingSet')) ||
+            (groups.length === 0 && !scope.aggregates && !s.havingClause)
+        ) {
+            return;
+        }
+        const targets = (s.targetList ?? []).map(
+            t => get(t, 'ResTarget') ?? {}
+        );
+        const grouped = new Set<string>();
+        const groupedColumns = new Set<string>();
+        const columnKey = (n: Node | undefined): string | undefined => {
+            const ref = get(n, 'ColumnRef');
+            if (ref === undefined || starOf(n)) {
+                return undefined;
+            }
+            const found = this.#lookup(ref, scope, false);
+            return found?.entry && scope.entries.includes(found.entry)
+                ? `${found.entry.id}.${found.name}`
+                : undefined;
+        };
+        for (const g of groups) {
+            const exprs: Node[] = [g];
+            const ordinal = get(g, 'A_Const')?.ival;
+            const byOrdinal = targets[(ordinal?.ival ?? 0) - 1]?.val;
+            if (ordinal !== undefined && byOrdinal !== undefined) {
+                exprs.push(byOrdinal);
+            }
+            const ref = get(g, 'ColumnRef')?.fields ?? [];
+            if (ref.length === 1 && is(ref[0], 'String')) {
+                // An input column first, an output name otherwise: either way, both count.
+                for (const t of targets) {
+                    if (t.name === str(ref[0]) && t.val !== undefined) {
+                        exprs.push(t.val);
+                    }
+                }
+            }
+            for (const e of exprs) {
+                grouped.add(shape(e));
+                const key = columnKey(e);
+                if (key !== undefined) {
+                    groupedColumns.add(key);
+                }
+            }
+        }
+        const dependent = (entry: Entry): boolean => {
+            const primary = entry.relation?.keys.find(k => k.primary);
+            return (
+                entry.relation?.kind === 'table' &&
+                primary !== undefined &&
+                primary.columns.every(c =>
+                    groupedColumns.has(`${entry.id}.${c}`)
+                )
+            );
+        };
+        const check = (n: unknown): void => {
+            if (Array.isArray(n)) {
+                for (const item of n) {
+                    check(item);
+                }
+                return;
+            }
+            if (n === null || typeof n !== 'object') {
+                return;
+            }
+            const node = n as Node;
+            if (grouped.has(shape(node))) {
+                return;
+            }
+            if (is(node, 'SubLink') || is(node, 'GroupingFunc')) {
+                return;
+            }
+            const jsonAgg = (
+                (get(node, 'JsonArrayAgg') ?? get(node, 'JsonObjectAgg')) as
+                    | { constructor?: JsonAgg }
+                    | undefined
+            )?.constructor;
+            if (jsonAgg !== undefined && jsonAgg.over === undefined) {
+                return;
+            }
+            const call = get(node, 'FuncCall');
+            // An aggregate's arguments are not read outside it, but a window aggregate's are.
+            if (
+                call !== undefined &&
+                call.over === undefined &&
+                this.#isAggregateCall(call)
+            ) {
+                return;
+            }
+            const ref = get(node, 'ColumnRef');
+            if (ref !== undefined) {
+                if (starOf(node)) {
+                    return;
+                }
+                const found = this.#lookup(ref, scope, false);
+                const entry = found?.entry;
+                if (
+                    found === undefined ||
+                    entry === undefined ||
+                    !scope.entries.includes(entry) ||
+                    groupedColumns.has(`${entry.id}.${found.name}`) ||
+                    dependent(entry)
+                ) {
+                    return;
+                }
+                throw new SqlError(
+                    `column "${entry.alias}.${found.name}" must appear in the GROUP BY clause or be used in an aggregate function`,
+                    ref.location
+                );
+            }
+            // A node's body, then the body's fields.
+            for (const value of Object.values(node)) {
+                if (value !== null && typeof value === 'object') {
+                    check(value);
+                }
+            }
+        };
+        const outputNames = new Set(
+            targets.map(t => t.name).filter(n => n !== undefined)
+        );
+        for (const t of targets) {
+            check(t.val);
+        }
+        check(s.havingClause);
+        for (const sort of s.sortClause ?? []) {
+            const e = get(sort, 'SortBy')?.node;
+            if (!isOutputRef(e, outputNames)) {
+                check(e);
+            }
+        }
+    }
+
+    /** A call of an aggregate, not of an ordinary function of the same name. */
+    #isAggregateCall(call: Body<'FuncCall'>): boolean {
+        if (call.agg_star === true || call.agg_within_group === true) {
+            return true;
+        }
+        const procs = this.#cat.procs(strs(call.funcname));
+        const n = call.args?.length ?? 0;
+        return (
+            procs.some(
+                p => p.kind === 'a' || p.kind === 'o' || p.kind === 'h'
+            ) &&
+            !procs.some(
+                p =>
+                    (p.kind === 'f' || p.kind === 'w') &&
+                    expandArgs(p.args, p.ndefaults, p.variadic, n) !== undefined
+            )
+        );
     }
 
     #limit(s: SelectStmt, scope: Scope): void {
@@ -737,6 +993,9 @@ export class Inferrer {
                 rv.location
             );
         }
+        if (rel.untyped !== undefined) {
+            throw new GiveUp(rel.untyped);
+        }
         this.#reads?.add(rel);
         return this.#entry(
             scope,
@@ -809,11 +1068,16 @@ export class Inferrer {
         const type = rel
             ? this.#cat.lookupType([rel.schema, rel.name])
             : undefined;
+        const fields =
+            type === undefined
+                ? entry.cols.map(c => ({ name: c.name, type: c.type }))
+                : undefined;
         return {
             name: entry.alias,
             resolve: (ignore?: number) => ({
                 type: type ?? OID.record,
-                nullable: [...entry.nullBy].some(j => j !== ignore)
+                nullable: [...entry.nullBy].some(j => j !== ignore),
+                ...(fields && { fields })
             })
         };
     }
@@ -830,63 +1094,115 @@ export class Inferrer {
     }
 
     #rangeFunction(rf: Body<'RangeFunction'>, scope: Scope): Entry {
-        const functions = rf.functions ?? [];
-        if (rf.is_rowsfrom === true || functions.length !== 1) {
-            throw new GiveUp('ROWS FROM');
-        }
-        const [call, coldefs] = listItems(functions[0]);
         const alias = rf.alias?.aliasname;
         const colnames = strs(rf.alias?.colnames);
-        // Functions in FROM see the items before them.
-        const { expr, proc } = this.#funcCall(
-            get(call, 'FuncCall') ?? {},
-            scope,
-            true
-        );
-        let cols: Col[];
-        let scalar = false;
-        const defs = get(coldefs, 'List')?.items ?? rf.coldeflist;
-        if (defs !== undefined && defs.length > 0) {
-            cols = defs.map(d => {
-                const def = get(d, 'ColumnDef') ?? {};
-                return {
-                    name: def.colname ?? '',
-                    type: this.#typeName(def.typeName),
-                    nullable: true
-                };
-            });
-        } else if (proc?.out) {
-            cols = proc.out.map(o => ({
-                name: o.name,
-                type: o.type,
-                nullable: true
+        let functions = (rf.functions ?? []).map(f => {
+            const [call, coldefs] = listItems(f);
+            return {
+                call: get(call, 'FuncCall') ?? {},
+                defs: get(coldefs, 'List')?.items
+            };
+        });
+        if (rf.is_rowsfrom !== true && rf.coldeflist !== undefined) {
+            const first = functions[0];
+            if (first !== undefined) {
+                first.defs = rf.coldeflist;
+            }
+        }
+        // unnest(a, b, ...) in FROM is ROWS FROM (unnest(a), unnest(b), ...).
+        const only = functions[0]?.call;
+        if (
+            functions.length === 1 &&
+            only !== undefined &&
+            strs(only.funcname)
+                .join('.')
+                .replace(/^pg_catalog\./, '') === 'unnest' &&
+            (only.args?.length ?? 0) > 1 &&
+            only.func_variadic !== true
+        ) {
+            functions = (only.args ?? []).map(a => ({
+                call: { ...only, args: [a] },
+                defs: undefined
             }));
-        } else if (this.#cat.type(expr.type)?.kind === 'c') {
-            cols = (this.#cat.type(expr.type)?.columns ?? []).map(c =>
-                this.#columnOf(c)
-            );
-        } else {
-            const name = proc?.name ?? expr.name ?? '?column?';
-            const nullable = proc
-                ? srfMayYieldNull.has(proc.name) ||
-                  (!proc.retset && expr.nullable)
-                : true;
-            scalar = true;
-            cols = [
-                {
-                    name: proc?.outName ?? alias ?? name,
+        }
+        const several = functions.length > 1;
+        let scalar = false;
+        let cols: Col[] = [];
+        let firstName: string | undefined;
+        for (const f of functions) {
+            // Functions in FROM see the items before them.
+            const { expr, proc } = this.#funcCall(f.call, scope, true);
+            firstName ??= proc?.name ?? expr.name;
+            const record = expr.type === OID.record && proc?.out === undefined;
+            const defs = f.defs ?? [];
+            if (defs.length > 0 && !record) {
+                throw new SqlError(
+                    'a column definition list is only allowed for functions returning "record"',
+                    locationOf(defs[0])
+                );
+            }
+            if (defs.length === 0 && record) {
+                throw new SqlError(
+                    'a column definition list is required for functions returning "record"',
+                    f.call.location
+                );
+            }
+            if (defs.length > 0) {
+                cols.push(
+                    ...defs.map(d => {
+                        const def = get(d, 'ColumnDef') ?? {};
+                        return {
+                            name: def.colname ?? '',
+                            type: this.#typeName(def.typeName),
+                            nullable: true
+                        };
+                    })
+                );
+            } else if (proc?.out) {
+                const notNull = srfNotNullColumns[proc.name] ?? [];
+                cols.push(
+                    ...proc.out.map(o => ({
+                        name: o.name,
+                        type: o.type,
+                        nullable: !notNull.includes(o.name)
+                    }))
+                );
+            } else if (this.#cat.type(expr.type)?.kind === 'c') {
+                cols.push(
+                    ...(this.#cat.type(expr.type)?.columns ?? []).map(c =>
+                        this.#columnOf(c)
+                    )
+                );
+            } else {
+                const name = proc?.name ?? expr.name ?? '?column?';
+                const nullable = proc
+                    ? srfMayYieldNull.has(proc.name) ||
+                      (!proc.retset && expr.nullable)
+                    : true;
+                scalar = !several;
+                cols.push({
+                    name: proc?.outName ?? (several ? name : (alias ?? name)),
                     type: expr.type,
                     nullable
-                }
-            ];
+                });
+            }
         }
-        cols = rename(cols, colnames);
+        if (several) {
+            // The shorter functions run out first: their columns are NULL from there on.
+            cols = cols.map(c => ({ ...c, nullable: true }));
+        }
         if (rf.ordinality === true) {
             cols.push({ name: 'ordinality', type: OID.int8, nullable: false });
         }
+        if (colnames.length > cols.length) {
+            throw new SqlError(
+                `table "${alias ?? firstName ?? ''}" has ${cols.length} columns available but ${colnames.length} columns specified`
+            );
+        }
+        cols = rename(cols, colnames);
         const entry = this.#entry(
             scope,
-            alias ?? proc?.name ?? 'function',
+            alias ?? firstName ?? 'function',
             cols
         );
         if (scalar && rf.ordinality !== true) {
@@ -1125,6 +1441,12 @@ export class Inferrer {
     }
 
     #expr(n: Node | undefined, scope: Scope): Expr {
+        const e = this.#exprAt(n, scope);
+        e.location ??= exprLocation(n);
+        return e;
+    }
+
+    #exprAt(n: Node | undefined, scope: Scope): Expr {
         if (n === undefined) {
             throw new GiveUp('a missing expression');
         }
@@ -1190,10 +1512,7 @@ export class Inferrer {
             const args = (n.CoalesceExpr.args ?? []).map(a =>
                 this.#expr(a, scope)
             );
-            const type = this.#common(
-                args.map(a => a.type),
-                'COALESCE'
-            );
+            const type = this.#commonOf(args, 'COALESCE');
             for (const a of args) {
                 this.#coerce(a, type);
             }
@@ -1212,10 +1531,7 @@ export class Inferrer {
             const args = (n.MinMaxExpr.args ?? []).map(a =>
                 this.#expr(a, scope)
             );
-            const type = this.#common(
-                args.map(a => a.type),
-                greatest ? 'GREATEST' : 'LEAST'
-            );
+            const type = this.#commonOf(args, greatest ? 'GREATEST' : 'LEAST');
             for (const a of args) {
                 this.#coerce(a, type);
             }
@@ -1260,14 +1576,13 @@ export class Inferrer {
             };
         }
         if ('RowExpr' in n) {
-            for (const a of n.RowExpr.args ?? []) {
-                this.#expr(a, scope);
-            }
+            const row = (n.RowExpr.args ?? []).map(a => this.#expr(a, scope));
             return {
                 type: OID.record,
                 nullable: false,
                 name: 'row',
-                strength: 2
+                strength: 2,
+                row
             };
         }
         if ('SubLink' in n) {
@@ -1297,6 +1612,10 @@ export class Inferrer {
         if ('SetToDefault' in n) {
             return { type: OID.unknown, nullable: true, strength: 0 };
         }
+        const json = this.#json(n, scope);
+        if (json !== undefined) {
+            return json;
+        }
         throw new GiveUp(`expression ${kindOf(n)}`);
     }
 
@@ -1323,6 +1642,84 @@ export class Inferrer {
         return this.#params[i - 1]?.type ?? OID.unknown;
     }
 
+    /** The SQL/JSON constructors, queries and predicates; undefined for anything else. */
+    #json(n: Node, scope: Scope): Expr | undefined {
+        const kind = kindOf(n) ?? '';
+        const shape = jsonExprs[kind];
+        if (shape === undefined) {
+            return undefined;
+        }
+        const body = Object.values(n)[0] as {
+            op?: string;
+            output?: { typeName?: Body<'TypeName'> };
+            constructor?: JsonAgg;
+        };
+        const inputs: Expr[] = [];
+        // Every expression inside, but for the RETURNING clause and the formats.
+        const walk = (v: unknown): void => {
+            if (Array.isArray(v)) {
+                for (const item of v) {
+                    walk(item);
+                }
+                return;
+            }
+            if (v === null || typeof v !== 'object') {
+                return;
+            }
+            const keys = Object.keys(v);
+            const k = keys[0] ?? '';
+            if (
+                keys.length === 1 &&
+                /^[A-Z]/u.test(k) &&
+                k !== 'JsonKeyValue' &&
+                k !== 'JsonValueExpr'
+            ) {
+                if (k === 'SortBy') {
+                    inputs.push(
+                        this.#expr(get(v as Node, 'SortBy')?.node, scope)
+                    );
+                } else if (k === 'SelectStmt') {
+                    throw new GiveUp('JSON_ARRAY(query)');
+                } else {
+                    inputs.push(this.#expr(v as Node, scope));
+                }
+                return;
+            }
+            for (const [key, value] of Object.entries(v)) {
+                if (
+                    key !== 'output' &&
+                    key !== 'format' &&
+                    key !== 'agg_filter'
+                ) {
+                    walk(value);
+                }
+            }
+        };
+        walk(body);
+        const agg = body.constructor;
+        if (agg?.agg_filter) {
+            this.#boolean(agg.agg_filter, scope, 'FILTER');
+        }
+        const aggregate = kind === 'JsonObjectAgg' || kind === 'JsonArrayAgg';
+        if (aggregate && agg?.over === undefined) {
+            scope.aggregates = true;
+        }
+        const op = body.op ?? '';
+        const returning = body.output?.typeName;
+        const type =
+            returning === undefined
+                ? (shape.ops?.[op] ?? shape.type)
+                : this.#typeName(returning);
+        const nullable =
+            shape.nullable === 'always' ||
+            (shape.nullable === 'input' && inputs.some(i => i.nullable)) ||
+            (aggregate && !scope.grouped && agg?.over === undefined);
+        const name = shape.names?.[op] ?? shape.name;
+        return name === undefined
+            ? { type, nullable, strength: 0 }
+            : { type, nullable, name, strength: 2 };
+    }
+
     #typeCast(b: Body<'TypeCast'>, scope: Scope): Expr {
         const target = this.#typeName(b.typeName);
         const array = get(b.arg, 'A_ArrayExpr');
@@ -1336,6 +1733,16 @@ export class Inferrer {
         }
         const arg = this.#expr(b.arg, scope);
         this.#coerce(arg, target);
+        if (
+            arg.param === undefined &&
+            arg.type !== OID.unknown &&
+            !canCast(this.#cat, arg.type, target)
+        ) {
+            throw new SqlError(
+                `cannot cast type ${this.#display(arg.type)} to ${this.#display(target)}`,
+                b.location
+            );
+        }
         const typeLast = str(b.typeName?.names?.at(-1));
         const np =
             arg.nullParam === undefined ? {} : { nullParam: arg.nullParam };
@@ -1378,10 +1785,7 @@ export class Inferrer {
             ? this.#expr(b.defresult, scope)
             : undefined;
         const all = otherwise ? [...results, otherwise] : results;
-        const type = this.#common(
-            all.map(r => r.type),
-            'CASE'
-        );
+        const type = this.#commonOf(all, 'CASE');
         for (const r of all) {
             this.#coerce(r, type);
         }
@@ -1401,33 +1805,62 @@ export class Inferrer {
 
     #indirection(b: Body<'A_Indirection'>, scope: Scope, n: Node): Expr {
         const arg = this.#expr(b.arg, scope);
-        let { type, name, strength, nullable } = arg;
-        for (const ind of b.indirection ?? []) {
-            const indices = get(ind, 'A_Indices');
-            if (indices !== undefined) {
-                if (!this.#cat.isArray(type)) {
-                    throw new SqlError(
-                        `cannot subscript type ${this.#display(type)} because it does not support subscripting`,
-                        locationOf(n)
-                    );
-                }
-                for (const k of [indices.uidx, indices.lidx]) {
-                    if (k) {
-                        this.#coerce(this.#expr(k, scope), OID.int4);
+        let { type, name, strength, nullable, fields } = arg;
+        const inds = b.indirection ?? [];
+        for (let i = 0; i < inds.length; i++) {
+            const ind = inds[i];
+            if (is(ind, 'A_Indices')) {
+                // Consecutive subscripts are one subscripting: a slice if any of them is.
+                const group: Array<Body<'A_Indices'>> = [];
+                for (; i < inds.length; i++) {
+                    const g = get(inds[i], 'A_Indices');
+                    if (g === undefined) {
+                        break;
                     }
+                    group.push(g);
                 }
-                if (indices.is_slice !== true) {
-                    type = this.#cat.elementOf(type);
-                }
+                i--;
+                ({ type } = this.#subscript(type, group, scope, n));
+                fields = undefined;
                 nullable = true;
             } else if (is(ind, 'String')) {
-                const t = this.#cat.type(this.#cat.baseType(type));
-                const col = t?.columns?.find(c => c.name === str(ind));
-                if (col === undefined) {
+                const field = str(ind);
+                const own =
+                    fields ??
+                    this.#cat
+                        .type(this.#cat.baseType(type))
+                        ?.columns?.map(c => ({ name: c.name, type: c.type }));
+                const col = own?.find(c => c.name === field);
+                if (col !== undefined) {
+                    type = col.type;
+                    fields = undefined;
+                } else if (i === 0 && type !== OID.record) {
+                    // (x).f is f(x) where x has no field f (ParseFuncOrColumn).
+                    let call;
+                    try {
+                        call = this.#funcCall(
+                            {
+                                funcname: [{ String: { sval: field } }],
+                                args: b.arg ? [b.arg] : [],
+                                location: locationOf(n)
+                            },
+                            scope,
+                            false
+                        ).expr;
+                    } catch (e) {
+                        if (own !== undefined && e instanceof SqlError) {
+                            throw new SqlError(
+                                `column "${field}" not found in data type ${this.#display(type)}`,
+                                locationOf(n)
+                            );
+                        }
+                        throw e;
+                    }
+                    ({ type, fields } = call);
+                } else {
                     throw new GiveUp('a field of a composite value');
                 }
-                type = col.type;
-                name = str(ind);
+                name = field;
                 strength = 2;
                 nullable = true;
             } else {
@@ -1438,8 +1871,74 @@ export class Inferrer {
             type,
             nullable,
             ...(name !== undefined && { name }),
-            strength
+            strength,
+            ...(fields && { fields })
         };
+    }
+
+    /** The fields `(x).*` expands to in a target list; undefined for anything else. */
+    #fieldStar(n: Node | undefined, scope: Scope): Field[] | undefined {
+        const ind = get(n, 'A_Indirection');
+        const list = ind?.indirection ?? [];
+        if (ind === undefined || !is(list.at(-1), 'A_Star')) {
+            return undefined;
+        }
+        const rest = list.slice(0, -1);
+        const value =
+            rest.length === 0
+                ? this.#expr(ind.arg, scope)
+                : this.#expr(
+                      { A_Indirection: { ...ind, indirection: rest } },
+                      scope
+                  );
+        const fields =
+            value.fields ??
+            this.#cat
+                .type(this.#cat.baseType(value.type))
+                ?.columns?.map(c => ({ name: c.name, type: c.type }));
+        if (fields === undefined) {
+            throw new GiveUp("a composite value's *");
+        }
+        return fields;
+    }
+
+    /** Subscripts on an array (an element, or a slice) or on jsonb. */
+    #subscript(
+        type: number,
+        group: Array<Body<'A_Indices'>>,
+        scope: Scope,
+        at: Node
+    ): { type: number } {
+        const slice = group.some(g => g.is_slice === true);
+        const base = this.#cat.baseType(type);
+        const indices = group.flatMap(g => [g.lidx, g.uidx]);
+        if (this.#cat.isArray(base)) {
+            for (const k of indices) {
+                if (k) {
+                    this.#coerce(this.#expr(k, scope), OID.int4);
+                }
+            }
+            return { type: slice ? base : this.#cat.elementOf(base) };
+        }
+        if (base === OID.jsonb) {
+            if (slice) {
+                throw new SqlError(
+                    'jsonb subscript does not support slices',
+                    locationOf(at)
+                );
+            }
+            for (const k of indices) {
+                if (k) {
+                    const e = this.#expr(k, scope);
+                    this.#coerce(e, e.type === OID.int4 ? OID.int4 : OID.text);
+                }
+            }
+            return { type: OID.jsonb };
+        }
+        throw new SqlError(
+            `cannot subscript type ${this.#display(type)} because it does not support subscripting`,
+            exprLocation(at)
+        );
     }
 
     #aExpr(b: Body<'A_Expr'>, scope: Scope, at: Node): Expr {
@@ -1449,6 +1948,16 @@ export class Inferrer {
             case 'AEXPR_LIKE':
             case 'AEXPR_ILIKE':
             case 'AEXPR_SIMILAR': {
+                const rows = this.#rowCompare(
+                    name,
+                    b.lexpr,
+                    b.rexpr,
+                    scope,
+                    at
+                );
+                if (rows !== undefined) {
+                    return rows;
+                }
                 const l = b.lexpr ? this.#expr(b.lexpr, scope) : undefined;
                 const r = this.#expr(b.rexpr, scope);
                 return this.#operator(name, l, r, at);
@@ -1485,6 +1994,9 @@ export class Inferrer {
             }
             case 'AEXPR_DISTINCT':
             case 'AEXPR_NOT_DISTINCT': {
+                if (this.#rowCompare(['='], b.lexpr, b.rexpr, scope, at)) {
+                    return { type: OID.bool, nullable: false, strength: 0 };
+                }
                 const l = this.#expr(b.lexpr, scope);
                 const r = this.#expr(b.rexpr, scope);
                 this.#operator(['='], l, r, at);
@@ -1495,9 +2007,12 @@ export class Inferrer {
             case 'AEXPR_NULLIF': {
                 const l = this.#expr(b.lexpr, scope);
                 const r = this.#expr(b.rexpr, scope);
+                // NULLIF's type is its first argument's, as the = operator takes it.
+                const op = this.#operatorTypes(['='], l.type, r.type, at);
                 this.#operator(['='], l, r, at);
+                const taken = op.args[0] ?? l.type;
                 const type =
-                    l.param === undefined ? l.type : this.#paramType(l.param);
+                    l.param === undefined ? taken : this.#paramType(l.param);
                 return {
                     type: type === OID.unknown ? r.type : type,
                     nullable: true,
@@ -1506,6 +2021,18 @@ export class Inferrer {
                 };
             }
             case 'AEXPR_IN': {
+                if (is(b.lexpr, 'RowExpr')) {
+                    const tests = listItems(b.rexpr).map(i =>
+                        this.#rowCompare(name, b.lexpr, i, scope, at)
+                    );
+                    if (tests.every(t => t !== undefined)) {
+                        return {
+                            type: OID.bool,
+                            nullable: tests.some(t => t.nullable),
+                            strength: 0
+                        };
+                    }
+                }
                 const l = this.#expr(b.lexpr, scope);
                 const items = listItems(b.rexpr).map(i => this.#expr(i, scope));
                 for (const item of items) {
@@ -1539,6 +2066,57 @@ export class Inferrer {
             default:
                 throw new GiveUp(`operator form ${b.kind}`);
         }
+    }
+
+    /**
+     * A comparison of two row constructors, `(a, b) < (1, 2)`: element by element
+     * (make_row_comparison_op). Undefined when either side is not a row constructor.
+     */
+    #rowCompare(
+        name: string[],
+        left: Node | undefined,
+        right: Node | undefined,
+        scope: Scope,
+        at: Node | undefined
+    ): Expr | undefined {
+        const l = get(left, 'RowExpr');
+        const r = get(right, 'RowExpr');
+        if (l === undefined || r === undefined) {
+            return undefined;
+        }
+        const ls = (l.args ?? []).map(a => this.#expr(a, scope));
+        const rs = (r.args ?? []).map(a => this.#expr(a, scope));
+        return this.#pairwise(name, ls, rs, at);
+    }
+
+    #pairwise(
+        name: string[],
+        ls: Expr[],
+        rs: Expr[],
+        at: Node | undefined
+    ): Expr {
+        if (ls.length !== rs.length) {
+            throw new SqlError(
+                'unequal number of entries in row expressions',
+                locationOf(at)
+            );
+        }
+        let nullable = false;
+        for (const [i, le] of ls.entries()) {
+            const re = rs[i];
+            if (re === undefined) {
+                continue;
+            }
+            const res = this.#operator(name, le, re, at);
+            if (res.type !== OID.bool) {
+                throw new SqlError(
+                    `row comparison operator must yield type boolean, not type ${this.#display(res.type)}`,
+                    locationOf(at)
+                );
+            }
+            nullable ||= res.nullable;
+        }
+        return { type: OID.bool, nullable, strength: 0 };
     }
 
     /** An operator call: overload resolution over pg_operator, then the chosen operator's types. */
@@ -1622,12 +2200,12 @@ export class Inferrer {
     ): { expr: Expr; proc?: Proc } {
         const names = strs(b.funcname);
         const fname = names.at(-1) ?? '';
-        const args = (b.args ?? []).map(a => this.#expr(a, scope));
+        const direct = (b.args ?? []).map(a => this.#expr(a, scope));
+        const ordered = (b.agg_order ?? []).map(o =>
+            this.#expr(get(o, 'SortBy')?.node, scope)
+        );
         if (b.agg_filter) {
             this.#boolean(b.agg_filter, scope, 'FILTER');
-        }
-        for (const o of b.agg_order ?? []) {
-            this.#expr(get(o, 'SortBy')?.node, scope);
         }
         if (b.over) {
             for (const p of b.over.partitionClause ?? []) {
@@ -1637,33 +2215,55 @@ export class Inferrer {
                 this.#expr(get(o, 'SortBy')?.node, scope);
             }
         }
-        if (b.func_variadic === true) {
-            throw new GiveUp('VARIADIC in a call');
-        }
+        const within = b.agg_within_group === true;
+        // An ordered-set aggregate takes its direct arguments, then its WITHIN GROUP ones.
+        const args = within ? [...direct, ...ordered] : direct;
         const inputs = args.map(a => a.type);
+        const named = (b.args ?? []).map(a => get(a, 'NamedArgExpr')?.name);
         const procs = this.#cat.procs(names);
         const candidates: Array<Candidate<Proc>> = [];
-        const within = b.agg_within_group === true;
         for (const p of procs) {
-            const ordered = p.kind === 'o' || p.kind === 'h';
+            const isOrdered = p.kind === 'o' || p.kind === 'h';
             if (
                 within
-                    ? !ordered
-                    : ordered || (b.over ? p.kind === 'f' : p.kind === 'w')
+                    ? !isOrdered
+                    : isOrdered || (b.over ? p.kind === 'f' : p.kind === 'w')
             ) {
                 continue;
             }
             if (b.agg_star === true && p.kind !== 'a') {
                 continue;
             }
-            const expanded = expandArgs(
-                p.args,
-                p.ndefaults,
-                p.variadic,
-                args.length
+            const expanded = callArgs(
+                p,
+                args.length,
+                named,
+                b.func_variadic === true
             );
             if (expanded) {
                 candidates.push({ args: expanded, ret: p.ret, source: p });
+            }
+        }
+        // A VARIADIC function spread to the same arguments as a plain one gives way to it
+        // (FuncnameGetCandidates).
+        const plain = candidates.filter(
+            c =>
+                c.args.length === c.source.args.length &&
+                c.args.every((a, i) => a === c.source.args[i])
+        );
+        for (let i = candidates.length - 1; i >= 0; i--) {
+            const c = candidates[i];
+            if (
+                c !== undefined &&
+                c.source.variadic !== 0 &&
+                !plain.includes(c) &&
+                plain.some(
+                    o =>
+                        o.args.length === c.args.length &&
+                        o.args.every((a, k) => a === c.args[k])
+                )
+            ) {
+                candidates.splice(i, 1);
             }
         }
         let chosen: Candidate<Proc>;
@@ -1679,7 +2279,15 @@ export class Inferrer {
             const shownArgs =
                 b.agg_star === true
                     ? '*'
-                    : inputs.map(t => this.#display(t)).join(', ');
+                    : inputs
+                          .map((t, i) => {
+                              const n = named[i];
+                              const shown = this.#display(t);
+                              return n === undefined
+                                  ? shown
+                                  : `${n} => ${shown}`;
+                          })
+                          .join(', ');
             const sig = `${names.join('.')}(${shownArgs})`;
             if (e.message === 'ambiguous') {
                 throw new SqlError(`function ${sig} is not unique`, b.location);
@@ -1687,6 +2295,21 @@ export class Inferrer {
             throw new SqlError(`function ${sig} does not exist`, b.location);
         }
         const proc = chosen.source;
+        if (
+            (proc.kind === 'a' || proc.kind === 'o' || proc.kind === 'h') &&
+            b.over === undefined
+        ) {
+            scope.aggregates = true;
+        }
+        if (within && b.over !== undefined) {
+            throw new SqlError(
+                `OVER is not supported for ordered-set aggregate ${fname}`,
+                b.location
+            );
+        }
+        if (proc.kind === 'h') {
+            this.#hypothetical(direct, ordered, names, b);
+        }
         let resolved: { args: number[]; ret: number };
         try {
             resolved = resolvePolymorphic(
@@ -1710,7 +2333,13 @@ export class Inferrer {
         const nullable = this.#callNullable(proc, b, args, scope);
         if (proc.out && !inFrom) {
             return {
-                expr: { type: OID.record, nullable, name: fname, strength: 2 },
+                expr: {
+                    type: OID.record,
+                    nullable,
+                    name: fname,
+                    strength: 2,
+                    fields: proc.out
+                },
                 proc
             };
         }
@@ -1718,6 +2347,36 @@ export class Inferrer {
             expr: { type: resolved.ret, nullable, name: fname, strength: 2 },
             proc
         };
+    }
+
+    /**
+     * A hypothetical-set aggregate (rank(...) WITHIN GROUP (ORDER BY ...)): as many direct
+     * arguments as ordered ones, each pair resolved to a common type.
+     */
+    #hypothetical(
+        direct: Expr[],
+        ordered: Expr[],
+        names: string[],
+        b: Body<'FuncCall'>
+    ): void {
+        if (direct.length !== ordered.length) {
+            const shown = [...direct, ...ordered].map(a =>
+                this.#display(a.type)
+            );
+            throw new SqlError(
+                `function ${names.join('.')}(${shown.join(', ')}) does not exist`,
+                b.location
+            );
+        }
+        for (const [i, d] of direct.entries()) {
+            const o = ordered[i];
+            if (o === undefined) {
+                continue;
+            }
+            const type = this.#commonOf([d, o], 'WITHIN GROUP');
+            this.#coerce(d, type);
+            this.#coerce(o, type);
+        }
     }
 
     #callNullable(
@@ -1728,6 +2387,17 @@ export class Inferrer {
     ): boolean {
         const fname = proc.name;
         const anyNullable = args.some(a => a.nullable);
+        // lower() and upper() of an empty or unbounded range are NULL.
+        if (
+            (fname === 'lower' || fname === 'upper') &&
+            args.some(a => {
+                const kind = this.#cat.type(this.#cat.baseType(a.type))?.kind;
+                return kind === 'r' || kind === 'm';
+            })
+        ) {
+            return true;
+        }
+
         if (proc.kind === 'a' || proc.kind === 'o' || proc.kind === 'h') {
             // Over a non-empty group (GROUP BY, or a window frame holding the current row) an
             // aggregate of non-NULL values is not NULL, but for a few statistics that need two rows.
@@ -1735,9 +2405,21 @@ export class Inferrer {
             if (fname === 'count' || fname === 'regr_count') {
                 return false;
             }
+            if (proc.kind === 'h') {
+                // rank() and the like over no rows still rank the hypothetical row.
+                return false;
+            }
+            if (proc.kind === 'o') {
+                // Ordered-set aggregates skip NULL inputs: NULL over no non-NULL input.
+                const orderedArgs = args.slice(proc.ndirect);
+                return (
+                    b.agg_filter !== undefined ||
+                    !nonEmpty ||
+                    orderedArgs.some(a => a.nullable)
+                );
+            }
             if (
                 b.agg_filter !== undefined ||
-                proc.kind !== 'a' ||
                 aggregateMayBeNull.has(fname) ||
                 fname.startsWith('regr_')
             ) {
@@ -1772,6 +2454,11 @@ export class Inferrer {
                     this.#cat.type(second.type)?.category === 'S')
             );
         }
+        // A range or multirange type's constructors take NULL bounds as unbounded.
+        const ret = this.#cat.type(proc.ret);
+        if ((ret?.kind === 'r' || ret?.kind === 'm') && ret.name === fname) {
+            return false;
+        }
         return !nonStrictButNotNull.has(fname);
     }
 
@@ -1801,7 +2488,12 @@ export class Inferrer {
                               name: c.name,
                               strength: c.name === '?column?' ? 0 : 2
                           };
-                return { type: c.type, nullable: true, ...named };
+                // NULL when the subquery gives no row: unless it always gives one.
+                return {
+                    type: c.type,
+                    nullable: c.nullable || out.cardinality !== 'one',
+                    ...named
+                };
             }
             case 'ARRAY_SUBLINK': {
                 const c = out.cols[0] ?? { type: OID.unknown };
@@ -1816,6 +2508,29 @@ export class Inferrer {
             }
             case 'ANY_SUBLINK':
             case 'ALL_SUBLINK': {
+                const row = get(b.testexpr, 'RowExpr');
+                if (row !== undefined) {
+                    const ls = (row.args ?? []).map(a => this.#expr(a, scope));
+                    if (ls.length !== out.cols.length) {
+                        throw new SqlError(
+                            ls.length < out.cols.length
+                                ? 'subquery has too many columns'
+                                : 'subquery has too few columns',
+                            b.location
+                        );
+                    }
+                    const res = this.#pairwise(
+                        b.operName ? strs(b.operName) : ['='],
+                        ls,
+                        out.cols.map(c => ({
+                            type: c.type,
+                            nullable: c.nullable,
+                            strength: 0
+                        })),
+                        b.testexpr
+                    );
+                    return res;
+                }
                 const l = this.#expr(b.testexpr, scope);
                 const c = out.cols[0] ?? { type: OID.unknown, nullable: true };
                 this.#operator(
@@ -1977,7 +2692,12 @@ export class Inferrer {
             const star = starOf(res.val);
             if (star) {
                 for (const item of this.#expand(star, scope, res.val)) {
-                    cols.push({ name: item.name, ...item.resolve() });
+                    const r = item.resolve();
+                    cols.push({
+                        name: item.name,
+                        type: r.type,
+                        nullable: r.nullable
+                    });
                 }
                 continue;
             }
@@ -2036,8 +2756,10 @@ export class Inferrer {
                 ? 'zero-or-one'
                 : 'one';
         }
+        // The SELECT's untyped literals stay unknown, for the target columns to type them; a set
+        // operation's still resolve to text first.
         const out = this.#select(select, scope, {
-            resolveUnknowns: true,
+            resolveUnknowns: false,
             hints: targets.map(t => t.type)
         });
         for (const [i, c] of out.cols.entries()) {
@@ -2049,7 +2771,8 @@ export class Inferrer {
             }
             if (!canCoerce(this.#cat, c.type, t.type, true)) {
                 throw new SqlError(
-                    `column "${t.name}" is of type ${this.#display(t.type)} but expression is of type ${this.#display(c.type)}`
+                    `column "${t.name}" is of type ${this.#display(t.type)} but expression is of type ${this.#display(c.type)}`,
+                    targetLocation(select, i)
                 );
             }
         }
@@ -2064,10 +2787,11 @@ export class Inferrer {
     ): void {
         for (const t of targetList) {
             const res = get(t, 'ResTarget') ?? {};
-            if ((res.indirection ?? []).length > 0) {
-                throw new GiveUp('an UPDATE of part of a column');
-            }
-            const c = column(res.name, res.location);
+            const whole = column(res.name, res.location);
+            const c =
+                (res.indirection ?? []).length > 0
+                    ? this.#partOf(whole, res.indirection ?? [], scope)
+                    : whole;
             const multi = get(res.val, 'MultiAssignRef');
             if (multi === undefined) {
                 if (is(res.val, 'SetToDefault')) {
@@ -2088,6 +2812,45 @@ export class Inferrer {
         }
     }
 
+    /**
+     * The target of `SET col[i] = ...` or `SET col.field = ...`: an element or slice of an array,
+     * a jsonb subscript, a composite field. Never generated, and it may be set to NULL.
+     */
+    #partOf(c: Column, indirection: Node[], scope: Scope): Column {
+        let type = c.type;
+        let name = c.name;
+        for (let i = 0; i < indirection.length; i++) {
+            const field = get(indirection[i], 'String');
+            if (field !== undefined) {
+                const col = this.#cat
+                    .type(this.#cat.baseType(type))
+                    ?.columns?.find(f => f.name === field.sval);
+                if (col === undefined) {
+                    throw new GiveUp('an UPDATE of part of a column');
+                }
+                type = col.type;
+                name = `${name}.${col.name}`;
+                continue;
+            }
+            const group: Array<Body<'A_Indices'>> = [];
+            for (; i < indirection.length; i++) {
+                const g = get(indirection[i], 'A_Indices');
+                if (g === undefined) {
+                    break;
+                }
+                group.push(g);
+            }
+            i--;
+            if (group.length === 0) {
+                throw new GiveUp('an UPDATE of part of a column');
+            }
+            ({ type } = this.#subscript(type, group, scope, {
+                ColumnRef: { fields: [{ String: { sval: c.name } }] }
+            }));
+        }
+        return { ...c, name, type, notNull: false, generated: c.generated };
+    }
+
     // ------------------------------------------------------------------ cardinality
 
     /**
@@ -2098,17 +2861,23 @@ export class Inferrer {
         const groups = s.groupClause ?? [];
         const aggregate =
             groups.length === 0 &&
-            exprs.some(
-                e => e.name !== undefined && this.#isAggregateName(e.name)
-            ) &&
+            (scope.aggregates ||
+                exprs.some(
+                    e => e.name !== undefined && this.#isAggregateName(e.name)
+                )) &&
             !(s.targetList ?? []).some(t =>
                 is(get(t, 'ResTarget')?.val, 'ColumnRef')
             );
+        const cut = s.limitOffset !== undefined || isZero(s.limitCount);
         if (aggregate && !s.havingClause) {
-            return 'one';
+            return cut ? 'zero-or-one' : 'one';
         }
         if ((s.fromClause ?? []).length === 0) {
-            return 'one';
+            return s.whereClause !== undefined ||
+                s.havingClause !== undefined ||
+                cut
+                ? 'zero-or-one'
+                : 'one';
         }
         const limitOne = isOne(s.limitCount);
         if (scope.entries.length === 0) {
@@ -2175,15 +2944,37 @@ export class Inferrer {
 
     // ------------------------------------------------------------------ types
 
-    #common(types: number[], context: string): number {
+    #common(
+        types: number[],
+        context: string,
+        locations?: Array<number | undefined>
+    ): number {
         try {
-            return commonType(this.#cat, types, context);
+            return commonType(this.#cat, types);
         } catch (e) {
+            if (e instanceof CommonTypeError) {
+                const [a, b] = [this.#display(e.from), this.#display(e.to)];
+                throw new SqlError(
+                    e.matched
+                        ? `${context} types ${a} and ${b} cannot be matched`
+                        : `${context} could not convert type ${a} to ${b}`,
+                    locations?.[e.index]
+                );
+            }
             if (e instanceof ResolveError) {
                 throw new SqlError(e.message);
             }
             throw e;
         }
+    }
+
+    /** The common type of expressions, an error pointing at the one that does not fit. */
+    #commonOf(exprs: Expr[], context: string): number {
+        return this.#common(
+            exprs.map(e => e.type),
+            context,
+            exprs.map(e => e.location)
+        );
     }
 
     /** Gives an open `$n` the type its context needs; checks an assignment's coercion. */
@@ -2202,11 +2993,48 @@ export class Inferrer {
                 return;
             }
         }
-        if (
-            e.type === OID.unknown ||
-            target === OID.unknown ||
-            target === OID.any
-        ) {
+        if (target === OID.unknown || target === OID.any) {
+            return;
+        }
+        if (e.type === OID.unknown) {
+            const error =
+                e.literal === undefined
+                    ? undefined
+                    : literalError(this.#cat, e.literal.value, target, t =>
+                          this.#display(t)
+                      );
+            if (error !== undefined) {
+                throw new SqlError(error, e.literal?.location);
+            }
+            return;
+        }
+        const columns = this.#cat.type(this.#cat.baseType(target))?.columns;
+        if (e.type === OID.record && columns !== undefined) {
+            // coerce_record_to_complex: a ROW(...) converts field by field.
+            const fields = e.row;
+            const fits =
+                fields !== undefined &&
+                fields.length === columns.length &&
+                columns.every((c, i) => {
+                    const f = fields[i];
+                    if (f === undefined) {
+                        return false;
+                    }
+                    if (
+                        f.type !== OID.unknown &&
+                        !canCoerce(this.#cat, f.type, c.type, assignment)
+                    ) {
+                        return false;
+                    }
+                    this.#coerce(f, c.type, assignment);
+                    return true;
+                });
+            if (!fits) {
+                throw new SqlError(
+                    `cannot cast type record to ${this.#display(target)}`,
+                    e.location
+                );
+            }
             return;
         }
         if (
@@ -2265,7 +3093,55 @@ function constant(b: Body<'A_Const'>): Expr {
     if (b.bsval !== undefined) {
         return { type: OID.bit, nullable: false, strength: 0 };
     }
-    return { type: OID.unknown, nullable: false, strength: 0 };
+    return {
+        type: OID.unknown,
+        nullable: false,
+        strength: 0,
+        literal: { value: b.sval?.sval ?? '', location: b.location }
+    };
+}
+
+/**
+ * A function's argument types in the order of a call's arguments: defaults dropped, VARIADIC
+ * spread (or matched to an array, for a call that says VARIADIC), named arguments placed.
+ * Undefined if the function cannot take the call.
+ */
+function callArgs(
+    p: Proc,
+    n: number,
+    names: Array<string | undefined>,
+    variadicCall: boolean
+): number[] | undefined {
+    if (variadicCall) {
+        return p.variadic !== 0 && n === p.args.length ? p.args : undefined;
+    }
+    if (!names.some(name => name !== undefined)) {
+        return expandArgs(p.args, p.ndefaults, p.variadic, n);
+    }
+    // Named notation: positional arguments first, then names; every parameter left out must
+    // have a default, and VARIADIC parameters take no names here.
+    if (p.variadic !== 0 || p.argnames === undefined) {
+        return undefined;
+    }
+    const argnames = p.argnames;
+    const used = new Set<number>();
+    const out: number[] = [];
+    for (const [i, name] of names.entries()) {
+        const at = name === undefined ? i : argnames.indexOf(name);
+        const type = p.args[at];
+        if (at < 0 || type === undefined || used.has(at)) {
+            return undefined;
+        }
+        used.add(at);
+        out.push(type);
+    }
+    const firstDefault = p.args.length - p.ndefaults;
+    for (let i = 0; i < firstDefault; i++) {
+        if (!used.has(i)) {
+            return undefined;
+        }
+    }
+    return out;
 }
 
 const display: Record<string, string> = {
@@ -2352,6 +3228,29 @@ function starOf(n: Node | undefined): { qualifier?: string[] } | undefined {
         return undefined;
     }
     return fields.length > 1 ? { qualifier: strs(fields.slice(0, -1)) } : {};
+}
+
+/** Where a query's i-th output expression is written: in a set operation, its left branch's. */
+function targetLocation(s: SelectStmt, i: number): number | undefined {
+    if (s.op !== undefined && s.op !== 'SETOP_NONE') {
+        return targetLocation(s.larg ?? {}, i);
+    }
+    const t = get(s.targetList?.[i], 'ResTarget');
+    return exprLocation(t?.val) ?? t?.location;
+}
+
+/** An expression's structure, without locations: what GROUP BY matching compares. */
+function shape(n: unknown): string {
+    return JSON.stringify(n, (key, value: unknown) =>
+        key === 'location' ? undefined : value
+    );
+}
+
+function isZero(n: Node | undefined): boolean {
+    return (
+        get(n, 'A_Const')?.ival !== undefined &&
+        (get(n, 'A_Const')?.ival?.ival ?? 0) === 0
+    );
 }
 
 function rename(cols: Col[], names: string[]): Col[] {

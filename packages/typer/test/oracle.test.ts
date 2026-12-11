@@ -11,14 +11,9 @@ import { runSuite, short, type Outcome } from './oracle.ts';
  */
 const known: Array<[string, DifferenceKind, string]> = [
     [
-        "tags || 'new' as more",
+        'range between 1 preceding and current row',
         'missed-error',
-        "Postgres resolves text[] || unknown to array || array, then rejects 'new' as an array literal; the static typer does not parse literals"
-    ],
-    [
-        'select id, count(*) from orders',
-        'missed-error',
-        'Postgres checks that ungrouped columns are not used outside aggregates'
+        'Postgres checks that a RANGE frame with an offset orders by one column of a type with in_range support; the static typer does not check window frames'
     ]
 ];
 

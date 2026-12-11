@@ -121,7 +121,7 @@ export const cases: Case[] = [
     // Subqueries and CTEs.
     q(
         'select c.id, (select count(*) from orders o where o.customer_id = c.id) as n, exists(select 1 from orders o where o.customer_id = c.id) as has from customers c',
-        ['n']
+        []
     ),
     q(
         'select id from customers where id in (select customer_id from orders where status = $1)'

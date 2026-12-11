@@ -58,6 +58,24 @@ export function locationOf(n: Node | undefined): number | undefined {
     return typeof at === 'number' && at >= 0 ? at : undefined;
 }
 
+/**
+ * Where an expression starts, as Postgres' exprLocation gives it: the leftmost of a node's own
+ * location and its first operand's, for casts, operators and subscripts.
+ */
+export function exprLocation(n: Node | undefined): number | undefined {
+    const own = locationOf(n);
+    const first =
+        get(n, 'TypeCast')?.arg ??
+        get(n, 'A_Expr')?.lexpr ??
+        get(n, 'A_Indirection')?.arg ??
+        get(n, 'CollateClause')?.arg;
+    const inner = first === undefined ? undefined : exprLocation(first);
+    if (own === undefined || inner === undefined) {
+        return own ?? inner;
+    }
+    return Math.min(own, inner);
+}
+
 /** The conjuncts of an AND tree. */
 export function conjuncts(n: Node | undefined): Node[] {
     if (n === undefined) {

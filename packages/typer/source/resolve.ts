@@ -18,14 +18,6 @@ const polymorphic = new Set<number>([
     OID.anycompatiblerange,
     OID.anycompatiblemultirange
 ]);
-const compatibleFamily = new Set<number>([
-    OID.anycompatible,
-    OID.anycompatiblearray,
-    OID.anycompatiblenonarray,
-    OID.anycompatiblerange,
-    OID.anycompatiblemultirange
-]);
-
 export function isPolymorphic(oid: number): boolean {
     return polymorphic.has(oid);
 }
@@ -46,6 +38,11 @@ export function canCoerce(
     if (polymorphic.has(to)) {
         return fitsPolymorphic(cat, from, to);
     }
+    // A record converts to a composite type (can_coerce_type); whether its fields fit is for the
+    // conversion to check.
+    if (from === OID.record && cat.type(cat.baseType(to))?.kind === 'c') {
+        return true;
+    }
     if (to === OID.record) {
         return (
             cat.type(cat.baseType(from))?.kind === 'c' || from === OID.record
@@ -60,7 +57,13 @@ export function canCoerce(
     if (context === 'i' || (assignment && context === 'a')) {
         return true;
     }
-    if (cat.isArray(fromBase) && cat.isArray(toBase)) {
+    // Arrays convert element-wise, but for int2vector and oidvector (find_coercion_pathway).
+    if (
+        cat.isArray(fromBase) &&
+        cat.isArray(toBase) &&
+        toBase !== OID.int2vector &&
+        toBase !== OID.oidvector
+    ) {
         return canCoerce(
             cat,
             cat.elementOf(fromBase),
@@ -70,6 +73,36 @@ export function canCoerce(
     }
     // Assignment converts anything to a string type through its text form.
     return assignment && cat.type(toBase)?.category === 'S';
+}
+
+/**
+ * Whether an explicit CAST can convert: any pg_cast entry, I/O conversion to or from a string
+ * type, arrays element by element. Row and composite casts are left open.
+ */
+export function canCast(cat: StaticCatalog, from: number, to: number): boolean {
+    if (canCoerce(cat, from, to, true)) {
+        return true;
+    }
+    const f = cat.baseType(from);
+    const t = cat.baseType(to);
+    if (cat.casts.get(f)?.get(t) !== undefined) {
+        return true;
+    }
+    const ft = cat.type(f);
+    const tt = cat.type(t);
+    if (ft === undefined || tt === undefined) {
+        return true;
+    }
+    if (ft.category === 'S' || tt.category === 'S') {
+        return true;
+    }
+    if (ft.kind === 'c' || tt.kind === 'c' || f === OID.record) {
+        return true;
+    }
+    if (cat.isArray(f) && cat.isArray(t)) {
+        return canCast(cat, cat.elementOf(f), cat.elementOf(t));
+    }
+    return false;
 }
 
 function fitsPolymorphic(
@@ -107,12 +140,24 @@ function fitsPolymorphic(
 
 export class ResolveError extends Error {}
 
+/** select_common_type's failure: which input did not fit, and whether its category differed. */
+export class CommonTypeError extends ResolveError {
+    readonly from: number;
+    readonly to: number;
+    readonly index: number;
+    readonly matched: boolean;
+
+    constructor(from: number, to: number, index: number, matched: boolean) {
+        super(matched ? 'types cannot be matched' : 'could not convert type');
+        this.from = from;
+        this.to = to;
+        this.index = index;
+        this.matched = matched;
+    }
+}
+
 /** select_common_type: the type UNION, CASE, COALESCE, ARRAY[] and VALUES columns resolve to. */
-export function commonType(
-    cat: StaticCatalog,
-    types: number[],
-    context: string
-): number {
+export function commonType(cat: StaticCatalog, types: number[]): number {
     const first = types[0];
     // All the same type, domains included, keeps that type; otherwise domains count as their base.
     if (
@@ -122,23 +167,22 @@ export function commonType(
     ) {
         return first;
     }
-    const bases = types
-        .filter(t => t !== OID.unknown)
-        .map(t => cat.baseType(t));
-    let candidate = bases[0];
-    if (candidate === undefined) {
+    const known = types
+        .map((t, index) => ({ base: cat.baseType(t), index }))
+        .filter((_, index) => types[index] !== OID.unknown);
+    const head = known[0];
+    if (head === undefined) {
         return OID.text;
     }
+    let candidate = head.base;
     let category = cat.type(candidate)?.category;
-    for (const next of bases.slice(1)) {
+    for (const { base: next, index } of known.slice(1)) {
         if (next === candidate) {
             continue;
         }
         const nextCategory = cat.type(next)?.category;
         if (nextCategory !== category) {
-            throw new ResolveError(
-                `${context} types ${cat.typeName(candidate)} and ${cat.typeName(next)} cannot be matched`
-            );
+            throw new CommonTypeError(candidate, next, index, true);
         }
         const preferred = cat.type(candidate)?.preferred ?? false;
         if (
@@ -150,11 +194,9 @@ export function commonType(
             category = nextCategory;
         }
     }
-    for (const t of bases) {
+    for (const { base: t, index } of known) {
         if (!canCoerce(cat, t, candidate)) {
-            throw new ResolveError(
-                `${context} could not convert type ${cat.typeName(t)} to ${cat.typeName(candidate)}`
-            );
+            throw new CommonTypeError(t, candidate, index, false);
         }
     }
     return candidate;
@@ -358,48 +400,121 @@ function isPreferredIn(
     return t !== undefined && t.preferred && t.category === category;
 }
 
+/** What a call's polymorphic arguments bind each family to. */
+interface Binding {
+    element?: number;
+    range?: number;
+    multirange?: number;
+    compatible?: number;
+    compatibleRange?: number;
+    compatibleMultirange?: number;
+}
+
 /**
- * The anyelement family must agree on one type, and the anycompatible family must have a common
- * one.
+ * enforce_generic_type_consistency: the anyelement family must agree on one element type, which
+ * arrays give through their element and ranges through their subtype; the anycompatible family
+ * must have a common type, which a compatible range fixes to its subtype. Throws ResolveError
+ * where they cannot agree.
  */
-function polymorphicConsistent(
-    cat: StaticCatalog,
-    args: number[],
-    inputs: number[]
-): boolean {
-    let element: number | undefined;
+function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
+    const elements: number[] = [];
     const compatible: number[] = [];
+    const b: Binding = {};
+    const same = (have: number | undefined, t: number): number => {
+        if (have !== undefined && have !== t) {
+            throw new ResolveError('inconsistent polymorphic arguments');
+        }
+        return t;
+    };
     for (const [i, a] of args.entries()) {
         const input = inputs[i] ?? OID.unknown;
         if (input === OID.unknown || !polymorphic.has(a)) {
             continue;
         }
-        const base = cat.baseType(input);
-        const elem =
-            a === OID.anyarray || a === OID.anycompatiblearray
-                ? cat.elementOf(base)
-                : a === OID.anyrange || a === OID.anycompatiblerange
-                  ? 0
-                  : base;
-        if (elem === 0) {
-            continue;
-        }
-        if (compatibleFamily.has(a)) {
-            compatible.push(elem);
-        } else if (element === undefined) {
-            element = elem;
-        } else if (element !== elem) {
-            return false;
+        const t = cat.baseType(input);
+        switch (a) {
+            case OID.anyelement:
+            case OID.anynonarray:
+            case OID.anyenum:
+                elements.push(t);
+                break;
+            case OID.anyarray:
+                elements.push(cat.elementOf(t));
+                break;
+            case OID.anyrange:
+                b.range = same(b.range, t);
+                elements.push(cat.rangeSubtype(t));
+                break;
+            case OID.anymultirange: {
+                b.multirange = same(b.multirange, t);
+                const range = cat.rangePartner(t);
+                if (range !== undefined) {
+                    b.range = same(b.range, range);
+                }
+                elements.push(cat.rangeSubtype(t));
+                break;
+            }
+            case OID.anycompatible:
+            case OID.anycompatiblenonarray:
+                compatible.push(t);
+                break;
+            case OID.anycompatiblearray:
+                compatible.push(cat.elementOf(t));
+                break;
+            case OID.anycompatiblerange:
+                b.compatibleRange = same(b.compatibleRange, t);
+                break;
+            case OID.anycompatiblemultirange: {
+                b.compatibleMultirange = same(b.compatibleMultirange, t);
+                const range = cat.rangePartner(t);
+                if (range !== undefined) {
+                    b.compatibleRange = same(b.compatibleRange, range);
+                }
+                break;
+            }
+            default:
+                break;
         }
     }
-    if (compatible.length > 0) {
-        try {
-            commonType(cat, compatible, 'polymorphic');
-        } catch {
+    for (const e of elements) {
+        if (e === 0) {
+            throw new ResolveError('inconsistent polymorphic arguments');
+        }
+        b.element = same(b.element, e);
+    }
+    if (b.range !== undefined) {
+        b.multirange ??= cat.rangePartner(b.range);
+    }
+    if (b.compatibleRange !== undefined) {
+        b.compatibleMultirange ??= cat.rangePartner(b.compatibleRange);
+        // A compatible range fixes the common type to its subtype.
+        const subtype = cat.rangeSubtype(b.compatibleRange);
+        for (const t of compatible) {
+            if (!canCoerce(cat, t, subtype)) {
+                throw new ResolveError('inconsistent polymorphic arguments');
+            }
+        }
+        b.compatible = subtype;
+    } else if (compatible.length > 0) {
+        b.compatible = commonType(cat, compatible);
+    }
+    return b;
+}
+
+function polymorphicConsistent(
+    cat: StaticCatalog,
+    args: number[],
+    inputs: number[]
+): boolean {
+    try {
+        bind(cat, args, inputs);
+        return true;
+    } catch (e) {
+        if (e instanceof ResolveError) {
             return false;
         }
+        throw e;
     }
-    return true;
 }
 
 /**
@@ -416,45 +531,49 @@ export function resolvePolymorphic(
     if (!args.some(a => polymorphic.has(a)) && !polymorphic.has(ret)) {
         return { args, ret };
     }
-    let element: number | undefined;
-    const compatible: number[] = [];
-    for (const [i, a] of args.entries()) {
-        const input = inputs[i] ?? OID.unknown;
-        if (!polymorphic.has(a) || input === OID.unknown) {
-            continue;
-        }
-        const base = cat.baseType(input);
-        const elem =
-            a === OID.anyarray || a === OID.anycompatiblearray
-                ? cat.elementOf(base)
-                : base;
-        if (compatibleFamily.has(a)) {
-            compatible.push(elem);
-        } else {
-            element ??= elem;
-        }
-    }
-    const compat =
-        compatible.length > 0
-            ? commonType(cat, compatible, 'polymorphic')
-            : undefined;
+    const b = bind(cat, args, inputs);
+    const unknown = (): never => {
+        throw new ResolveError(
+            'could not determine polymorphic type because input has type unknown'
+        );
+    };
+    const element = (): number => b.element ?? unknown();
+    const compatible = (): number => b.compatible ?? OID.text;
     const concrete = (a: number): number => {
-        if (!polymorphic.has(a)) {
-            return a;
+        switch (a) {
+            case OID.anyelement:
+            case OID.anynonarray:
+            case OID.anyenum:
+                return element();
+            case OID.anyarray:
+                return cat.arrayOf(element());
+            case OID.anyrange:
+                return b.range ?? rangeOf(cat, b.element) ?? unknown();
+            case OID.anymultirange:
+                return (
+                    b.multirange ??
+                    cat.rangePartner(rangeOf(cat, b.element) ?? 0) ??
+                    unknown()
+                );
+            case OID.anycompatible:
+            case OID.anycompatiblenonarray:
+                return compatible();
+            case OID.anycompatiblearray:
+                return cat.arrayOf(compatible());
+            case OID.anycompatiblerange:
+                return b.compatibleRange ?? unknown();
+            case OID.anycompatiblemultirange:
+                return b.compatibleMultirange ?? unknown();
+            default:
+                return a;
         }
-        const e = compatibleFamily.has(a) ? compat : element;
-        if (e === undefined) {
-            if (a === OID.anycompatible || a === OID.anycompatiblearray) {
-                return OID.text;
-            }
-            throw new ResolveError(
-                'could not determine polymorphic type because input has type unknown'
-            );
-        }
-        if (a === OID.anyarray || a === OID.anycompatiblearray) {
-            return cat.arrayOf(e);
-        }
-        return e;
     };
     return { args: args.map(concrete), ret: concrete(ret) };
+}
+
+function rangeOf(
+    cat: StaticCatalog,
+    element: number | undefined
+): number | undefined {
+    return element === undefined ? undefined : cat.rangeOver(element);
 }

@@ -17,7 +17,12 @@ import {
     type Body,
     type Node
 } from './ast.ts';
-import type { Column, Relation, StaticCatalog } from './catalog.ts';
+import {
+    OID,
+    type Column,
+    type Relation,
+    type StaticCatalog
+} from './catalog.ts';
 import { resolveTypeName, Inferrer } from './infer.ts';
 
 /** A schema file Postgres would refuse, or one the static catalog cannot follow. */
@@ -316,6 +321,34 @@ function createRange(cat: StaticCatalog, r: Body<'CreateRangeStmt'>): void {
         subtype: range.oid
     });
     range.multirange = multirange.oid;
+    // The constructors CREATE TYPE makes along with them.
+    const fn = (
+        fname: string,
+        args: number[],
+        ret: number,
+        variadic = 0
+    ): void => {
+        cat.addProc(
+            {
+                name: fname,
+                schema,
+                args,
+                ret,
+                retset: false,
+                strict: false,
+                kind: 'f',
+                variadic,
+                ndefaults: 0,
+                ndirect: 0
+            },
+            true
+        );
+    };
+    fn(name, [subtype, subtype], range.oid);
+    fn(name, [subtype, subtype, OID.text], range.oid);
+    fn(multirangeName, [], multirange.oid);
+    fn(multirangeName, [range.oid], multirange.oid);
+    fn(multirangeName, [cat.arrayOf(range.oid)], multirange.oid, range.oid);
 }
 
 function uniqueIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
@@ -911,13 +944,31 @@ function defineView(
     try {
         typed = new Inferrer(cat).query(query);
     } catch (e) {
-        if (e instanceof GiveUp) {
-            throw new GiveUp(`${kind} ${name}: ${e.message}`);
-        }
         if (e instanceof SqlError) {
+            // Postgres refuses the view as well (or this is a false error, to fix).
             throw new SqlError(`${kind} ${name}: ${e.message}`, e.location);
         }
-        throw e;
+        if (!(e instanceof GiveUp)) {
+            throw e;
+        }
+        // Postgres may well accept what the static typer cannot follow: the statements that read
+        // the view are for Postgres to answer.
+        const reason = `${kind} ${name}: ${e.message}`;
+        cat.warnings.push({
+            message: `${reason}; statements that read it are not typed statically`
+        });
+        const rel: Relation = {
+            schema,
+            name,
+            kind,
+            columns: [],
+            keys: [],
+            foreignKeys: [],
+            dependsOn: [],
+            untyped: reason
+        };
+        cat.relations.set(`${schema}.${name}`, rel);
+        return rel;
     }
     const seen = new Set<string>();
     const columns: Column[] = typed.cols.map((c, i) => {
