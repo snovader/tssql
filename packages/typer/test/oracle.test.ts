@@ -15,11 +15,7 @@ const known: Array<[string, DifferenceKind, string]> = [
         'missed-error',
         'Postgres checks that a RANGE frame with an offset orders by one column of a type with in_range support; the static typer does not check window frames'
     ],
-    [
-        'MERGE INTO vehicles',
-        'gave-up',
-        'MERGE is not typed statically; the cross-check answers it'
-    ]
+    ['MERGE INTO vehicles', 'gave-up', 'MERGE is not typed statically; the cross-check answers it']
 ];
 
 /** Statements whose hand-written nullability the checker cannot judge column by column. */

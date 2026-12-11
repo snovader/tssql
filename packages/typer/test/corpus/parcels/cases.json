@@ -1,1238 +1,1238 @@
 [
-  {
-    "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "numeric sort key, double precision result"
-  },
-  {
-    "sql": "SELECT percentile_disc(0.9) WITHIN GROUP (ORDER BY created_at) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "percentile_disc returns the sort key type: timestamptz"
-  },
-  {
-    "sql": "SELECT origin_depot, percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY declared_value) FROM shipments GROUP BY origin_depot",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "array of fractions gives double precision[]"
-  },
-  {
-    "sql": "SELECT mode() WITHIN GROUP (ORDER BY status) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "mode returns enum shipment_status"
-  },
-  {
-    "sql": "SELECT customer_id, mode() WITHIN GROUP (ORDER BY priority) FILTER (WHERE status <> 'lost') FROM shipments GROUP BY customer_id",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "FILTER on ordered-set aggregate; enum result"
-  },
-  {
-    "sql": "SELECT rank($1::numeric) WITHIN GROUP (ORDER BY weight) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "hypothetical rank returns bigint"
-  },
-  {
-    "sql": "SELECT dense_rank($1) WITHIN GROUP (ORDER BY weight DESC) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "untyped $1 unified with the ordering column (numeric)"
-  },
-  {
-    "sql": "SELECT percent_rank('2026-01-01') WITHIN GROUP (ORDER BY created_at) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "unknown literal unified with timestamptz; result double precision"
-  },
-  {
-    "sql": "SELECT cume_dist(10, 'high') WITHIN GROUP (ORDER BY weight, priority) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "two hypothetical args, second unknown unified with enum"
-  },
-  {
-    "sql": "SELECT percentile_disc($1) WITHIN GROUP (ORDER BY rating) FROM drivers",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "$1 is double precision fraction; result numeric"
-  },
-  {
-    "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY delay) FROM route_stops",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "interval variant of percentile_cont returns interval"
-  },
-  {
-    "sql": "SELECT home_depot, percentile_disc(0.5) WITHIN GROUP (ORDER BY hired_on) AS median_hire, count(*) FROM drivers GROUP BY home_depot HAVING percentile_cont(0.5) WITHIN GROUP (ORDER BY rating) > 4",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "ordered-set aggregate in HAVING; median_hire is date"
-  },
-  {
-    "sql": "SELECT kind, mode() WITHIN GROUP (ORDER BY depot_id) FILTER (WHERE NOT retired) FROM vehicles GROUP BY kind",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "mode of integer with FILTER"
-  },
-  {
-    "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY occurred_at) FROM tracking_events",
-    "category": "ordered-set-aggregates",
-    "invalid": true,
-    "note": "percentile_cont has no timestamptz variant"
-  },
-  {
-    "sql": "SELECT rank(1, 2) WITHIN GROUP (ORDER BY weight) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": true,
-    "note": "hypothetical arg count must match ORDER BY count"
-  },
-  {
-    "sql": "SELECT rank('urgent') WITHIN GROUP (ORDER BY priority) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "enum literal hypothetical value"
-  },
-  {
-    "sql": "SELECT rank('extreme') WITHIN GROUP (ORDER BY priority) FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": true,
-    "note": "bad enum literal in hypothetical arg"
-  },
-  {
-    "sql": "SELECT s.customer_id, c.name, percentile_disc(0.5) WITHIN GROUP (ORDER BY s.weight) FROM shipments s JOIN customers c USING (customer_id) GROUP BY s.customer_id, c.name",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "percentile_disc over a domain column returns numeric"
-  },
-  {
-    "sql": "SELECT percentile_disc(ARRAY[0.1, 0.9]) WITHIN GROUP (ORDER BY plate) FROM vehicles",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "percentile_disc with fraction array returns text[]"
-  },
-  {
-    "sql": "SELECT count(*) FILTER (WHERE fragile), percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) FILTER (WHERE fragile) FROM parcels",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "FILTER on both plain and ordered-set aggregates"
-  },
-  {
-    "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) OVER () FROM shipments",
-    "category": "ordered-set-aggregates",
-    "invalid": true,
-    "note": "OVER is not supported for ordered-set aggregates"
-  },
-  {
-    "sql": "SELECT route_date, percentile_cont(0.5) WITHIN GROUP (ORDER BY distance_km) FROM routes WHERE route_date >= $1 GROUP BY route_date ORDER BY 1",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "real sort key; $1 is date"
-  },
-  {
-    "sql": "SELECT s.shipment_id, (SELECT mode() WITHIN GROUP (ORDER BY e.status) FROM tracking_events e WHERE e.shipment_id = s.shipment_id) AS usual_status FROM shipments s",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "ordered-set aggregate in scalar subquery"
-  },
-  {
-    "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY weight DESC) - percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) FROM parcels",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "arithmetic over two ordered-set aggregates"
-  },
-  {
-    "sql": "SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY lower(load_band)) FROM vehicles",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "sort key is lower() of user range: numeric"
-  },
-  {
-    "sql": "SELECT dense_rank(now()) WITHIN GROUP (ORDER BY occurred_at) FROM tracking_events",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "hypothetical-set over timestamptz"
-  },
-  {
-    "sql": "SELECT percent_rank($1, $2) WITHIN GROUP (ORDER BY zone_from, price_per_kg) FROM tariffs",
-    "category": "ordered-set-aggregates",
-    "invalid": false,
-    "note": "two untyped params unified with char(2) and numeric"
-  },
-  {
-    "sql": "SELECT d FROM generate_series('2026-01-01'::date, '2026-01-31'::date, interval '1 day') AS d",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "date args promote to the timestamptz variant"
-  },
-  {
-    "sql": "SELECT g.day::date, count(s.shipment_id) FROM generate_series($1::timestamptz, $2::timestamptz, '1 day') AS g(day) LEFT JOIN shipments s ON s.created_at >= g.day AND s.created_at < g.day + interval '1 day' GROUP BY g.day",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "timestamptz series with alias column, grouped by it"
-  },
-  {
-    "sql": "SELECT * FROM unnest(ARRAY[1, 2, 3], ARRAY['a', 'b']) AS u(n, label)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "multi-argument unnest: integer, text"
-  },
-  {
-    "sql": "SELECT t.tag, t.ord FROM shipments s, unnest(s.tags) WITH ORDINALITY AS t(tag, ord) WHERE s.shipment_id = $1",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "unnest of a domain over text[]; ord is bigint"
-  },
-  {
-    "sql": "SELECT * FROM ROWS FROM (generate_series(1, 3), unnest(ARRAY['x', 'y'])) AS r(i, s)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "ROWS FROM with two functions"
-  },
-  {
-    "sql": "SELECT * FROM ROWS FROM (jsonb_each('{\"a\": 1}'::jsonb), generate_series(1, 2)) WITH ORDINALITY AS r(k, v, n, ord)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "ROWS FROM: jsonb_each contributes two columns, then int, then ordinality"
-  },
-  {
-    "sql": "SELECT e.key, e.value FROM shipments s CROSS JOIN LATERAL jsonb_each(s.attrs) AS e WHERE s.shipment_id = $1",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "jsonb_each columns key text, value jsonb"
-  },
-  {
-    "sql": "SELECT x.* FROM invoices i, jsonb_to_recordset(i.lines) AS x(sku text, qty int, unit_price numeric) WHERE i.invoice_no = $1",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "column definition list"
-  },
-  {
-    "sql": "SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(a int, b text)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "record-returning function with definition list over a parameter"
-  },
-  {
-    "sql": "SELECT * FROM jsonb_to_recordset('[{\"a\": 1}]')",
-    "category": "srf-in-from",
-    "invalid": true,
-    "note": "column definition list required for record-returning function"
-  },
-  {
-    "sql": "SELECT * FROM jsonb_each_text($1) AS j(k, v)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "$1 inferred as jsonb; both columns text"
-  },
-  {
-    "sql": "SELECT * FROM unnest(ARRAY[1, 2]) AS u(a, b)",
-    "category": "srf-in-from",
-    "invalid": true,
-    "note": "too many column aliases"
-  },
-  {
-    "sql": "SELECT r.route_id, p.pt, p.n FROM routes r, unnest(r.path) WITH ORDINALITY AS p(pt, n)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "unnest of geo_point[] expands to (lat, lon); aliases rename lat->pt, lon->n, both double precision"
-  },
-  {
-    "sql": "SELECT p.lat, p.lon, p.ordinality FROM routes r CROSS JOIN LATERAL unnest(r.path) WITH ORDINALITY p WHERE r.route_id = $1",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "composite unnest exposes its fields; ordinality column default name"
-  },
-  {
-    "sql": "SELECT d.code, h FROM depots d, unnest(d.opening_hours) AS h",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "unnest of user range array; h is time_window"
-  },
-  {
-    "sql": "SELECT * FROM generate_series(now(), now() + interval '2 hours', interval '15 minutes') WITH ORDINALITY AS g(ts, i)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "timestamptz series with ordinality"
-  },
-  {
-    "sql": "SELECT s.shipment_id, d FROM shipments s, generate_series(lower(s.delivery_window), upper(s.delivery_window), '1 hour'::interval) d",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "lateral series over tstzrange bounds"
-  },
-  {
-    "sql": "SELECT * FROM shipments_for_customer($1) AS sh WHERE sh.status = 'delivered'",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "SETOF table function; $1 uuid"
-  },
-  {
-    "sql": "SELECT sh.shipment_id FROM shipments_for_customer($1) WITH ORDINALITY AS sh(id)",
-    "category": "srf-in-from",
-    "invalid": true,
-    "note": "alias list renamed shipment_id to id"
-  },
-  {
-    "sql": "SELECT rl.seq, rl.weight, rl.late FROM route_load($1) AS rl WHERE rl.late",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "RETURNS TABLE function in FROM"
-  },
-  {
-    "sql": "SELECT r.route_id, l.* FROM routes r CROSS JOIN LATERAL route_load(r.route_id) AS l(sid, position)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "partial alias list renames first two of four columns"
-  },
-  {
-    "sql": "SELECT * FROM jsonb_array_elements($1::jsonb -> 'items') WITH ORDINALITY AS e(item, idx)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "jsonb_array_elements with ordinality"
-  },
-  {
-    "sql": "SELECT m[1], m[2] FROM regexp_matches('a1b2', '([a-z])([0-9])', 'g') AS m",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "scalar text[] SRF; alias names the column"
-  },
-  {
-    "sql": "SELECT * FROM unnest($1::int[], $2::text[], $3::bool[]) AS t(id, name, flag)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "three-way unnest of parameters"
-  },
-  {
-    "sql": "SELECT * FROM generate_series('2026-01-01', '2026-02-01', interval '1 day')",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "two unknown literals and an interval: resolves to the timestamptz variant (preferred type), not ambiguous"
-  },
-  {
-    "sql": "SELECT * FROM unnest('{1,2,3}'::int[]) WITH ORDINALITY",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "default column names unnest, ordinality"
-  },
-  {
-    "sql": "SELECT * FROM jsonb_populate_recordset(NULL::geo_point, $1)",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "populate_recordset returns geo_point columns; $1 jsonb"
-  },
-  {
-    "sql": "SELECT n.lat FROM jsonb_populate_record(NULL::geo_point, '{\"lat\": 1, \"lon\": 2}') n",
-    "category": "srf-in-from",
-    "invalid": false,
-    "note": "composite-returning function fields"
-  },
-  {
-    "sql": "SELECT * FROM unnest(ARRAY[1, 2]) WITH ORDINALITY AS t(v, o, extra)",
-    "category": "srf-in-from",
-    "invalid": true,
-    "note": "three aliases for two columns"
-  },
-  {
-    "sql": "SELECT array_append(features, 'gps') FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "text[]"
-  },
-  {
-    "sql": "SELECT array_position(licence_classes, 'C') FROM drivers",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "char(1)[] with unknown literal; integer result"
-  },
-  {
-    "sql": "SELECT array_length(sensor_readings, 2), cardinality(sensor_readings), array_ndims(sensor_readings) FROM tracking_events",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "multi-dim array metadata"
-  },
-  {
-    "sql": "SELECT array_append(features, now()) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": true,
-    "note": "text[] and timestamptz have no common type"
-  },
-  {
-    "sql": "SELECT array_append(dims, 2) FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "anycompatible: numeric[] and integer -> numeric[]"
-  },
-  {
-    "sql": "SELECT array_prepend($1, tags) FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "domain over array; $1 inferred text"
-  },
-  {
-    "sql": "SELECT lower(load_band), upper(load_band), upper_inf(load_band) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "user range bounds are numeric"
-  },
-  {
-    "sql": "SELECT weight_band(1, 10, '[]')",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "user-defined range constructor with bounds flag"
-  },
-  {
-    "sql": "SELECT weight_band_multi(weight_band(0, 5), weight_band(10, 20))",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "user-defined multirange constructor (variadic)"
-  },
-  {
-    "sql": "SELECT range_merge(weight_band(0, 5), weight_band(10, 20))",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "range_merge returns weight_band"
-  },
-  {
-    "sql": "SELECT range_merge(weight_band_multi(weight_band(0, 5)))",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "range_merge(anymultirange) returns weight_band"
-  },
-  {
-    "sql": "SELECT multirange(load_band) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "multirange() of weight_band gives weight_band_multi"
-  },
-  {
-    "sql": "SELECT b, lower(b) FROM unnest(weight_band_multi(weight_band(0, 5), weight_band(7, 9))) AS b",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "unnest of a multirange yields ranges"
-  },
-  {
-    "sql": "SELECT u FROM invoices i, unnest(i.billing_periods) AS u WHERE lower(u) > $1",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "unnest datemultirange -> daterange; $1 date"
-  },
-  {
-    "sql": "SELECT load_band * weight_band(2, 8) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "range intersection keeps the user range type"
-  },
-  {
-    "sql": "SELECT load_band * numrange(2, 8) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": true,
-    "note": "weight_band and numrange are different range types"
-  },
-  {
-    "sql": "SELECT time_window('08:00', '17:00') @> '12:00'::time",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "range contains element"
-  },
-  {
-    "sql": "SELECT coalesce(arrived_at, eta, now()) FROM route_stops",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "timestamptz"
-  },
-  {
-    "sql": "SELECT greatest(weight, 1.5, $1) FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "domain and numeric unify to numeric; $1 numeric"
-  },
-  {
-    "sql": "SELECT nullif(status, 'lost') FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "nullif with enum and unknown literal; result enum"
-  },
-  {
-    "sql": "SELECT coalesce(weight, created_at) FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": true,
-    "note": "numeric and timestamptz cannot be matched"
-  },
-  {
-    "sql": "SELECT greatest(created_at, $1::date) FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "date promotes to timestamptz"
-  },
-  {
-    "sql": "SELECT array_agg(DISTINCT kind ORDER BY kind) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "vehicle_kind[]"
-  },
-  {
-    "sql": "SELECT range_intersect_agg(planned) FROM routes",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "tstzrange"
-  },
-  {
-    "sql": "SELECT range_agg(load_band) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "range_agg over user range returns its multirange weight_band_multi"
-  },
-  {
-    "sql": "SELECT array_remove(depot_ids, $1), array_replace(depot_ids, $2, $3) FROM routes",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "params inferred as integer"
-  },
-  {
-    "sql": "SELECT lower(features) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": true,
-    "note": "no lower() for text[]"
-  },
-  {
-    "sql": "SELECT nullif(tags, '{}') FROM shipments",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "nullif over domain-over-array"
-  },
-  {
-    "sql": "SELECT coalesce(NULL, NULL)",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "all-unknown coalesce resolves to text"
-  },
-  {
-    "sql": "SELECT upper(range_merge(load_band, weight_band(100, 200))) FROM vehicles",
-    "category": "polymorphic-functions",
-    "invalid": false,
-    "note": "nested polymorphic calls: numeric"
-  },
-  {
-    "sql": "INSERT INTO shipments (customer_id, origin_depot, destination, status, weight, tags, attrs) SELECT $1, 1, ROW('Main St 1', 'Oslo', '0150', 'NO'), 'in_transit', 2.5, '{fragile,express}', '{\"k\": 1}'",
-    "category": "unknown-literal-coercion",
-    "invalid": true,
-    "note": "the bare literals would coerce, but the ROW(...) in a SELECT list becomes an anonymous record and record is not assignable to composite address"
-  },
-  {
-    "sql": "INSERT INTO shipments (customer_id, origin_depot, destination, status, weight, tags, attrs) SELECT $1, 1, ROW('Main St 1', 'Oslo', '0150', 'NO')::address, 'in_transit', 2.5, '{fragile,express}', '{\"k\": 1}'",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "INSERT ... SELECT keeps top-level literals unknown until coerced to enum/domain-array/jsonb; explicit ROW cast to address"
-  },
-  {
-    "sql": "INSERT INTO parcels (shipment_id, parcel_no, barcode, weight, dims) SELECT $1, 1, 'BC-1', '1.25', '{10,20,30}'",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "string literal into NOT NULL numeric domain and int[]"
-  },
-  {
-    "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity, features) SELECT depot_id, 'van', 'AB' || depot_id, 1000, '{lift}' FROM depots",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "INSERT ... SELECT FROM with enum literal"
-  },
-  {
-    "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) SELECT 1, 'van', 'X1', 500 UNION ALL SELECT 2, 'truck', 'X2', 900",
-    "category": "unknown-literal-coercion",
-    "invalid": true,
-    "note": "UNION resolves the literals to text; text is not assignable to an enum"
-  },
-  {
-    "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) VALUES (1, 'van', 'X1', 500), (2, 'truck', 'X2', 900)",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "multi-row VALUES in INSERT coerces per column"
-  },
-  {
-    "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) SELECT * FROM (VALUES (1, 'van', 'X1', 500)) v",
-    "category": "unknown-literal-coercion",
-    "invalid": true,
-    "note": "VALUES in a subquery resolves literals to text first"
-  },
-  {
-    "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) SELECT 1, 'hovercraft', 'X3', 10",
-    "category": "unknown-literal-coercion",
-    "invalid": true,
-    "note": "bad enum literal"
-  },
-  {
-    "sql": "INSERT INTO customers (name, contacts, tier) VALUES ($1, '[{\"type\": \"email\"}]', 'urgent') RETURNING customer_id",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "jsonb and enum literals; RETURNING uuid"
-  },
-  {
-    "sql": "INSERT INTO depots (code, name, address, country, opening_hours) VALUES ('OSL', 'Oslo hub', ROW('Kai 1', 'Oslo', '0150', 'NO'), 'NO', '{\"[08:00,12:00)\",\"[13:00,17:00)\"}')",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "ROW into composite with domain field; user range array literal; NOT NULL char domain"
-  },
-  {
-    "sql": "SELECT 'van' UNION SELECT kind FROM vehicles",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "UNION of literal and enum column resolves to vehicle_kind"
-  },
-  {
-    "sql": "SELECT 'a' UNION SELECT 'b'",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "text"
-  },
-  {
-    "sql": "SELECT plate FROM vehicles INTERSECT SELECT $1",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "$1 inferred text"
-  },
-  {
-    "sql": "SELECT status FROM shipments EXCEPT SELECT status FROM tracking_events",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "enum EXCEPT enum"
-  },
-  {
-    "sql": "SELECT created_at FROM shipments UNION SELECT '2026-01-01'",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "timestamptz"
-  },
-  {
-    "sql": "SELECT 1 UNION SELECT 2.5 UNION SELECT '3'",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "numeric"
-  },
-  {
-    "sql": "SELECT '1' UNION SELECT '2' UNION SELECT 3",
-    "category": "unknown-literal-coercion",
-    "invalid": true,
-    "note": "inner UNION already resolved to text; text vs integer"
-  },
-  {
-    "sql": "SELECT CASE WHEN weight > 10 THEN 'heavy' ELSE 'light' END FROM shipments",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "text"
-  },
-  {
-    "sql": "SELECT CASE WHEN $1 THEN status ELSE 'created' END FROM shipments",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "enum; $1 boolean"
-  },
-  {
-    "sql": "SELECT CASE priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 ELSE 3 END FROM shipments",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "simple CASE compares enum to literals"
-  },
-  {
-    "sql": "UPDATE shipments SET status = 'delivered', tags = '{done}', attrs = attrs || '{\"closed\": true}' WHERE shipment_id = $1",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "enum, domain array and jsonb concatenation with literals"
-  },
-  {
-    "sql": "INSERT INTO tariffs (zone_from, zone_to, band, valid_during, price_per_kg, surcharges) VALUES ('NO', 'SE', '[0,5)', '[2026-01-01,2027-01-01)', 1.25, '{0.5,1}')",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "user range, daterange and numeric[] literals"
-  },
-  {
-    "sql": "INSERT INTO tariffs SELECT 'NO', 'DK', '(5,10]', daterange($1, $2), 2, ARRAY[1]",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "no column list; ARRAY[1] int[] assigned to numeric[]; $1/$2 date"
-  },
-  {
-    "sql": "VALUES ('van'::vehicle_kind), ('bike')",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "VALUES rows unify to enum"
-  },
-  {
-    "sql": "SELECT * FROM vehicles WHERE kind IN ('van', 'truck')",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "enum IN list"
-  },
-  {
-    "sql": "INSERT INTO drivers (full_name, licence_classes, hired_on, shift, meta) VALUES ($1, '{B,C}', current_date, '[06:00,14:00)', $2) RETURNING driver_id, shift",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "char(1)[] and time_window literals; $2 jsonb"
-  },
-  {
-    "sql": "SELECT coalesce($1, 'none')",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "param and literal resolve to text"
-  },
-  {
-    "sql": "SELECT x FROM (SELECT 'low' AS x) s WHERE x = 'low'",
-    "category": "unknown-literal-coercion",
-    "invalid": false,
-    "note": "subquery output literal becomes text"
-  },
-  {
-    "sql": "SELECT p FROM (SELECT 'low' AS p) s WHERE p = 'low'::priority",
-    "category": "unknown-literal-coercion",
-    "invalid": true,
-    "note": "subquery literal is text; text = priority has no operator"
-  },
-  {
-    "sql": "SELECT * FROM vehicles WHERE features @> ARRAY['lift']",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "text[] contains"
-  },
-  {
-    "sql": "SELECT * FROM vehicles WHERE features && $1",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "$1 inferred text[]"
-  },
-  {
-    "sql": "SELECT * FROM shipments WHERE tags @> '{fragile}'",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "domain over array with unknown literal"
-  },
-  {
-    "sql": "SELECT * FROM routes WHERE depot_ids = ARRAY[1, 2, 3]",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "array equality"
-  },
-  {
-    "sql": "SELECT * FROM routes WHERE depot_ids < ARRAY[5]",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "array ordering"
-  },
-  {
-    "sql": "SELECT * FROM routes WHERE $1 = ANY (depot_ids)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "$1 integer"
-  },
-  {
-    "sql": "SELECT * FROM shipments WHERE status = ANY ($1)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "$1 inferred shipment_status[]"
-  },
-  {
-    "sql": "SELECT * FROM shipments WHERE status = ANY ('{delivered,returned}')",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "unknown literal becomes shipment_status[]"
-  },
-  {
-    "sql": "SELECT * FROM shipments WHERE weight > ALL (SELECT weight FROM parcels WHERE fragile)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "ALL subquery"
-  },
-  {
-    "sql": "SELECT * FROM routes WHERE depot_ids @> ARRAY['x']",
-    "category": "array-row-comparison",
-    "invalid": true,
-    "note": "integer[] @> text[]"
-  },
-  {
-    "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) = ($1, $2)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row equality; $1 bigint, $2 smallint"
-  },
-  {
-    "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) > (10, 2) ORDER BY 1, 2",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row ordering comparison"
-  },
-  {
-    "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) IN (SELECT shipment_id, seq FROM route_stops)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row IN subquery; smallint vs integer"
-  },
-  {
-    "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) IN (SELECT shipment_id FROM route_stops)",
-    "category": "array-row-comparison",
-    "invalid": true,
-    "note": "subquery has too few columns"
-  },
-  {
-    "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) = (1, 2, 3)",
-    "category": "array-row-comparison",
-    "invalid": true,
-    "note": "unequal number of row entries"
-  },
-  {
-    "sql": "SELECT * FROM depots WHERE location = ROW(59.9, 10.7)::geo_point",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "composite equality"
-  },
-  {
-    "sql": "SELECT * FROM depots WHERE location IS DISTINCT FROM $1",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "$1 is inferred as record, not geo_point"
-  },
-  {
-    "sql": "SELECT * FROM shipments WHERE priority IS NOT DISTINCT FROM 'high'",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "enum literal"
-  },
-  {
-    "sql": "SELECT * FROM route_stops WHERE (eta, arrived_at) IS DISTINCT FROM (now(), NULL)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row IS DISTINCT FROM"
-  },
-  {
-    "sql": "SELECT ROW(1, 'a') < ROW(2, 'b')",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row comparison of constants"
-  },
-  {
-    "sql": "SELECT * FROM drivers WHERE licence_classes @> ARRAY['C']::char(1)[]",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "bpchar[] contains"
-  },
-  {
-    "sql": "SELECT * FROM tracking_events WHERE sensor_readings && ARRAY[0.5::float8]",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "float8[] overlap"
-  },
-  {
-    "sql": "SELECT * FROM shipments s WHERE (s.customer_id, s.status) IN (VALUES ($1::uuid, 'lost'::shipment_status))",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row IN VALUES"
-  },
-  {
-    "sql": "SELECT * FROM customers WHERE (billing).city = ANY ($1::text[])",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "composite field compared with ANY"
-  },
-  {
-    "sql": "SELECT * FROM parcels WHERE dims[1] > ALL ($1::int[])",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "subscript compared with ALL"
-  },
-  {
-    "sql": "SELECT * FROM route_stops WHERE (route_id, seq) < ALL (SELECT route_id, seq FROM route_stops WHERE shipment_id = $1)",
-    "category": "array-row-comparison",
-    "invalid": false,
-    "note": "row comparison with ALL subquery"
-  },
-  {
-    "sql": "SELECT * FROM vehicles WHERE kind = ANY ('{van,blimp}')",
-    "category": "array-row-comparison",
-    "invalid": true,
-    "note": "bad enum value inside array literal"
-  },
-  {
-    "sql": "SELECT c.customer_id, c.name, c.tier, count(*) FROM customers c JOIN shipments s USING (customer_id) GROUP BY c.customer_id",
-    "category": "group-by",
-    "invalid": false,
-    "note": "functional dependency on primary key"
-  },
-  {
-    "sql": "SELECT s.shipment_id, s.status, count(p.parcel_no) FROM shipments s LEFT JOIN parcels p USING (shipment_id) GROUP BY s.shipment_id",
-    "category": "group-by",
-    "invalid": false,
-    "note": "functional dependency; count is bigint"
-  },
-  {
-    "sql": "SELECT p.shipment_id, p.parcel_no, p.barcode FROM parcels p GROUP BY p.shipment_id, p.parcel_no",
-    "category": "group-by",
-    "invalid": false,
-    "note": "grouped by the full composite primary key"
-  },
-  {
-    "sql": "SELECT p.shipment_id, p.barcode FROM parcels p GROUP BY p.shipment_id",
-    "category": "group-by",
-    "invalid": true,
-    "note": "only part of the composite key is grouped"
-  },
-  {
-    "sql": "SELECT barcode, weight FROM parcels GROUP BY barcode",
-    "category": "group-by",
-    "invalid": true,
-    "note": "a UNIQUE constraint does not give functional dependency"
-  },
-  {
-    "sql": "SELECT date_trunc('month', created_at) AS m, count(*) FROM shipments GROUP BY 1 ORDER BY 1",
-    "category": "group-by",
-    "invalid": false,
-    "note": "group by ordinal"
-  },
-  {
-    "sql": "SELECT date_trunc('month', created_at) AS m, count(*) FROM shipments GROUP BY m",
-    "category": "group-by",
-    "invalid": false,
-    "note": "group by output alias"
-  },
-  {
-    "sql": "SELECT date_trunc('month', created_at), count(*) FROM shipments GROUP BY date_trunc('month', created_at)",
-    "category": "group-by",
-    "invalid": false,
-    "note": "group by expression"
-  },
-  {
-    "sql": "SELECT status, count(*) FROM shipments GROUP BY status HAVING count(*) > $1",
-    "category": "group-by",
-    "invalid": false,
-    "note": "$1 bigint"
-  },
-  {
-    "sql": "SELECT status, count(*) FROM shipments GROUP BY status HAVING max(weight) > 10 AND status <> 'lost'",
-    "category": "group-by",
-    "invalid": false,
-    "note": "HAVING with aggregate and grouped column"
-  },
-  {
-    "sql": "SELECT origin_depot, count(*), rank() OVER (ORDER BY count(*) DESC) FROM shipments GROUP BY origin_depot",
-    "category": "group-by",
-    "invalid": false,
-    "note": "window function ordered by an aggregate"
-  },
-  {
-    "sql": "SELECT origin_depot, sum(sum(weight)) OVER () FROM shipments GROUP BY origin_depot",
-    "category": "group-by",
-    "invalid": false,
-    "note": "window aggregate over an aggregate"
-  },
-  {
-    "sql": "SELECT origin_depot, sum(weight) OVER () FROM shipments GROUP BY origin_depot",
-    "category": "group-by",
-    "invalid": true,
-    "note": "window argument references ungrouped column"
-  },
-  {
-    "sql": "SELECT customer_id, status, count(*), count(*) * 100.0 / sum(count(*)) OVER (PARTITION BY customer_id) FROM shipments GROUP BY customer_id, status",
-    "category": "group-by",
-    "invalid": false,
-    "note": "share within partition: numeric"
-  },
-  {
-    "sql": "SELECT d.depot_id, d.name, count(v.vehicle_id) FILTER (WHERE v.kind = 'van') FROM depots d LEFT JOIN vehicles v USING (depot_id) GROUP BY d.depot_id",
-    "category": "group-by",
-    "invalid": false,
-    "note": "PK dependency with USING join and FILTER"
-  },
-  {
-    "sql": "SELECT depot_id, d.name FROM depots d LEFT JOIN vehicles v USING (depot_id) GROUP BY depot_id",
-    "category": "group-by",
-    "invalid": false,
-    "note": "merged USING column of a LEFT JOIN is the left column, so the PK dependency holds"
-  },
-  {
-    "sql": "SELECT depot_id, d.name FROM depots d FULL JOIN vehicles v USING (depot_id) GROUP BY depot_id",
-    "category": "group-by",
-    "invalid": true,
-    "note": "merged USING column of a FULL JOIN is a COALESCE, so no PK dependency"
-  },
-  {
-    "sql": "SELECT kind, depot_id, count(*), grouping(kind, depot_id) FROM vehicles GROUP BY GROUPING SETS ((kind), (depot_id), ())",
-    "category": "group-by",
-    "invalid": false,
-    "note": "grouping sets; grouping() is integer"
-  },
-  {
-    "sql": "SELECT kind, depot_id, count(*) FROM vehicles GROUP BY CUBE (kind, depot_id)",
-    "category": "group-by",
-    "invalid": false,
-    "note": "cube"
-  },
-  {
-    "sql": "SELECT extract(year FROM hired_on) AS y, avg(rating) FROM drivers GROUP BY y HAVING avg(rating) > $1",
-    "category": "group-by",
-    "invalid": false,
-    "note": "extract returns numeric; $1 numeric"
-  },
-  {
-    "sql": "SELECT cv.name, cv.shipment_count FROM customer_volume cv WHERE cv.total_weight > $1",
-    "category": "group-by",
-    "invalid": false,
-    "note": "grouped view columns"
-  },
-  {
-    "sql": "SELECT name, sum(shipment_count) FROM customer_volume GROUP BY customer_id",
-    "category": "group-by",
-    "invalid": true,
-    "note": "views have no primary key, so no functional dependency"
-  },
-  {
-    "sql": "SELECT ro.kind, count(*) FROM route_overview ro GROUP BY ro.kind",
-    "category": "group-by",
-    "invalid": false,
-    "note": "join view grouped"
-  },
-  {
-    "sql": "SELECT count(*) FROM shipments GROUP BY ()",
-    "category": "group-by",
-    "invalid": false,
-    "note": "empty grouping set"
-  },
-  {
-    "sql": "SELECT weight * 2 FROM shipments GROUP BY weight",
-    "category": "group-by",
-    "invalid": false,
-    "note": "expression over grouped column"
-  },
-  {
-    "sql": "SELECT weight FROM shipments GROUP BY weight * 2",
-    "category": "group-by",
-    "invalid": true,
-    "note": "grouped expression does not cover the bare column"
-  },
-  {
-    "sql": "SELECT (destination).city, count(*) FROM shipments GROUP BY (destination).city",
-    "category": "group-by",
-    "invalid": false,
-    "note": "group by composite field"
-  },
-  {
-    "sql": "SELECT s.*, count(e.event_id) FROM shipments s LEFT JOIN tracking_events e USING (shipment_id) GROUP BY s.shipment_id",
-    "category": "group-by",
-    "invalid": false,
-    "note": "star expansion covered by PK"
-  },
-  {
-    "sql": "SELECT sum(count(*)) FROM shipments",
-    "category": "group-by",
-    "invalid": true,
-    "note": "nested aggregate"
-  },
-  {
-    "sql": "SELECT (location).lat, (location).lon FROM depots",
-    "category": "other",
-    "invalid": false,
-    "note": "composite field access"
-  },
-  {
-    "sql": "SELECT (address).* FROM depots",
-    "category": "other",
-    "invalid": false,
-    "note": "composite star expansion: street, city, postal, country"
-  },
-  {
-    "sql": "SELECT (d.address).postal FROM depots d WHERE (d.address).country = $1",
-    "category": "other",
-    "invalid": false,
-    "note": "postal is a domain over text; $1 inferred char(n) (bpchar)"
-  },
-  {
-    "sql": "SELECT location.lat FROM depots",
-    "category": "other",
-    "invalid": true,
-    "note": "location.lat reads as table.column without parentheses"
-  },
-  {
-    "sql": "SELECT attrs['dimensions']['height'] FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "jsonb subscripting returns jsonb"
-  },
-  {
-    "sql": "SELECT attrs[$1::text], attrs['items'][0] FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "jsonb subscript by text and integer"
-  },
-  {
-    "sql": "UPDATE shipments SET attrs['customs']['code'] = '\"HS-1234\"' WHERE shipment_id = $1",
-    "category": "other",
-    "invalid": false,
-    "note": "jsonb subscript assignment"
-  },
-  {
-    "sql": "SELECT sensor_readings[1][2], sensor_readings[1:2][1:3], sensor_readings[2:] FROM tracking_events",
-    "category": "other",
-    "invalid": false,
-    "note": "element is float8, slices are float8[]"
-  },
-  {
-    "sql": "UPDATE tracking_events SET sensor_readings[1][1] = $1 WHERE event_id = $2",
-    "category": "other",
-    "invalid": false,
-    "note": "$1 float8, $2 bigint"
-  },
-  {
-    "sql": "UPDATE vehicles SET features[1] = 'refrigerated' WHERE vehicle_id = $1 RETURNING features",
-    "category": "other",
-    "invalid": false,
-    "note": "array element assignment"
-  },
-  {
-    "sql": "UPDATE vehicles SET features[1] = 7 WHERE vehicle_id = 1",
-    "category": "other",
-    "invalid": false,
-    "note": "integer assignable to text element (assignment cast)"
-  },
-  {
-    "sql": "UPDATE routes SET depot_ids[1] = now() WHERE route_id = 1",
-    "category": "other",
-    "invalid": true,
-    "note": "timestamptz not assignable to integer element"
-  },
-  {
-    "sql": "SELECT numrange(1, 5)::weight_band",
-    "category": "other",
-    "invalid": true,
-    "note": "no cast between distinct range types over the same subtype"
-  },
-  {
-    "sql": "SELECT load_band::text, '[1,2)'::weight_band, $1::weight_band FROM vehicles",
-    "category": "other",
-    "invalid": false,
-    "note": "range text casts"
-  },
-  {
-    "sql": "SELECT status::text, 'urgent'::priority, priority::text::shipment_status FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "enum casts through text"
-  },
-  {
-    "sql": "SELECT json_object('id': shipment_id, 'status': status) FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "SQL/JSON constructor returns json"
-  },
-  {
-    "sql": "SELECT json_value(attrs, '$.customs.code' RETURNING text), json_value(attrs, '$.weight' RETURNING numeric DEFAULT 0 ON EMPTY) FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "json_value with RETURNING"
-  },
-  {
-    "sql": "SELECT json_query(attrs, '$.items[*]' WITH WRAPPER) FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "json_query returns jsonb for jsonb input"
-  },
-  {
-    "sql": "SELECT * FROM shipments WHERE attrs IS JSON OBJECT",
-    "category": "other",
-    "invalid": false,
-    "note": "IS JSON on jsonb"
-  },
-  {
-    "sql": "WITH RECURSIVE chain(n, d) AS (SELECT 1, $1::date UNION ALL SELECT n + 1, d + 1 FROM chain WHERE n < 7) SELECT * FROM chain",
-    "category": "other",
-    "invalid": false,
-    "note": "recursive CTE; date + integer is date"
-  },
-  {
-    "sql": "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 0.5 FROM r WHERE n < 3) SELECT * FROM r",
-    "category": "other",
-    "invalid": true,
-    "note": "recursive term widens integer to numeric"
-  },
-  {
-    "sql": "WITH moved AS (UPDATE shipments SET status = 'in_transit' WHERE status = 'picked_up' RETURNING shipment_id, status) INSERT INTO tracking_events (shipment_id, occurred_at, status) SELECT shipment_id, now(), status FROM moved RETURNING event_id",
-    "category": "other",
-    "invalid": false,
-    "note": "data-modifying CTE"
-  },
-  {
-    "sql": "INSERT INTO route_stops (route_id, seq, shipment_id, eta) VALUES ($1, $2, $3, $4) ON CONFLICT (route_id, seq) DO UPDATE SET eta = excluded.eta RETURNING delay",
-    "category": "other",
-    "invalid": false,
-    "note": "upsert returning generated interval column"
-  },
-  {
-    "sql": "INSERT INTO drivers (driver_id, full_name, hired_on) VALUES (1, 'x', current_date)",
-    "category": "other",
-    "invalid": true,
-    "note": "GENERATED ALWAYS identity rejects explicit value"
-  },
-  {
-    "sql": "INSERT INTO vehicles (vehicle_id, depot_id, kind, plate, capacity) VALUES (99, 1, 'drone', 'D-99', 2)",
-    "category": "other",
-    "invalid": false,
-    "note": "BY DEFAULT identity accepts explicit value"
-  },
-  {
-    "sql": "SELECT * FROM latest_status WHERE status = $1 LIMIT $2",
-    "category": "other",
-    "invalid": false,
-    "note": "DISTINCT ON view; $1 enum, $2 bigint"
-  },
-  {
-    "sql": "SELECT $1::int + $2, $3 || 'x'",
-    "category": "other",
-    "invalid": false,
-    "note": "$2 integer, $3 text"
-  },
-  {
-    "sql": "SELECT tags[1:2], tags[$1] FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "subscripting a domain over array"
-  },
-  {
-    "sql": "SELECT (route_load($1)).*",
-    "category": "other",
-    "invalid": false,
-    "note": "composite expansion of RETURNS TABLE function"
-  },
-  {
-    "sql": "MERGE INTO vehicles v USING (VALUES ($1::text, $2::int)) AS src(plate, depot) ON v.plate = src.plate WHEN MATCHED THEN UPDATE SET depot_id = src.depot WHEN NOT MATCHED THEN INSERT (depot_id, kind, plate, capacity) VALUES (src.depot, 'van', src.plate, 100)",
-    "category": "other",
-    "invalid": false,
-    "note": "MERGE with enum literal"
-  },
-  {
-    "sql": "SELECT (path[1]).lat FROM routes",
-    "category": "other",
-    "invalid": false,
-    "note": "field of an array element"
-  },
-  {
-    "sql": "SELECT path[1].lat FROM routes",
-    "category": "other",
-    "invalid": false,
-    "note": "field selection after a subscript needs no parentheses"
-  },
-  {
-    "sql": "SELECT shipment_id FROM shipments WHERE created_at BETWEEN $1 AND $2 AND priority IN ($3, 'urgent')",
-    "category": "other",
-    "invalid": false,
-    "note": "params in BETWEEN and IN; $3 priority"
-  },
-  {
-    "sql": "SELECT now() - $1::interval, created_at + $2 FROM shipments",
-    "category": "other",
-    "invalid": false,
-    "note": "$2 inferred interval"
-  },
-  {
-    "sql": "SELECT route_date + 1, route_date - $1 FROM routes",
-    "category": "other",
-    "invalid": false,
-    "note": "date + integer is date; date - $1 resolves $1 to date, result integer"
-  }
+    {
+        "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "numeric sort key, double precision result"
+    },
+    {
+        "sql": "SELECT percentile_disc(0.9) WITHIN GROUP (ORDER BY created_at) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "percentile_disc returns the sort key type: timestamptz"
+    },
+    {
+        "sql": "SELECT origin_depot, percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY declared_value) FROM shipments GROUP BY origin_depot",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "array of fractions gives double precision[]"
+    },
+    {
+        "sql": "SELECT mode() WITHIN GROUP (ORDER BY status) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "mode returns enum shipment_status"
+    },
+    {
+        "sql": "SELECT customer_id, mode() WITHIN GROUP (ORDER BY priority) FILTER (WHERE status <> 'lost') FROM shipments GROUP BY customer_id",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "FILTER on ordered-set aggregate; enum result"
+    },
+    {
+        "sql": "SELECT rank($1::numeric) WITHIN GROUP (ORDER BY weight) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "hypothetical rank returns bigint"
+    },
+    {
+        "sql": "SELECT dense_rank($1) WITHIN GROUP (ORDER BY weight DESC) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "untyped $1 unified with the ordering column (numeric)"
+    },
+    {
+        "sql": "SELECT percent_rank('2026-01-01') WITHIN GROUP (ORDER BY created_at) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "unknown literal unified with timestamptz; result double precision"
+    },
+    {
+        "sql": "SELECT cume_dist(10, 'high') WITHIN GROUP (ORDER BY weight, priority) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "two hypothetical args, second unknown unified with enum"
+    },
+    {
+        "sql": "SELECT percentile_disc($1) WITHIN GROUP (ORDER BY rating) FROM drivers",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "$1 is double precision fraction; result numeric"
+    },
+    {
+        "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY delay) FROM route_stops",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "interval variant of percentile_cont returns interval"
+    },
+    {
+        "sql": "SELECT home_depot, percentile_disc(0.5) WITHIN GROUP (ORDER BY hired_on) AS median_hire, count(*) FROM drivers GROUP BY home_depot HAVING percentile_cont(0.5) WITHIN GROUP (ORDER BY rating) > 4",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "ordered-set aggregate in HAVING; median_hire is date"
+    },
+    {
+        "sql": "SELECT kind, mode() WITHIN GROUP (ORDER BY depot_id) FILTER (WHERE NOT retired) FROM vehicles GROUP BY kind",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "mode of integer with FILTER"
+    },
+    {
+        "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY occurred_at) FROM tracking_events",
+        "category": "ordered-set-aggregates",
+        "invalid": true,
+        "note": "percentile_cont has no timestamptz variant"
+    },
+    {
+        "sql": "SELECT rank(1, 2) WITHIN GROUP (ORDER BY weight) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": true,
+        "note": "hypothetical arg count must match ORDER BY count"
+    },
+    {
+        "sql": "SELECT rank('urgent') WITHIN GROUP (ORDER BY priority) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "enum literal hypothetical value"
+    },
+    {
+        "sql": "SELECT rank('extreme') WITHIN GROUP (ORDER BY priority) FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": true,
+        "note": "bad enum literal in hypothetical arg"
+    },
+    {
+        "sql": "SELECT s.customer_id, c.name, percentile_disc(0.5) WITHIN GROUP (ORDER BY s.weight) FROM shipments s JOIN customers c USING (customer_id) GROUP BY s.customer_id, c.name",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "percentile_disc over a domain column returns numeric"
+    },
+    {
+        "sql": "SELECT percentile_disc(ARRAY[0.1, 0.9]) WITHIN GROUP (ORDER BY plate) FROM vehicles",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "percentile_disc with fraction array returns text[]"
+    },
+    {
+        "sql": "SELECT count(*) FILTER (WHERE fragile), percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) FILTER (WHERE fragile) FROM parcels",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "FILTER on both plain and ordered-set aggregates"
+    },
+    {
+        "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) OVER () FROM shipments",
+        "category": "ordered-set-aggregates",
+        "invalid": true,
+        "note": "OVER is not supported for ordered-set aggregates"
+    },
+    {
+        "sql": "SELECT route_date, percentile_cont(0.5) WITHIN GROUP (ORDER BY distance_km) FROM routes WHERE route_date >= $1 GROUP BY route_date ORDER BY 1",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "real sort key; $1 is date"
+    },
+    {
+        "sql": "SELECT s.shipment_id, (SELECT mode() WITHIN GROUP (ORDER BY e.status) FROM tracking_events e WHERE e.shipment_id = s.shipment_id) AS usual_status FROM shipments s",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "ordered-set aggregate in scalar subquery"
+    },
+    {
+        "sql": "SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY weight DESC) - percentile_cont(0.5) WITHIN GROUP (ORDER BY weight) FROM parcels",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "arithmetic over two ordered-set aggregates"
+    },
+    {
+        "sql": "SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY lower(load_band)) FROM vehicles",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "sort key is lower() of user range: numeric"
+    },
+    {
+        "sql": "SELECT dense_rank(now()) WITHIN GROUP (ORDER BY occurred_at) FROM tracking_events",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "hypothetical-set over timestamptz"
+    },
+    {
+        "sql": "SELECT percent_rank($1, $2) WITHIN GROUP (ORDER BY zone_from, price_per_kg) FROM tariffs",
+        "category": "ordered-set-aggregates",
+        "invalid": false,
+        "note": "two untyped params unified with char(2) and numeric"
+    },
+    {
+        "sql": "SELECT d FROM generate_series('2026-01-01'::date, '2026-01-31'::date, interval '1 day') AS d",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "date args promote to the timestamptz variant"
+    },
+    {
+        "sql": "SELECT g.day::date, count(s.shipment_id) FROM generate_series($1::timestamptz, $2::timestamptz, '1 day') AS g(day) LEFT JOIN shipments s ON s.created_at >= g.day AND s.created_at < g.day + interval '1 day' GROUP BY g.day",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "timestamptz series with alias column, grouped by it"
+    },
+    {
+        "sql": "SELECT * FROM unnest(ARRAY[1, 2, 3], ARRAY['a', 'b']) AS u(n, label)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "multi-argument unnest: integer, text"
+    },
+    {
+        "sql": "SELECT t.tag, t.ord FROM shipments s, unnest(s.tags) WITH ORDINALITY AS t(tag, ord) WHERE s.shipment_id = $1",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "unnest of a domain over text[]; ord is bigint"
+    },
+    {
+        "sql": "SELECT * FROM ROWS FROM (generate_series(1, 3), unnest(ARRAY['x', 'y'])) AS r(i, s)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "ROWS FROM with two functions"
+    },
+    {
+        "sql": "SELECT * FROM ROWS FROM (jsonb_each('{\"a\": 1}'::jsonb), generate_series(1, 2)) WITH ORDINALITY AS r(k, v, n, ord)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "ROWS FROM: jsonb_each contributes two columns, then int, then ordinality"
+    },
+    {
+        "sql": "SELECT e.key, e.value FROM shipments s CROSS JOIN LATERAL jsonb_each(s.attrs) AS e WHERE s.shipment_id = $1",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "jsonb_each columns key text, value jsonb"
+    },
+    {
+        "sql": "SELECT x.* FROM invoices i, jsonb_to_recordset(i.lines) AS x(sku text, qty int, unit_price numeric) WHERE i.invoice_no = $1",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "column definition list"
+    },
+    {
+        "sql": "SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(a int, b text)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "record-returning function with definition list over a parameter"
+    },
+    {
+        "sql": "SELECT * FROM jsonb_to_recordset('[{\"a\": 1}]')",
+        "category": "srf-in-from",
+        "invalid": true,
+        "note": "column definition list required for record-returning function"
+    },
+    {
+        "sql": "SELECT * FROM jsonb_each_text($1) AS j(k, v)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "$1 inferred as jsonb; both columns text"
+    },
+    {
+        "sql": "SELECT * FROM unnest(ARRAY[1, 2]) AS u(a, b)",
+        "category": "srf-in-from",
+        "invalid": true,
+        "note": "too many column aliases"
+    },
+    {
+        "sql": "SELECT r.route_id, p.pt, p.n FROM routes r, unnest(r.path) WITH ORDINALITY AS p(pt, n)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "unnest of geo_point[] expands to (lat, lon); aliases rename lat->pt, lon->n, both double precision"
+    },
+    {
+        "sql": "SELECT p.lat, p.lon, p.ordinality FROM routes r CROSS JOIN LATERAL unnest(r.path) WITH ORDINALITY p WHERE r.route_id = $1",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "composite unnest exposes its fields; ordinality column default name"
+    },
+    {
+        "sql": "SELECT d.code, h FROM depots d, unnest(d.opening_hours) AS h",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "unnest of user range array; h is time_window"
+    },
+    {
+        "sql": "SELECT * FROM generate_series(now(), now() + interval '2 hours', interval '15 minutes') WITH ORDINALITY AS g(ts, i)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "timestamptz series with ordinality"
+    },
+    {
+        "sql": "SELECT s.shipment_id, d FROM shipments s, generate_series(lower(s.delivery_window), upper(s.delivery_window), '1 hour'::interval) d",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "lateral series over tstzrange bounds"
+    },
+    {
+        "sql": "SELECT * FROM shipments_for_customer($1) AS sh WHERE sh.status = 'delivered'",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "SETOF table function; $1 uuid"
+    },
+    {
+        "sql": "SELECT sh.shipment_id FROM shipments_for_customer($1) WITH ORDINALITY AS sh(id)",
+        "category": "srf-in-from",
+        "invalid": true,
+        "note": "alias list renamed shipment_id to id"
+    },
+    {
+        "sql": "SELECT rl.seq, rl.weight, rl.late FROM route_load($1) AS rl WHERE rl.late",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "RETURNS TABLE function in FROM"
+    },
+    {
+        "sql": "SELECT r.route_id, l.* FROM routes r CROSS JOIN LATERAL route_load(r.route_id) AS l(sid, position)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "partial alias list renames first two of four columns"
+    },
+    {
+        "sql": "SELECT * FROM jsonb_array_elements($1::jsonb -> 'items') WITH ORDINALITY AS e(item, idx)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "jsonb_array_elements with ordinality"
+    },
+    {
+        "sql": "SELECT m[1], m[2] FROM regexp_matches('a1b2', '([a-z])([0-9])', 'g') AS m",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "scalar text[] SRF; alias names the column"
+    },
+    {
+        "sql": "SELECT * FROM unnest($1::int[], $2::text[], $3::bool[]) AS t(id, name, flag)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "three-way unnest of parameters"
+    },
+    {
+        "sql": "SELECT * FROM generate_series('2026-01-01', '2026-02-01', interval '1 day')",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "two unknown literals and an interval: resolves to the timestamptz variant (preferred type), not ambiguous"
+    },
+    {
+        "sql": "SELECT * FROM unnest('{1,2,3}'::int[]) WITH ORDINALITY",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "default column names unnest, ordinality"
+    },
+    {
+        "sql": "SELECT * FROM jsonb_populate_recordset(NULL::geo_point, $1)",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "populate_recordset returns geo_point columns; $1 jsonb"
+    },
+    {
+        "sql": "SELECT n.lat FROM jsonb_populate_record(NULL::geo_point, '{\"lat\": 1, \"lon\": 2}') n",
+        "category": "srf-in-from",
+        "invalid": false,
+        "note": "composite-returning function fields"
+    },
+    {
+        "sql": "SELECT * FROM unnest(ARRAY[1, 2]) WITH ORDINALITY AS t(v, o, extra)",
+        "category": "srf-in-from",
+        "invalid": true,
+        "note": "three aliases for two columns"
+    },
+    {
+        "sql": "SELECT array_append(features, 'gps') FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "text[]"
+    },
+    {
+        "sql": "SELECT array_position(licence_classes, 'C') FROM drivers",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "char(1)[] with unknown literal; integer result"
+    },
+    {
+        "sql": "SELECT array_length(sensor_readings, 2), cardinality(sensor_readings), array_ndims(sensor_readings) FROM tracking_events",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "multi-dim array metadata"
+    },
+    {
+        "sql": "SELECT array_append(features, now()) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": true,
+        "note": "text[] and timestamptz have no common type"
+    },
+    {
+        "sql": "SELECT array_append(dims, 2) FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "anycompatible: numeric[] and integer -> numeric[]"
+    },
+    {
+        "sql": "SELECT array_prepend($1, tags) FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "domain over array; $1 inferred text"
+    },
+    {
+        "sql": "SELECT lower(load_band), upper(load_band), upper_inf(load_band) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "user range bounds are numeric"
+    },
+    {
+        "sql": "SELECT weight_band(1, 10, '[]')",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "user-defined range constructor with bounds flag"
+    },
+    {
+        "sql": "SELECT weight_band_multi(weight_band(0, 5), weight_band(10, 20))",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "user-defined multirange constructor (variadic)"
+    },
+    {
+        "sql": "SELECT range_merge(weight_band(0, 5), weight_band(10, 20))",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "range_merge returns weight_band"
+    },
+    {
+        "sql": "SELECT range_merge(weight_band_multi(weight_band(0, 5)))",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "range_merge(anymultirange) returns weight_band"
+    },
+    {
+        "sql": "SELECT multirange(load_band) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "multirange() of weight_band gives weight_band_multi"
+    },
+    {
+        "sql": "SELECT b, lower(b) FROM unnest(weight_band_multi(weight_band(0, 5), weight_band(7, 9))) AS b",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "unnest of a multirange yields ranges"
+    },
+    {
+        "sql": "SELECT u FROM invoices i, unnest(i.billing_periods) AS u WHERE lower(u) > $1",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "unnest datemultirange -> daterange; $1 date"
+    },
+    {
+        "sql": "SELECT load_band * weight_band(2, 8) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "range intersection keeps the user range type"
+    },
+    {
+        "sql": "SELECT load_band * numrange(2, 8) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": true,
+        "note": "weight_band and numrange are different range types"
+    },
+    {
+        "sql": "SELECT time_window('08:00', '17:00') @> '12:00'::time",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "range contains element"
+    },
+    {
+        "sql": "SELECT coalesce(arrived_at, eta, now()) FROM route_stops",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "timestamptz"
+    },
+    {
+        "sql": "SELECT greatest(weight, 1.5, $1) FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "domain and numeric unify to numeric; $1 numeric"
+    },
+    {
+        "sql": "SELECT nullif(status, 'lost') FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "nullif with enum and unknown literal; result enum"
+    },
+    {
+        "sql": "SELECT coalesce(weight, created_at) FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": true,
+        "note": "numeric and timestamptz cannot be matched"
+    },
+    {
+        "sql": "SELECT greatest(created_at, $1::date) FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "date promotes to timestamptz"
+    },
+    {
+        "sql": "SELECT array_agg(DISTINCT kind ORDER BY kind) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "vehicle_kind[]"
+    },
+    {
+        "sql": "SELECT range_intersect_agg(planned) FROM routes",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "tstzrange"
+    },
+    {
+        "sql": "SELECT range_agg(load_band) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "range_agg over user range returns its multirange weight_band_multi"
+    },
+    {
+        "sql": "SELECT array_remove(depot_ids, $1), array_replace(depot_ids, $2, $3) FROM routes",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "params inferred as integer"
+    },
+    {
+        "sql": "SELECT lower(features) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": true,
+        "note": "no lower() for text[]"
+    },
+    {
+        "sql": "SELECT nullif(tags, '{}') FROM shipments",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "nullif over domain-over-array"
+    },
+    {
+        "sql": "SELECT coalesce(NULL, NULL)",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "all-unknown coalesce resolves to text"
+    },
+    {
+        "sql": "SELECT upper(range_merge(load_band, weight_band(100, 200))) FROM vehicles",
+        "category": "polymorphic-functions",
+        "invalid": false,
+        "note": "nested polymorphic calls: numeric"
+    },
+    {
+        "sql": "INSERT INTO shipments (customer_id, origin_depot, destination, status, weight, tags, attrs) SELECT $1, 1, ROW('Main St 1', 'Oslo', '0150', 'NO'), 'in_transit', 2.5, '{fragile,express}', '{\"k\": 1}'",
+        "category": "unknown-literal-coercion",
+        "invalid": true,
+        "note": "the bare literals would coerce, but the ROW(...) in a SELECT list becomes an anonymous record and record is not assignable to composite address"
+    },
+    {
+        "sql": "INSERT INTO shipments (customer_id, origin_depot, destination, status, weight, tags, attrs) SELECT $1, 1, ROW('Main St 1', 'Oslo', '0150', 'NO')::address, 'in_transit', 2.5, '{fragile,express}', '{\"k\": 1}'",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "INSERT ... SELECT keeps top-level literals unknown until coerced to enum/domain-array/jsonb; explicit ROW cast to address"
+    },
+    {
+        "sql": "INSERT INTO parcels (shipment_id, parcel_no, barcode, weight, dims) SELECT $1, 1, 'BC-1', '1.25', '{10,20,30}'",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "string literal into NOT NULL numeric domain and int[]"
+    },
+    {
+        "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity, features) SELECT depot_id, 'van', 'AB' || depot_id, 1000, '{lift}' FROM depots",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "INSERT ... SELECT FROM with enum literal"
+    },
+    {
+        "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) SELECT 1, 'van', 'X1', 500 UNION ALL SELECT 2, 'truck', 'X2', 900",
+        "category": "unknown-literal-coercion",
+        "invalid": true,
+        "note": "UNION resolves the literals to text; text is not assignable to an enum"
+    },
+    {
+        "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) VALUES (1, 'van', 'X1', 500), (2, 'truck', 'X2', 900)",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "multi-row VALUES in INSERT coerces per column"
+    },
+    {
+        "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) SELECT * FROM (VALUES (1, 'van', 'X1', 500)) v",
+        "category": "unknown-literal-coercion",
+        "invalid": true,
+        "note": "VALUES in a subquery resolves literals to text first"
+    },
+    {
+        "sql": "INSERT INTO vehicles (depot_id, kind, plate, capacity) SELECT 1, 'hovercraft', 'X3', 10",
+        "category": "unknown-literal-coercion",
+        "invalid": true,
+        "note": "bad enum literal"
+    },
+    {
+        "sql": "INSERT INTO customers (name, contacts, tier) VALUES ($1, '[{\"type\": \"email\"}]', 'urgent') RETURNING customer_id",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "jsonb and enum literals; RETURNING uuid"
+    },
+    {
+        "sql": "INSERT INTO depots (code, name, address, country, opening_hours) VALUES ('OSL', 'Oslo hub', ROW('Kai 1', 'Oslo', '0150', 'NO'), 'NO', '{\"[08:00,12:00)\",\"[13:00,17:00)\"}')",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "ROW into composite with domain field; user range array literal; NOT NULL char domain"
+    },
+    {
+        "sql": "SELECT 'van' UNION SELECT kind FROM vehicles",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "UNION of literal and enum column resolves to vehicle_kind"
+    },
+    {
+        "sql": "SELECT 'a' UNION SELECT 'b'",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "text"
+    },
+    {
+        "sql": "SELECT plate FROM vehicles INTERSECT SELECT $1",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "$1 inferred text"
+    },
+    {
+        "sql": "SELECT status FROM shipments EXCEPT SELECT status FROM tracking_events",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "enum EXCEPT enum"
+    },
+    {
+        "sql": "SELECT created_at FROM shipments UNION SELECT '2026-01-01'",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "timestamptz"
+    },
+    {
+        "sql": "SELECT 1 UNION SELECT 2.5 UNION SELECT '3'",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "numeric"
+    },
+    {
+        "sql": "SELECT '1' UNION SELECT '2' UNION SELECT 3",
+        "category": "unknown-literal-coercion",
+        "invalid": true,
+        "note": "inner UNION already resolved to text; text vs integer"
+    },
+    {
+        "sql": "SELECT CASE WHEN weight > 10 THEN 'heavy' ELSE 'light' END FROM shipments",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "text"
+    },
+    {
+        "sql": "SELECT CASE WHEN $1 THEN status ELSE 'created' END FROM shipments",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "enum; $1 boolean"
+    },
+    {
+        "sql": "SELECT CASE priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 ELSE 3 END FROM shipments",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "simple CASE compares enum to literals"
+    },
+    {
+        "sql": "UPDATE shipments SET status = 'delivered', tags = '{done}', attrs = attrs || '{\"closed\": true}' WHERE shipment_id = $1",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "enum, domain array and jsonb concatenation with literals"
+    },
+    {
+        "sql": "INSERT INTO tariffs (zone_from, zone_to, band, valid_during, price_per_kg, surcharges) VALUES ('NO', 'SE', '[0,5)', '[2026-01-01,2027-01-01)', 1.25, '{0.5,1}')",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "user range, daterange and numeric[] literals"
+    },
+    {
+        "sql": "INSERT INTO tariffs SELECT 'NO', 'DK', '(5,10]', daterange($1, $2), 2, ARRAY[1]",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "no column list; ARRAY[1] int[] assigned to numeric[]; $1/$2 date"
+    },
+    {
+        "sql": "VALUES ('van'::vehicle_kind), ('bike')",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "VALUES rows unify to enum"
+    },
+    {
+        "sql": "SELECT * FROM vehicles WHERE kind IN ('van', 'truck')",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "enum IN list"
+    },
+    {
+        "sql": "INSERT INTO drivers (full_name, licence_classes, hired_on, shift, meta) VALUES ($1, '{B,C}', current_date, '[06:00,14:00)', $2) RETURNING driver_id, shift",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "char(1)[] and time_window literals; $2 jsonb"
+    },
+    {
+        "sql": "SELECT coalesce($1, 'none')",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "param and literal resolve to text"
+    },
+    {
+        "sql": "SELECT x FROM (SELECT 'low' AS x) s WHERE x = 'low'",
+        "category": "unknown-literal-coercion",
+        "invalid": false,
+        "note": "subquery output literal becomes text"
+    },
+    {
+        "sql": "SELECT p FROM (SELECT 'low' AS p) s WHERE p = 'low'::priority",
+        "category": "unknown-literal-coercion",
+        "invalid": true,
+        "note": "subquery literal is text; text = priority has no operator"
+    },
+    {
+        "sql": "SELECT * FROM vehicles WHERE features @> ARRAY['lift']",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "text[] contains"
+    },
+    {
+        "sql": "SELECT * FROM vehicles WHERE features && $1",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "$1 inferred text[]"
+    },
+    {
+        "sql": "SELECT * FROM shipments WHERE tags @> '{fragile}'",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "domain over array with unknown literal"
+    },
+    {
+        "sql": "SELECT * FROM routes WHERE depot_ids = ARRAY[1, 2, 3]",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "array equality"
+    },
+    {
+        "sql": "SELECT * FROM routes WHERE depot_ids < ARRAY[5]",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "array ordering"
+    },
+    {
+        "sql": "SELECT * FROM routes WHERE $1 = ANY (depot_ids)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "$1 integer"
+    },
+    {
+        "sql": "SELECT * FROM shipments WHERE status = ANY ($1)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "$1 inferred shipment_status[]"
+    },
+    {
+        "sql": "SELECT * FROM shipments WHERE status = ANY ('{delivered,returned}')",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "unknown literal becomes shipment_status[]"
+    },
+    {
+        "sql": "SELECT * FROM shipments WHERE weight > ALL (SELECT weight FROM parcels WHERE fragile)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "ALL subquery"
+    },
+    {
+        "sql": "SELECT * FROM routes WHERE depot_ids @> ARRAY['x']",
+        "category": "array-row-comparison",
+        "invalid": true,
+        "note": "integer[] @> text[]"
+    },
+    {
+        "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) = ($1, $2)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row equality; $1 bigint, $2 smallint"
+    },
+    {
+        "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) > (10, 2) ORDER BY 1, 2",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row ordering comparison"
+    },
+    {
+        "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) IN (SELECT shipment_id, seq FROM route_stops)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row IN subquery; smallint vs integer"
+    },
+    {
+        "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) IN (SELECT shipment_id FROM route_stops)",
+        "category": "array-row-comparison",
+        "invalid": true,
+        "note": "subquery has too few columns"
+    },
+    {
+        "sql": "SELECT * FROM parcels WHERE (shipment_id, parcel_no) = (1, 2, 3)",
+        "category": "array-row-comparison",
+        "invalid": true,
+        "note": "unequal number of row entries"
+    },
+    {
+        "sql": "SELECT * FROM depots WHERE location = ROW(59.9, 10.7)::geo_point",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "composite equality"
+    },
+    {
+        "sql": "SELECT * FROM depots WHERE location IS DISTINCT FROM $1",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "$1 is inferred as record, not geo_point"
+    },
+    {
+        "sql": "SELECT * FROM shipments WHERE priority IS NOT DISTINCT FROM 'high'",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "enum literal"
+    },
+    {
+        "sql": "SELECT * FROM route_stops WHERE (eta, arrived_at) IS DISTINCT FROM (now(), NULL)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row IS DISTINCT FROM"
+    },
+    {
+        "sql": "SELECT ROW(1, 'a') < ROW(2, 'b')",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row comparison of constants"
+    },
+    {
+        "sql": "SELECT * FROM drivers WHERE licence_classes @> ARRAY['C']::char(1)[]",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "bpchar[] contains"
+    },
+    {
+        "sql": "SELECT * FROM tracking_events WHERE sensor_readings && ARRAY[0.5::float8]",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "float8[] overlap"
+    },
+    {
+        "sql": "SELECT * FROM shipments s WHERE (s.customer_id, s.status) IN (VALUES ($1::uuid, 'lost'::shipment_status))",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row IN VALUES"
+    },
+    {
+        "sql": "SELECT * FROM customers WHERE (billing).city = ANY ($1::text[])",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "composite field compared with ANY"
+    },
+    {
+        "sql": "SELECT * FROM parcels WHERE dims[1] > ALL ($1::int[])",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "subscript compared with ALL"
+    },
+    {
+        "sql": "SELECT * FROM route_stops WHERE (route_id, seq) < ALL (SELECT route_id, seq FROM route_stops WHERE shipment_id = $1)",
+        "category": "array-row-comparison",
+        "invalid": false,
+        "note": "row comparison with ALL subquery"
+    },
+    {
+        "sql": "SELECT * FROM vehicles WHERE kind = ANY ('{van,blimp}')",
+        "category": "array-row-comparison",
+        "invalid": true,
+        "note": "bad enum value inside array literal"
+    },
+    {
+        "sql": "SELECT c.customer_id, c.name, c.tier, count(*) FROM customers c JOIN shipments s USING (customer_id) GROUP BY c.customer_id",
+        "category": "group-by",
+        "invalid": false,
+        "note": "functional dependency on primary key"
+    },
+    {
+        "sql": "SELECT s.shipment_id, s.status, count(p.parcel_no) FROM shipments s LEFT JOIN parcels p USING (shipment_id) GROUP BY s.shipment_id",
+        "category": "group-by",
+        "invalid": false,
+        "note": "functional dependency; count is bigint"
+    },
+    {
+        "sql": "SELECT p.shipment_id, p.parcel_no, p.barcode FROM parcels p GROUP BY p.shipment_id, p.parcel_no",
+        "category": "group-by",
+        "invalid": false,
+        "note": "grouped by the full composite primary key"
+    },
+    {
+        "sql": "SELECT p.shipment_id, p.barcode FROM parcels p GROUP BY p.shipment_id",
+        "category": "group-by",
+        "invalid": true,
+        "note": "only part of the composite key is grouped"
+    },
+    {
+        "sql": "SELECT barcode, weight FROM parcels GROUP BY barcode",
+        "category": "group-by",
+        "invalid": true,
+        "note": "a UNIQUE constraint does not give functional dependency"
+    },
+    {
+        "sql": "SELECT date_trunc('month', created_at) AS m, count(*) FROM shipments GROUP BY 1 ORDER BY 1",
+        "category": "group-by",
+        "invalid": false,
+        "note": "group by ordinal"
+    },
+    {
+        "sql": "SELECT date_trunc('month', created_at) AS m, count(*) FROM shipments GROUP BY m",
+        "category": "group-by",
+        "invalid": false,
+        "note": "group by output alias"
+    },
+    {
+        "sql": "SELECT date_trunc('month', created_at), count(*) FROM shipments GROUP BY date_trunc('month', created_at)",
+        "category": "group-by",
+        "invalid": false,
+        "note": "group by expression"
+    },
+    {
+        "sql": "SELECT status, count(*) FROM shipments GROUP BY status HAVING count(*) > $1",
+        "category": "group-by",
+        "invalid": false,
+        "note": "$1 bigint"
+    },
+    {
+        "sql": "SELECT status, count(*) FROM shipments GROUP BY status HAVING max(weight) > 10 AND status <> 'lost'",
+        "category": "group-by",
+        "invalid": false,
+        "note": "HAVING with aggregate and grouped column"
+    },
+    {
+        "sql": "SELECT origin_depot, count(*), rank() OVER (ORDER BY count(*) DESC) FROM shipments GROUP BY origin_depot",
+        "category": "group-by",
+        "invalid": false,
+        "note": "window function ordered by an aggregate"
+    },
+    {
+        "sql": "SELECT origin_depot, sum(sum(weight)) OVER () FROM shipments GROUP BY origin_depot",
+        "category": "group-by",
+        "invalid": false,
+        "note": "window aggregate over an aggregate"
+    },
+    {
+        "sql": "SELECT origin_depot, sum(weight) OVER () FROM shipments GROUP BY origin_depot",
+        "category": "group-by",
+        "invalid": true,
+        "note": "window argument references ungrouped column"
+    },
+    {
+        "sql": "SELECT customer_id, status, count(*), count(*) * 100.0 / sum(count(*)) OVER (PARTITION BY customer_id) FROM shipments GROUP BY customer_id, status",
+        "category": "group-by",
+        "invalid": false,
+        "note": "share within partition: numeric"
+    },
+    {
+        "sql": "SELECT d.depot_id, d.name, count(v.vehicle_id) FILTER (WHERE v.kind = 'van') FROM depots d LEFT JOIN vehicles v USING (depot_id) GROUP BY d.depot_id",
+        "category": "group-by",
+        "invalid": false,
+        "note": "PK dependency with USING join and FILTER"
+    },
+    {
+        "sql": "SELECT depot_id, d.name FROM depots d LEFT JOIN vehicles v USING (depot_id) GROUP BY depot_id",
+        "category": "group-by",
+        "invalid": false,
+        "note": "merged USING column of a LEFT JOIN is the left column, so the PK dependency holds"
+    },
+    {
+        "sql": "SELECT depot_id, d.name FROM depots d FULL JOIN vehicles v USING (depot_id) GROUP BY depot_id",
+        "category": "group-by",
+        "invalid": true,
+        "note": "merged USING column of a FULL JOIN is a COALESCE, so no PK dependency"
+    },
+    {
+        "sql": "SELECT kind, depot_id, count(*), grouping(kind, depot_id) FROM vehicles GROUP BY GROUPING SETS ((kind), (depot_id), ())",
+        "category": "group-by",
+        "invalid": false,
+        "note": "grouping sets; grouping() is integer"
+    },
+    {
+        "sql": "SELECT kind, depot_id, count(*) FROM vehicles GROUP BY CUBE (kind, depot_id)",
+        "category": "group-by",
+        "invalid": false,
+        "note": "cube"
+    },
+    {
+        "sql": "SELECT extract(year FROM hired_on) AS y, avg(rating) FROM drivers GROUP BY y HAVING avg(rating) > $1",
+        "category": "group-by",
+        "invalid": false,
+        "note": "extract returns numeric; $1 numeric"
+    },
+    {
+        "sql": "SELECT cv.name, cv.shipment_count FROM customer_volume cv WHERE cv.total_weight > $1",
+        "category": "group-by",
+        "invalid": false,
+        "note": "grouped view columns"
+    },
+    {
+        "sql": "SELECT name, sum(shipment_count) FROM customer_volume GROUP BY customer_id",
+        "category": "group-by",
+        "invalid": true,
+        "note": "views have no primary key, so no functional dependency"
+    },
+    {
+        "sql": "SELECT ro.kind, count(*) FROM route_overview ro GROUP BY ro.kind",
+        "category": "group-by",
+        "invalid": false,
+        "note": "join view grouped"
+    },
+    {
+        "sql": "SELECT count(*) FROM shipments GROUP BY ()",
+        "category": "group-by",
+        "invalid": false,
+        "note": "empty grouping set"
+    },
+    {
+        "sql": "SELECT weight * 2 FROM shipments GROUP BY weight",
+        "category": "group-by",
+        "invalid": false,
+        "note": "expression over grouped column"
+    },
+    {
+        "sql": "SELECT weight FROM shipments GROUP BY weight * 2",
+        "category": "group-by",
+        "invalid": true,
+        "note": "grouped expression does not cover the bare column"
+    },
+    {
+        "sql": "SELECT (destination).city, count(*) FROM shipments GROUP BY (destination).city",
+        "category": "group-by",
+        "invalid": false,
+        "note": "group by composite field"
+    },
+    {
+        "sql": "SELECT s.*, count(e.event_id) FROM shipments s LEFT JOIN tracking_events e USING (shipment_id) GROUP BY s.shipment_id",
+        "category": "group-by",
+        "invalid": false,
+        "note": "star expansion covered by PK"
+    },
+    {
+        "sql": "SELECT sum(count(*)) FROM shipments",
+        "category": "group-by",
+        "invalid": true,
+        "note": "nested aggregate"
+    },
+    {
+        "sql": "SELECT (location).lat, (location).lon FROM depots",
+        "category": "other",
+        "invalid": false,
+        "note": "composite field access"
+    },
+    {
+        "sql": "SELECT (address).* FROM depots",
+        "category": "other",
+        "invalid": false,
+        "note": "composite star expansion: street, city, postal, country"
+    },
+    {
+        "sql": "SELECT (d.address).postal FROM depots d WHERE (d.address).country = $1",
+        "category": "other",
+        "invalid": false,
+        "note": "postal is a domain over text; $1 inferred char(n) (bpchar)"
+    },
+    {
+        "sql": "SELECT location.lat FROM depots",
+        "category": "other",
+        "invalid": true,
+        "note": "location.lat reads as table.column without parentheses"
+    },
+    {
+        "sql": "SELECT attrs['dimensions']['height'] FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb subscripting returns jsonb"
+    },
+    {
+        "sql": "SELECT attrs[$1::text], attrs['items'][0] FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb subscript by text and integer"
+    },
+    {
+        "sql": "UPDATE shipments SET attrs['customs']['code'] = '\"HS-1234\"' WHERE shipment_id = $1",
+        "category": "other",
+        "invalid": false,
+        "note": "jsonb subscript assignment"
+    },
+    {
+        "sql": "SELECT sensor_readings[1][2], sensor_readings[1:2][1:3], sensor_readings[2:] FROM tracking_events",
+        "category": "other",
+        "invalid": false,
+        "note": "element is float8, slices are float8[]"
+    },
+    {
+        "sql": "UPDATE tracking_events SET sensor_readings[1][1] = $1 WHERE event_id = $2",
+        "category": "other",
+        "invalid": false,
+        "note": "$1 float8, $2 bigint"
+    },
+    {
+        "sql": "UPDATE vehicles SET features[1] = 'refrigerated' WHERE vehicle_id = $1 RETURNING features",
+        "category": "other",
+        "invalid": false,
+        "note": "array element assignment"
+    },
+    {
+        "sql": "UPDATE vehicles SET features[1] = 7 WHERE vehicle_id = 1",
+        "category": "other",
+        "invalid": false,
+        "note": "integer assignable to text element (assignment cast)"
+    },
+    {
+        "sql": "UPDATE routes SET depot_ids[1] = now() WHERE route_id = 1",
+        "category": "other",
+        "invalid": true,
+        "note": "timestamptz not assignable to integer element"
+    },
+    {
+        "sql": "SELECT numrange(1, 5)::weight_band",
+        "category": "other",
+        "invalid": true,
+        "note": "no cast between distinct range types over the same subtype"
+    },
+    {
+        "sql": "SELECT load_band::text, '[1,2)'::weight_band, $1::weight_band FROM vehicles",
+        "category": "other",
+        "invalid": false,
+        "note": "range text casts"
+    },
+    {
+        "sql": "SELECT status::text, 'urgent'::priority, priority::text::shipment_status FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "enum casts through text"
+    },
+    {
+        "sql": "SELECT json_object('id': shipment_id, 'status': status) FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "SQL/JSON constructor returns json"
+    },
+    {
+        "sql": "SELECT json_value(attrs, '$.customs.code' RETURNING text), json_value(attrs, '$.weight' RETURNING numeric DEFAULT 0 ON EMPTY) FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "json_value with RETURNING"
+    },
+    {
+        "sql": "SELECT json_query(attrs, '$.items[*]' WITH WRAPPER) FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "json_query returns jsonb for jsonb input"
+    },
+    {
+        "sql": "SELECT * FROM shipments WHERE attrs IS JSON OBJECT",
+        "category": "other",
+        "invalid": false,
+        "note": "IS JSON on jsonb"
+    },
+    {
+        "sql": "WITH RECURSIVE chain(n, d) AS (SELECT 1, $1::date UNION ALL SELECT n + 1, d + 1 FROM chain WHERE n < 7) SELECT * FROM chain",
+        "category": "other",
+        "invalid": false,
+        "note": "recursive CTE; date + integer is date"
+    },
+    {
+        "sql": "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 0.5 FROM r WHERE n < 3) SELECT * FROM r",
+        "category": "other",
+        "invalid": true,
+        "note": "recursive term widens integer to numeric"
+    },
+    {
+        "sql": "WITH moved AS (UPDATE shipments SET status = 'in_transit' WHERE status = 'picked_up' RETURNING shipment_id, status) INSERT INTO tracking_events (shipment_id, occurred_at, status) SELECT shipment_id, now(), status FROM moved RETURNING event_id",
+        "category": "other",
+        "invalid": false,
+        "note": "data-modifying CTE"
+    },
+    {
+        "sql": "INSERT INTO route_stops (route_id, seq, shipment_id, eta) VALUES ($1, $2, $3, $4) ON CONFLICT (route_id, seq) DO UPDATE SET eta = excluded.eta RETURNING delay",
+        "category": "other",
+        "invalid": false,
+        "note": "upsert returning generated interval column"
+    },
+    {
+        "sql": "INSERT INTO drivers (driver_id, full_name, hired_on) VALUES (1, 'x', current_date)",
+        "category": "other",
+        "invalid": true,
+        "note": "GENERATED ALWAYS identity rejects explicit value"
+    },
+    {
+        "sql": "INSERT INTO vehicles (vehicle_id, depot_id, kind, plate, capacity) VALUES (99, 1, 'drone', 'D-99', 2)",
+        "category": "other",
+        "invalid": false,
+        "note": "BY DEFAULT identity accepts explicit value"
+    },
+    {
+        "sql": "SELECT * FROM latest_status WHERE status = $1 LIMIT $2",
+        "category": "other",
+        "invalid": false,
+        "note": "DISTINCT ON view; $1 enum, $2 bigint"
+    },
+    {
+        "sql": "SELECT $1::int + $2, $3 || 'x'",
+        "category": "other",
+        "invalid": false,
+        "note": "$2 integer, $3 text"
+    },
+    {
+        "sql": "SELECT tags[1:2], tags[$1] FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "subscripting a domain over array"
+    },
+    {
+        "sql": "SELECT (route_load($1)).*",
+        "category": "other",
+        "invalid": false,
+        "note": "composite expansion of RETURNS TABLE function"
+    },
+    {
+        "sql": "MERGE INTO vehicles v USING (VALUES ($1::text, $2::int)) AS src(plate, depot) ON v.plate = src.plate WHEN MATCHED THEN UPDATE SET depot_id = src.depot WHEN NOT MATCHED THEN INSERT (depot_id, kind, plate, capacity) VALUES (src.depot, 'van', src.plate, 100)",
+        "category": "other",
+        "invalid": false,
+        "note": "MERGE with enum literal"
+    },
+    {
+        "sql": "SELECT (path[1]).lat FROM routes",
+        "category": "other",
+        "invalid": false,
+        "note": "field of an array element"
+    },
+    {
+        "sql": "SELECT path[1].lat FROM routes",
+        "category": "other",
+        "invalid": false,
+        "note": "field selection after a subscript needs no parentheses"
+    },
+    {
+        "sql": "SELECT shipment_id FROM shipments WHERE created_at BETWEEN $1 AND $2 AND priority IN ($3, 'urgent')",
+        "category": "other",
+        "invalid": false,
+        "note": "params in BETWEEN and IN; $3 priority"
+    },
+    {
+        "sql": "SELECT now() - $1::interval, created_at + $2 FROM shipments",
+        "category": "other",
+        "invalid": false,
+        "note": "$2 inferred interval"
+    },
+    {
+        "sql": "SELECT route_date + 1, route_date - $1 FROM routes",
+        "category": "other",
+        "invalid": false,
+        "note": "date + integer is date; date - $1 resolves $1 to date, result integer"
+    }
 ]
