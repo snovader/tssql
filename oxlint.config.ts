@@ -9,8 +9,9 @@ export default defineConfig({
     ignorePatterns: [
         '.yarn',
         'packages/*/dist',
-        // Projects of their own, with errors on purpose, whose content mappers
-        // the type-aware rules can't run
+        // Projects that the tests build and run, outside the TypeScript
+        // project that gives the type-aware rules their types: some have
+        // errors on purpose, and the rules can't run their content mappers
         'packages/*/test/fixtures'
     ]
 });

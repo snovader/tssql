@@ -1,0 +1,23 @@
+{
+    // The declarations of the published modules, which rolldown bundles, and
+    // which the exports of package.json's publishConfig name
+    "extends": "@snovader/tsconfig/node",
+    "compilerOptions": {
+        "declaration": true,
+        "emitDeclarationOnly": true,
+        "noEmit": false,
+        "outDir": "dist",
+        "rewriteRelativeImportExtensions": true,
+        "rootDir": "source"
+    },
+    // The entry points that the exports name, and the modules they import;
+    // not the command's, which nothing imports
+    "files": [
+        "source/index.ts",
+        "source/kysely.ts",
+        "source/pg.ts",
+        "source/postgres.ts",
+        "source/register.ts",
+        "source/vite.ts"
+    ]
+}

@@ -1,0 +1,19 @@
+// Types to strip, an import of a value from a `.ts` file, which becomes
+// `./format.js`, a dynamic one, and a template with the text of an import,
+// which stays as it is
+
+import { sql, type Query } from 'tssql';
+import { quoted } from './format.ts';
+
+export interface User {
+    id: number;
+    name: string;
+}
+
+export function activeUsers(active: boolean): Query<User> {
+    return sql<User>`select id, name as ${quoted('name')} from users where active = ${active} -- from './format.ts'`;
+}
+
+export async function loadFormat(): Promise<typeof import('./format.ts')> {
+    return import('./format.ts');
+}
