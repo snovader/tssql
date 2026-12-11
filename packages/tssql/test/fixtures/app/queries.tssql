@@ -1,0 +1,17 @@
+// A module with types for every loader to strip: an import of a type, an
+// interface, a type argument and annotations
+
+import { sql, type Query } from 'tssql';
+
+export interface User {
+    id: number;
+    name: string;
+}
+
+export function activeUsers(active: boolean): Query<User> {
+    return sql<User>`select id, name from users where active = ${active}`;
+}
+
+export function fail(reason: string): never {
+    throw new Error(reason);
+}
