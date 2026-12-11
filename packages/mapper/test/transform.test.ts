@@ -61,6 +61,34 @@ describe('transform', () => {
         );
     });
 
+    it('sends a name that shadows a fragment as a value', async () => {
+        const source = src(
+            'const where = sql.fragment`id = 1`;\nexport const f = (where: number) => sql`select id from users where id = ${where}`;'
+        );
+        const typer = fakeTyper(() => ok({ id: 'number' }, ['number']));
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual(['select id from users where id = $1']);
+        expect(result.text).toContain(
+            'sql<{ id: number }, [number]>`select id from users where id = ${where}`'
+        );
+    });
+
+    it('types a query inline in a fragment as part of the statements that use it', async () => {
+        const source = src(
+            'const written = sql.fragment`exists (${sql`select 1 from posts p where p.author_id = users.id`})`;\n' +
+                'sql`select id from users where ${written}`;'
+        );
+        const typer = fakeTyper(() => ok({ id: 'number' }));
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual([
+            'select id from users where exists (select 1 from posts p where p.author_id = users.id)'
+        ]);
+        expect(after(result.text)).toBe(
+            'const written = sql.fragment<[ReturnType<typeof sql.fragment>]>`exists (${sql<never, []>`select 1 from posts p where p.author_id = users.id`})`;\n' +
+                'sql<{ id: number }, [ReturnType<typeof sql.fragment>]>`select id from users where ${written}`;'
+        );
+    });
+
     it('places a database error where the database points', async () => {
         const source = src('sql`select id, nmae from users`;');
         const typer = fakeTyper(() => ({
