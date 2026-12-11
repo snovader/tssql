@@ -1,9 +1,14 @@
 // One TypeScript project's view of tssql: its options and what types its statements, which is
-// PGlite loaded with its schema files or the database DATABASE_URL names. Both are loaded with
-// `import()` when first needed, so that starting the mapper and answering `initialize` stay instant.
+// PGlite loaded with its schema files or the database DATABASE_URL names. PGlite and the typer are
+// loaded with `import()` for the first statement, so that starting the mapper, answering
+// `initialize` and opening a project with a schema stay instant. A project on DATABASE_URL
+// connects when it opens, since its configIdentity is a fingerprint of the database's tables.
+//
+// Opening a project never throws: what goes wrong makes it Unavailable, which each statement
+// reports, and an exception here would leave TypeScript with no project for the file.
 import { createHash } from 'node:crypto';
-import { existsSync, globSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, globSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { parseDotenv, parseOptions, type Options } from './config.ts';
 import type { Describer } from './describe/types.ts';
 import {
@@ -66,19 +71,63 @@ export class Project {
 
         if (options.schema) {
             const files = schemaFiles(root, options.schema, diagnostics);
-            const contents = files.map(f => readFileSync(f, 'utf8'));
-            // PGlite starts on the first statement, not here: an up-to-date check opens the project too.
+            const unavailable = (message: string): Unavailable => ({
+                unavailable: message,
+                code: Code.Unavailable
+            });
+            if (files.length === 0) {
+                return {
+                    project: new Project(
+                        options,
+                        unavailable(
+                            'tssql found no schema files: see "schema" in the tssql entry of contentMappers in tsconfig.json.'
+                        )
+                    ),
+                    result: {
+                        configIdentity: identity('no schema files'),
+                        optionDiagnostics: diagnostics
+                    }
+                };
+            }
+            const contents: string[] = [];
+            for (const file of files) {
+                try {
+                    contents.push(readFileSync(file, 'utf8'));
+                } catch (error) {
+                    // Deleted or made unreadable since the glob matched it
+                    const message = `${relative(root, file)}: ${(error as Error).message}`;
+                    return {
+                        project: new Project(options, unavailable(message)),
+                        result: {
+                            configIdentity: identity(files, message),
+                            watchedFiles: files,
+                            optionDiagnostics: diagnostics
+                        }
+                    };
+                }
+            }
+            // PGlite starts on the first statement, not here: an up-to-date check opens the project
+            // too. Once the project is closed, it doesn't start at all.
             let describer: Promise<Describer> | undefined;
-            const start = (): Promise<Describer> =>
-                (describer ??= import('./describe/pglite.ts').then(m =>
+            let closed = false;
+            const start = (): Promise<Describer> => {
+                if (closed) {
+                    return Promise.reject(
+                        new Error('tssql closed this project.')
+                    );
+                }
+                describer ??= import('./describe/pglite.ts').then(m =>
                     m.openPglite(files, root)
-                ));
+                );
+                return describer;
+            };
             const typer = memo(async () =>
                 postgresTyper(await start(), options.driver)
             );
             const source: Source = {
                 typer,
                 close: async () => {
+                    closed = true;
                     const opened = await describer?.catch(() => undefined);
                     await opened?.close();
                 }
@@ -131,7 +180,7 @@ export class Project {
             return {
                 project: new Project(options, source),
                 result: {
-                    configIdentity: identity(url, fingerprint),
+                    configIdentity: identity(withoutPassword(url), fingerprint),
                     watchedFiles,
                     optionDiagnostics: diagnostics
                 }
@@ -144,7 +193,11 @@ export class Project {
                     code: Code.Unavailable
                 }),
                 result: {
-                    configIdentity: identity(url, 'unreachable', unavailable),
+                    configIdentity: identity(
+                        withoutPassword(url),
+                        'unreachable',
+                        unavailable
+                    ),
                     watchedFiles,
                     optionDiagnostics: diagnostics
                 }
@@ -183,7 +236,21 @@ export class Project {
     }
 }
 
-/** The files the patterns match, each pattern's in name order. */
+/**
+ * A connection string for configIdentity, which lands in tsbuildinfo: the
+ * password doesn't change what the database says about a statement
+ */
+function withoutPassword(url: string): string {
+    try {
+        const parsed = new URL(url);
+        parsed.password = '';
+        return parsed.href;
+    } catch {
+        return 'an invalid connection string';
+    }
+}
+
+/** The files (not folders) the patterns match, each pattern's in name order. */
 function schemaFiles(
     root: string,
     patterns: string[],
@@ -192,8 +259,9 @@ function schemaFiles(
     const files: string[] = [];
     patterns.forEach((pattern, i) => {
         const matched = globSync(pattern, { cwd: root })
-            .sort()
-            .map(f => resolve(root, f));
+            .toSorted()
+            .map(f => resolve(root, f))
+            .filter(f => statSync(f, { throwIfNoEntry: false })?.isFile());
         if (matched.length === 0) {
             diagnostics.push({
                 path: patterns.length === 1 ? ['schema'] : ['schema', i],

@@ -1,7 +1,8 @@
 // The four methods of the content mapper protocol, as tssql answers them.
 // `initialize` answers at once: TypeScript waits at most 5 seconds from the
-// process's start (10 from 7.2), and nothing here loads PGlite, a database
-// client or the SQL parser until a project types its first statement.
+// process's start (10 from 7.2). Nothing loads PGlite or the SQL parser until
+// a project types its first statement; a project on DATABASE_URL connects to
+// its database when it opens (see project.ts).
 import { Project } from './project.ts';
 import {
     Code,
@@ -13,6 +14,7 @@ import {
     type TransformParams,
     type TransformResult
 } from './protocol.ts';
+import { report, type SqlErrors } from './report.ts';
 import { debug } from './rpc.ts';
 import { identity } from './transform.ts';
 
@@ -24,12 +26,28 @@ export interface Handlers {
 }
 
 export function handlers(): Handlers {
-    const projects = new Map<string, Promise<Project>>();
+    // A project that failed to open is undefined, so that no promise here
+    // rejects without a handler, which would end the process
+    const projects = new Map<string, Promise<Project | undefined>>();
 
-    const failed = (content: string, messageText: string): TransformResult => ({
-        ...identity(content),
-        diagnostics: [{ messageText, start: 0, length: 0, code: Code.Internal }]
-    });
+    const failed = (
+        content: string,
+        messageText: string,
+        how: SqlErrors = 'diagnostics'
+    ): TransformResult => {
+        const { text, mappings = [] } = identity(content);
+        return report(
+            { text, mappings },
+            [{ messageText, start: 0, length: 0, code: Code.Internal }],
+            how
+        );
+    };
+
+    const close = async (handle: string): Promise<void> => {
+        const project = projects.get(handle);
+        projects.delete(handle);
+        await (await project)?.close();
+    };
 
     return {
         initialize(params) {
@@ -42,10 +60,17 @@ export function handlers(): Handlers {
         },
 
         async openProject(params) {
+            // Opening a handle again replaces the project, which is closed
+            if (projects.has(params.projectHandle)) {
+                void close(params.projectHandle);
+            }
             const opened = Project.open(params);
             projects.set(
                 params.projectHandle,
-                opened.then(o => o.project)
+                opened.then(
+                    o => o.project,
+                    () => undefined
+                )
             );
             return (await opened).result;
         },
@@ -53,14 +78,14 @@ export function handlers(): Handlers {
         async transform(params) {
             // An exception would make TypeScript treat the file as empty and,
             // after five, stop asking
+            const project = await projects.get(params.projectHandle);
+            if (!project) {
+                return failed(
+                    params.content,
+                    'tssql has no project for this file; restart the TypeScript server.'
+                );
+            }
             try {
-                const project = await projects.get(params.projectHandle);
-                if (!project) {
-                    return failed(
-                        params.content,
-                        'tssql has no project for this file; restart the TypeScript server.'
-                    );
-                }
                 const started = performance.now();
                 const result = await project.transform(params.content);
                 debug(
@@ -71,15 +96,14 @@ export function handlers(): Handlers {
                 debug(`${params.fileName}: ${(error as Error).stack}`);
                 return failed(
                     params.content,
-                    `tssql failed on this file: ${(error as Error).message}`
+                    `tssql failed on this file: ${(error as Error).message}`,
+                    project.options.sqlErrors
                 );
             }
         },
 
         async closeProject({ projectHandle }) {
-            const project = projects.get(projectHandle);
-            projects.delete(projectHandle);
-            await (await project?.catch(() => undefined))?.close();
+            await close(projectHandle);
             return null;
         }
     };

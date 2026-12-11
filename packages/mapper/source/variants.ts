@@ -140,3 +140,16 @@ export function describePicks(variant: Variant, source: string): string {
     });
     return parts.length > 0 ? `when ${parts.join(' and ')}` : '';
 }
+
+/**
+ * The UTF-16 offset of the character at index `characters` of a text:
+ * Postgres places errors in characters, and a character outside the Basic
+ * Multilingual Plane is two UTF-16 units
+ */
+export function utf16Offset(text: string, characters: number): number {
+    let offset = 0;
+    for (let i = 0; i < characters && offset < text.length; i++) {
+        offset += (text.codePointAt(offset) ?? 0) > 0xff_ff ? 2 : 1;
+    }
+    return offset;
+}

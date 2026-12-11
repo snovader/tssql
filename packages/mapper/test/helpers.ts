@@ -17,12 +17,18 @@ import type {
 export const packageDir = resolve(import.meta.dirname, '..');
 export const fixtures = join(packageDir, 'test', 'fixtures');
 
+const bin = (pkg: string, name: string): string =>
+    join(
+        dirname(createRequire(import.meta.url).resolve(`${pkg}/package.json`)),
+        'bin',
+        name
+    );
+
 /** The tsc of the workspace's pinned `typescript` */
-export const tscBin = join(
-    dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
-    'bin',
-    'tsc'
-);
+export const tscBin = bin('typescript', 'tsc');
+
+/** tsrs, the Rust port of tsc that the workspace typechecks with */
+export const tsrsBin = bin('tsrs', 'tsrs');
 
 /**
  * Links the package into fixtures/node_modules. tsc finds "@tssql/mapper" in the
@@ -45,13 +51,14 @@ export interface Tsc {
 }
 
 /**
- * Runs tsc over a fixture: a folder with a tsconfig.json, or a tsconfig file
- * inside one
+ * Runs tsc, or another compiler, over a fixture: a folder with a
+ * tsconfig.json, or a tsconfig file inside one
  */
 export function tsc(
     project: string,
     args: string[] = [],
-    env: Record<string, string | undefined> = {}
+    env: Record<string, string | undefined> = {},
+    compiler = tscBin
 ): Promise<Tsc> {
     const path = join(fixtures, project);
     const cwd = statSync(path).isDirectory() ? path : dirname(path);
@@ -63,7 +70,7 @@ export function tsc(
     }
     return new Promise(done => {
         execFile(
-            tscBin,
+            compiler,
             ['-p', path, '--runExternalCode', '--pretty', 'false', ...args],
             { cwd, env: environment },
             (error, stdout, stderr) => {

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { at, fixtures, tsc } from './helpers.ts';
+import { at, fixtures, tsc, tsrsBin } from './helpers.ts';
 
 const noDatabase = { DATABASE_URL: undefined };
 
@@ -109,6 +109,19 @@ describe('tsc', () => {
             /^src\/q\.tssql\(3,26\): error tssql1003: tssql has nothing to type this statement against/
         );
     });
+});
+
+describe('tsrs', () => {
+    it.each(['basic', 'sql-errors', 'ts-errors', 'mixed-errors/tsconfig.directives.json'])(
+        'runs the mapper as tsc does, for %s',
+        async project => {
+            const [byTsc, byTsrs] = await Promise.all([
+                tsc(project, [], noDatabase),
+                tsc(project, ['--fast'], noDatabase, tsrsBin)
+            ]);
+            expect(byTsrs).toEqual(byTsc);
+        }
+    );
 });
 
 describe('tsc, with one SQL error and one type error', () => {

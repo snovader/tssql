@@ -74,6 +74,7 @@ default.
 
 The mapper types statements only through the `Typer` interface in
 `source/typer.ts`, which imports nothing. The Postgres typer in
-`source/postgres/` implements it over PGlite or a running database. PGlite, the
-database client and the SQL parser load with the first statement, so the mapper
-answers `initialize` at once.
+`source/postgres/` implements it over PGlite or a running database. The mapper
+answers `initialize` at once: PGlite and the SQL parser load with the first
+statement. A project on `DATABASE_URL` connects when it opens, to fingerprint
+the database's tables for TypeScript's incremental builds.

@@ -217,6 +217,23 @@ describe('a running Postgres, through postgres.js', () => {
         });
     });
 
+    it('rejects for a lost connection, rather than call the statement invalid', async () => {
+        const db = await PGlite.create();
+        const lost = new PGLiteSocketServer({ db, port: 0 });
+        await lost.start();
+        const describer = await openPostgres(
+            `postgres://postgres@${lost.getServerConn()}/postgres`
+        );
+        await lost.stop();
+        await db.close();
+        const typer = new PostgresTyper(describer, 'postgres');
+        // ECONNRESET, or ECONNREFUSED on reconnecting, by the timing
+        await expect(typer.statement('select 1 as one')).rejects.toBeInstanceOf(Error);
+        // Not cached as the statement's answer: it's asked again
+        await expect(typer.statement('select 1 as one')).rejects.toBeInstanceOf(Error);
+        await describer.close().catch(() => undefined);
+    });
+
     it("says when the database can't be reached", async () => {
         await expect(openPostgres('postgres://postgres@127.0.0.1:1/postgres')).rejects.toThrow(
             /Could not connect to the database/

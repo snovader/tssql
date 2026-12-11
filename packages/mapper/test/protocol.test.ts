@@ -329,7 +329,11 @@ describe("the mapper's messages", () => {
 
         const basic = await open('basic', { schema: 'schema.sql' });
         expectValid(basic, 'OpenProjectResult');
-        const bad = await open('bad-options', { driver: 'mysql' });
+        // With a schema, so that no DATABASE_URL of the machine's is used
+        const bad = await open('bad-options', {
+            schema: '../basic/schema.sql',
+            driver: 'mysql'
+        });
         expectValid(bad, 'OpenProjectResult');
         expect(bad.optionDiagnostics).toHaveLength(1);
         const directives = await open('mixed-errors', {

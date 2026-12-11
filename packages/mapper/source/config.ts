@@ -71,6 +71,9 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     };
 
     const schema = strings('schema');
+    if (schema?.length === 0) {
+        bad(['schema'], "'schema' must name at least one file.");
+    }
     const modules = strings('modules') ?? ['tssql'];
 
     let databaseUrlEnv = 'DATABASE_URL';
@@ -132,7 +135,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     };
 }
 
-/** KEY=value lines of a .env file; quotes around a value are dropped */
+/** KEY=value lines of a .env file, without quotes around a value or a comment after it */
 export function parseDotenv(text: string): Record<string, string> {
     const out: Record<string, string> = {};
     for (const line of text.split(/\r?\n/)) {
@@ -140,11 +143,13 @@ export function parseDotenv(text: string): Record<string, string> {
         if (!m) {
             continue;
         }
-        let value = m[2] ?? '';
-        value = /^(["']).*\1$/.test(value)
-            ? value.slice(1, -1)
-            : value.replace(/\s+#.*$/, '');
-        out[m[1] ?? ''] = value;
+        const raw = m[2] ?? '';
+        // A quoted value ends at its closing quote, and a comment may follow
+        // it; an unquoted one ends at the first ` #`
+        const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(raw);
+        out[m[1] ?? ''] = quoted
+            ? (quoted[2] ?? '')
+            : raw.replace(/\s+#.*$/, '');
     }
     return out;
 }

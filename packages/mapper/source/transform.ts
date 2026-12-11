@@ -20,6 +20,7 @@ import {
     choicesOf,
     describePicks,
     toFile,
+    utf16Offset,
     variants,
     type Variant
 } from './variants.ts';
@@ -241,7 +242,7 @@ function placeFailures(
             return slot ? written(slot) : m;
         });
         const placed = failure.position
-            ? toFile(variant, failure.position - 1)
+            ? toFile(variant, utf16Offset(variant.text, failure.position - 1))
             : undefined;
         const value =
             placed?.value ??

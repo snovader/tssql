@@ -133,7 +133,7 @@ describe('transform', () => {
         const source = src('sql`select u.id, p.id from users u, posts p`;');
         const result = await run(
             source,
-            fakeTyper(() => ok({}, []))
+            fakeTyper(() => ok({ id: 'number', post_id: 'number' }, []))
         );
         expect(result.diagnostics).toBeUndefined();
         const dup = await run(
@@ -170,6 +170,19 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(result.text).toBe(source);
         expect(typer.seen).toHaveLength(1);
+    });
+
+    it('places an error after characters outside the BMP, which count as one', async () => {
+        const source = src("sql`select '😀😀😀' as e, nmae from users`;");
+        const typer = fakeTyper(text => ({
+            ok: false,
+            message: 'column "nmae" does not exist',
+            // Postgres counts characters: each of the three emoji is one,
+            // and two UTF-16 units
+            position: text.indexOf('nmae') - 3 + 1
+        }));
+        const result = await run(source, typer);
+        expect(result.diagnostics?.[0]).toMatchObject(at(source, 'nmae'));
     });
 
     it('reports errors as unused expect directives when asked to', async () => {

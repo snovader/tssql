@@ -36,12 +36,12 @@ export async function openPostgres(url: string): Promise<Describer> {
                         attnum: c.number
                     }))
                 };
-            } catch (e) {
-                const error = e as {
-                    message: string;
-                    position?: string;
-                    hint?: string;
-                };
+            } catch (error) {
+                // Only the database's answer is about the statement: a lost
+                // connection rejects, so that the typer doesn't cache it
+                if (!(error instanceof postgres.PostgresError)) {
+                    throw error;
+                }
                 return {
                     ok: false,
                     message: error.message,
