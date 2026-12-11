@@ -2,7 +2,7 @@
 // agreement counts by kind, as markdown.
 //
 //   node packages/typer/scripts/report.ts [--all] [suite...]
-import { suites } from '../test/corpus/index.ts';
+import { pendingSuites, suites } from '../test/corpus/index.ts';
 import { runSuite, short } from '../test/oracle.ts';
 
 const args = process.argv.slice(2);
@@ -19,7 +19,7 @@ const totals = {
     nullJudged: 0,
     nullWrong: 0
 };
-for (const suite of suites) {
+for (const suite of [...suites, ...pendingSuites]) {
     if (only.length > 0 && !only.includes(suite.name)) {
         continue;
     }

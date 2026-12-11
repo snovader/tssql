@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { q, type Case } from '../case.ts';
 import { cases as blog } from './blog/cases.ts';
 import { cases as kysely } from './kysely/cases.ts';
+import { cases as landscape } from './landscape/cases.ts';
 import { cases as shop } from './shop/cases.ts';
+import { cases as probe } from './shop/probe.ts';
 import { cases as typer } from './typer/cases.ts';
 
 export interface Suite {
@@ -46,6 +48,21 @@ export const suites: Suite[] = [
     { name: 'shop', files: shopFiles, cases: shop },
     // Written by a separate agent from the schema files alone, without seeing the static typer.
     { name: 'held-out', files: shopFiles, cases: heldout }
+];
+
+/**
+ * Suites that do not pass yet: the probe's six failures (and neighbours) and the landscape's
+ * nullability fixtures. Run them with scripts/report.ts; they join `suites` once fixed.
+ */
+export const pendingSuites: Suite[] = [
+    // The independent probe's failures against the spike, and their neighbours.
+    { name: 'probe', files: shopFiles, cases: probe },
+    // The nullability bugs other tools have documented.
+    {
+        name: 'landscape',
+        files: [join(here, 'landscape', 'schema.sql')],
+        cases: landscape
+    }
 ];
 
 /** The shop schema's files, for tests of their own. */
