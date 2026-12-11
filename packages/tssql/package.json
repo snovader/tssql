@@ -78,6 +78,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.3",
+    "@snovader/node-hooks": "^0.3.0",
     "@snovader/tsconfig": "^0.1.0",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",

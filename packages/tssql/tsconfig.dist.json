@@ -10,5 +10,14 @@
         "rewriteRelativeImportExtensions": true,
         "rootDir": "source"
     },
-    "include": ["source"]
+    // The entry points that the exports name, and the modules they import;
+    // not the command's, which nothing imports
+    "files": [
+        "source/index.ts",
+        "source/kysely.ts",
+        "source/pg.ts",
+        "source/postgres.ts",
+        "source/register.ts",
+        "source/vite.ts"
+    ]
 }

@@ -26,6 +26,36 @@ describe('tssql/register', () => {
         expect(stderr).toContain('ERR_UNKNOWN_FILE_EXTENSION');
     });
 
+    it('loads the source through the hooks registered before it', () => {
+        const { stdout, stderr } = node([
+            '--import',
+            join(fixture('hooks'), 'rewrite-source.mjs'),
+            '--import',
+            'tssql/register',
+            main
+        ]);
+        expect(stderr).toBe('');
+        expect(JSON.parse(stdout)).toEqual({
+            text: 'select id, name from users where active is not distinct from $1',
+            values: [true]
+        });
+    });
+
+    it('runs with the TypeScript hook of @snovader/node-hooks and --no-strip-types', () => {
+        // node-hooks strips main.ts, and tssql's own source; Node strips the
+        // .tssql file that tssql's hook hands it
+        const { stdout, stderr } = node([
+            '--no-strip-types',
+            '--import',
+            '@snovader/node-hooks/register',
+            '--import',
+            'tssql/register',
+            main
+        ]);
+        expect(stderr).toBe('');
+        expect(stdout).toBe(APP_OUTPUT);
+    });
+
     describe('in node_modules', () => {
         const directory = temporaryDirectory();
 

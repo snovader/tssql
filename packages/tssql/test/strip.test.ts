@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import { init } from 'es-module-lexer';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { outputSpecifier, rewriteImports, stripSource } from '../source/strip.ts';
-import { fixture, node, packageDirectory, temporaryDirectory } from './support/process.ts';
+import {
+    fixture,
+    node,
+    packageDirectory,
+    temporaryDirectory,
+    type Ran
+} from './support/process.ts';
 
 const cli = join(packageDirectory, 'source/cli.ts');
 
@@ -21,6 +27,13 @@ describe('outputSpecifier', () => {
         expect(outputSpecifier('some/file.ts')).toBe('some/file.ts');
         expect(outputSpecifier('./b.js')).toBe('./b.js');
         expect(outputSpecifier('./b.d.ts')).toBe('./b.d.ts');
+        expect(outputSpecifier('./b.d.mts')).toBe('./b.d.mts');
+        expect(outputSpecifier('./b.d.tssql.ts')).toBe('./b.d.tssql.ts');
+    });
+
+    it('keeps an extension without a name before it', () => {
+        expect(outputSpecifier('./.ts')).toBe('./.ts');
+        expect(outputSpecifier('../.tssql')).toBe('../.tssql');
     });
 });
 
@@ -37,7 +50,8 @@ describe('rewriteImports', () => {
                     'export * from "./b.tssql";',
                     "export { c } from './c.mts';",
                     "const d = import('./d.ts');",
-                    'const e = import(`./e.ts`);'
+                    'const e = import(`./e.ts`);',
+                    "const f = import('./f.ts', { with: {} });"
                 ].join('\n')
             )
         ).toBe(
@@ -46,17 +60,23 @@ describe('rewriteImports', () => {
                 'export * from "./b.js";',
                 "export { c } from './c.mjs';",
                 "const d = import('./d.js');",
-                'const e = import(`./e.js`);'
+                'const e = import(`./e.js`);',
+                "const f = import('./f.js', { with: {} });"
             ].join('\n')
         );
     });
 
-    it('keeps strings, templates, and imports it cannot read', () => {
+    it('changes the extension alone, as written', () => {
+        expect(rewriteImports("import a from './it\\'s.ts';")).toBe("import a from './it\\'s.js';");
+    });
+
+    it('keeps strings, templates, and imports whose argument is not a string', () => {
         const js = [
             "const s = `from './a.ts'`;",
             'const t = "import \'./a.ts\'";',
             'const u = import(`./${name}.ts`);',
-            "const v = import('./' + name);"
+            "const v = import('./' + name);",
+            "const w = import(('./a.ts'));"
         ].join('\n');
         expect(rewriteImports(js)).toBe(js);
     });
@@ -74,6 +94,12 @@ describe('stripSource', () => {
         );
     });
 
+    it('rewrites an import once its types are stripped', () => {
+        expect(stripSource("import('./d.ts' as string);", 'q.tssql')).toBe(
+            "import('./d.js'          );"
+        );
+    });
+
     it('names the file for syntax that needs more than stripping', () => {
         expect(() => stripSource('enum E { A }', 'src/q.tssql')).toThrow(/^src\/q\.tssql: /);
     });
@@ -81,61 +107,85 @@ describe('stripSource', () => {
 
 describe('tssql strip, on a library that tsc built', () => {
     const directory = temporaryDirectory();
-    const library = join(directory.path, 'library');
-    const consumer = join(directory.path, 'consumer');
-    const installed = join(consumer, 'node_modules/fixture-library');
-    const usage = [
-        "import { activeUsers, loadFormat } from 'fixture-library';",
-        'const { text, values } = activeUsers(true);',
-        'const { quoted } = await loadFormat();',
-        "console.log(JSON.stringify({ text, values, quoted: quoted('x') }));"
-    ].join('\n');
+    let copies = 0;
 
-    beforeAll(() => {
-        cpSync(fixture('library'), library, { recursive: true });
-        // A consumer that installed the library and tssql
+    /** A copy of the fixture library, with its package.json's `type` changed if given */
+    function library(type?: string | null): string {
+        const path = join(directory.path, `library-${copies++}`);
+        cpSync(fixture('library'), path, { recursive: true });
+        if (type !== undefined) {
+            const packageJson = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as {
+                type?: string;
+            };
+            if (type === null) {
+                delete packageJson.type;
+            } else {
+                packageJson.type = type;
+            }
+            writeFileSync(join(path, 'package.json'), JSON.stringify(packageJson));
+        }
+        return path;
+    }
+
+    function strip(path: string, ...args: string[]): Ran {
+        return node([cli, 'strip', 'src', 'dist', ...args], { cwd: path });
+    }
+
+    /** Installs the library in a new project, as a dependency, and imports it there */
+    function importInstalled(path: string): Ran {
+        const consumer = join(directory.path, `consumer-${copies++}`);
         mkdirSync(join(consumer, 'node_modules'), { recursive: true });
         symlinkSync(packageDirectory, join(consumer, 'node_modules/tssql'), 'dir');
+        cpSync(path, join(consumer, 'node_modules/fixture-library'), {
+            recursive: true
+        });
+        writeFileSync(
+            join(consumer, 'main.js'),
+            [
+                "import { activeUsers, loadFormat } from 'fixture-library';",
+                'const { text, values } = activeUsers(true);',
+                'const { quoted } = await loadFormat();',
+                "console.log(JSON.stringify({ text, values, quoted: quoted('x') }));"
+            ].join('\n')
+        );
         writeFileSync(join(consumer, 'package.json'), '{ "type": "module" }\n');
-        writeFileSync(join(consumer, 'main.js'), usage);
-    });
+        return node(['main.js'], { cwd: consumer });
+    }
 
     afterAll(() => {
         directory.remove();
     });
 
-    it('leaves the consumer unable to import the library without it', () => {
-        cpSync(library, installed, { recursive: true });
-        const { status, stderr } = node(['main.js'], { cwd: consumer });
+    it('is what lets the library be imported: without it, queries.js is missing', () => {
+        const { status, stderr } = importInstalled(library());
         expect(status).toBe(1);
         expect(stderr).toContain('ERR_MODULE_NOT_FOUND');
         expect(stderr).toContain('queries.js');
     });
 
     it('writes queries.js beside the declarations that tsc emitted', () => {
-        const { status, stdout, stderr } = node([cli, 'strip', 'src', 'dist'], {
-            cwd: library
-        });
+        const path = library();
+        const { status, stdout, stderr } = strip(path);
         expect(stderr).toBe('');
         expect(stdout).toBe('');
         expect(status).toBe(0);
 
-        const source = readFileSync(join(library, 'src/queries.tssql'), 'utf8');
-        const js = readFileSync(join(library, 'dist/queries.js'), 'utf8');
+        const source = readFileSync(join(path, 'src/queries.tssql'), 'utf8');
+        const js = readFileSync(join(path, 'dist/queries.js'), 'utf8');
         expect(js).toContain("import { quoted } from './format.js';");
         expect(js).toContain("return import('./format.js');");
         expect(js).toContain("-- from './format.ts'`;");
         expect(js).not.toContain('Query<User>');
         expect(js.split('\n')).toHaveLength(source.split('\n').length);
-        expect(readFileSync(join(library, 'dist/queries.d.ts'), 'utf8')).toBe(
+        expect(readFileSync(join(path, 'dist/queries.d.ts'), 'utf8')).toBe(
             readFileSync(join(fixture('library'), 'dist/queries.d.ts'), 'utf8')
         );
-        expect(existsSync(join(library, 'dist/index.js'))).toBe(true);
     });
 
     it('lets plain Node import the library from node_modules', () => {
-        cpSync(library, installed, { recursive: true });
-        const { status, stdout, stderr } = node(['main.js'], { cwd: consumer });
+        const path = library();
+        strip(path);
+        const { status, stdout, stderr } = importInstalled(path);
         expect(stderr).toBe('');
         expect(JSON.parse(stdout)).toEqual({
             text: "select id, name as $1 from users where active = $2 -- from './format.ts'",
@@ -145,20 +195,63 @@ describe('tssql strip, on a library that tsc built', () => {
         expect(status).toBe(0);
     });
 
-    it('refuses to write ES modules where Node reads CommonJS', () => {
-        const commonjs = join(directory.path, 'commonjs');
-        cpSync(library, commonjs, { recursive: true });
-        writeFileSync(join(commonjs, 'package.json'), '{ "type": "commonjs" }\n');
-        const { status, stderr } = node([cli, 'strip', 'src', 'dist'], {
-            cwd: commonjs
-        });
+    it('writes where Node detects ES modules, in a package without a type', () => {
+        const path = library(null);
+        expect(strip(path).status).toBe(0);
+        const { status, stderr } = importInstalled(path);
+        expect(stderr).not.toContain('Error');
+        expect(status).toBe(0);
+    });
+
+    it('refuses to write where Node reads CommonJS, and writes nothing', () => {
+        const path = library('commonjs');
+        const { status, stderr } = strip(path);
         expect(status).toBe(1);
-        expect(stderr).toContain('tssql strip writes ES modules');
+        expect(stderr).toContain('"type": "commonjs". tssql strip writes ES modules.');
+        expect(existsSync(join(path, 'dist/queries.js'))).toBe(false);
+    });
+
+    it('names a package.json that it cannot read', () => {
+        const path = library();
+        writeFileSync(join(path, 'package.json'), '{');
+        const { status, stderr } = strip(path);
+        expect(status).toBe(1);
+        expect(stderr).toContain(join(path, 'package.json'));
+    });
+
+    it("refuses to overwrite tsc's output for a file of the same name, and writes nothing", () => {
+        const path = library();
+        writeFileSync(join(path, 'src/format.tssql'), 'export const x = 1;\n');
+        const tscOutput = readFileSync(join(path, 'dist/format.js'), 'utf8');
+        const { status, stderr } = strip(path);
+        expect(status).toBe(1);
+        expect(stderr).toContain('src/format.ts would both be');
+        expect(readFileSync(join(path, 'dist/format.js'), 'utf8')).toBe(tscOutput);
+        expect(existsSync(join(path, 'dist/queries.js'))).toBe(false);
+    });
+
+    it('follows a linked directory', () => {
+        const path = library();
+        const linked = join(directory.path, `linked-${copies++}`);
+        mkdirSync(linked);
+        writeFileSync(join(linked, 'more.tssql'), 'export const x: number = 1;\n');
+        symlinkSync(linked, join(path, 'src/linked'), 'dir');
+        expect(strip(path).status).toBe(0);
+        expect(readFileSync(join(path, 'dist/linked/more.js'), 'utf8')).toBe(
+            'export const x         = 1;\n'
+        );
     });
 
     it('explains its usage', () => {
-        const { status, stderr } = node([cli, 'strip', 'src'], { cwd: library });
+        const { status, stderr } = node([cli, 'strip', 'src'], { cwd: library() });
         expect(status).toBe(2);
+        expect(stderr).toContain('Usage: tssql strip <rootDir> <outDir>');
+    });
+
+    it('explains its usage for an unknown option', () => {
+        const { status, stderr } = strip(library(), '--bogus');
+        expect(status).toBe(2);
+        expect(stderr).toContain("tssql: Unknown option '--bogus'");
         expect(stderr).toContain('Usage: tssql strip <rootDir> <outDir>');
     });
 });

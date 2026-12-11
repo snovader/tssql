@@ -14,18 +14,27 @@ with tsc's rootDir and outDir:
     tsc && tssql strip src dist
 `;
 
-const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: { help: { type: 'boolean', short: 'h' } }
-});
-const [command, rootDir, outDir, ...rest] = positionals;
+await main();
 
-if (values.help) {
-    process.stdout.write(USAGE);
-} else if (command !== 'strip' || !rootDir || !outDir || rest.length > 0) {
-    process.stderr.write(USAGE);
-    process.exitCode = 2;
-} else {
+async function main(): Promise<void> {
+    let args: Arguments;
+    try {
+        args = parse();
+    } catch (error) {
+        process.stderr.write(`tssql: ${(error as Error).message}\n\n${USAGE}`);
+        process.exitCode = 2;
+        return;
+    }
+    const [command, rootDir, outDir, ...rest] = args.positionals;
+    if (args.help) {
+        process.stdout.write(USAGE);
+        return;
+    }
+    if (command !== 'strip' || !rootDir || !outDir || rest.length > 0) {
+        process.stderr.write(USAGE);
+        process.exitCode = 2;
+        return;
+    }
     try {
         const files = await stripDirectory(rootDir, outDir);
         if (files.length === 0) {
@@ -35,4 +44,18 @@ if (values.help) {
         process.stderr.write(`tssql: ${(error as Error).message}\n`);
         process.exitCode = 1;
     }
+}
+
+interface Arguments {
+    help: boolean;
+    positionals: string[];
+}
+
+/** The arguments, or an error for an unknown option */
+function parse(): Arguments {
+    const { values, positionals } = parseArgs({
+        allowPositionals: true,
+        options: { help: { type: 'boolean', short: 'h' } }
+    });
+    return { help: values.help === true, positionals };
 }

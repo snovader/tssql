@@ -2,6 +2,7 @@
 // prepare it on the server once per connection. The name is a hash of the
 // text, so that a name never stands for two statements.
 
+import { createHash } from 'node:crypto';
 import type { Query } from './index.ts';
 
 export interface QueryConfig {
@@ -34,15 +35,13 @@ export async function run<Row>(
 }
 
 /**
- * The statement's name: FNV-1a over the text and the text's length, in base
- * 36, which is short, stable, and well under Postgres' limit of 63 bytes. Two
- * texts with the same name would make pg refuse the second, rather than run
- * the wrong statement.
+ * The statement's name: 128 bits of the text's SHA-256, in base64url, which
+ * is 28 bytes with the prefix, under Postgres' limit of 63. Two texts with the
+ * same name would make pg refuse the second for the rest of the connection,
+ * so the hash is one that no texts share in practice. pg itself needs
+ * `node:crypto`, for SCRAM, wherever it runs.
  */
 export function statementName(text: string): string {
-    let hash = 0x81_1c_9d_c5;
-    for (let i = 0; i < text.length; i++) {
-        hash = Math.imul(hash ^ text.charCodeAt(i), 0x01_00_01_93);
-    }
-    return `tssql_${(hash >>> 0).toString(36)}_${text.length.toString(36)}`;
+    const hash = createHash('sha256').update(text).digest('base64url');
+    return `tssql_${hash.slice(0, 22)}`;
 }

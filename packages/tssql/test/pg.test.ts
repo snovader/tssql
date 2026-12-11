@@ -14,9 +14,10 @@ describe('prepared', () => {
         expect(config.name).toBe(statementName('select $1'));
     });
 
-    it('gives other texts other names, within the limit', () => {
+    it('gives a name of 28 characters that Postgres takes as it is', () => {
+        const name = statementName('a'.repeat(10_000));
+        expect(name).toMatch(/^tssql_[\w-]{22}$/);
         expect(statementName('select $1')).not.toBe(statementName('select $2'));
-        expect(statementName('a'.repeat(10_000)).length).toBeLessThanOrEqual(63);
     });
 });
 

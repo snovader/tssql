@@ -44,6 +44,11 @@ const rows2 = await run(pool, activeUsers(true));
 `tssql/postgres`'s `run(sql, query)` takes a postgres.js `sql`, a reserved
 connection or a transaction, and runs the query as a prepared statement.
 
+pg and postgres.js keep a prepared statement for each text on each connection
+until it closes. A query whose text varies, such as one that splices a fragment
+per item of a list, prepares a statement for every length it's run with. Pass
+the list as one value instead: `where id = any(${ids})`.
+
 ## Running `.tssql` files
 
 ### Node
@@ -53,8 +58,16 @@ node --import tssql/register main.ts
 ```
 
 The hook hands `.tssql` files to Node's own type stripping, which also strips
-`main.ts`. It works under `--no-strip-types` as well. Stack traces show the
-`.tssql` file's own lines and columns, since Node replaces types with spaces.
+`main.ts`. Stack traces show the `.tssql` file's own lines and columns, since
+Node replaces types with spaces.
+
+The hook loads the source through the hooks registered before it, which may
+serve or change it. It works under `--no-strip-types` as well, such as beside
+the TypeScript hook of `@snovader/node-hooks`:
+
+```sh
+node --no-strip-types --import @snovader/node-hooks/register --import tssql/register main.ts
+```
 
 Node doesn't strip types inside `node_modules`, so a library publishes the
 JavaScript of its `.tssql` files ([below](#publishing-a-library)).
@@ -97,9 +110,10 @@ export default defineConfig({
 
 ## Publishing a library
 
-With the content mapper, `tsc` emits `queries.d.ts` for `queries.tssql`, and
-rewrites imports of `./queries.tssql` to `./queries.js`, but writes no
-`queries.js`. `tssql strip` writes it:
+The content mapper tells `tsc` that a `.tssql` file's output is `.js`. So `tsc`
+emits `queries.d.ts` for `queries.tssql`, and rewrites imports of
+`./queries.tssql` to `./queries.js`, but writes no `queries.js`, as it writes no
+JavaScript for a mapped file. `tssql strip` writes it:
 
 ```json
 {
@@ -117,15 +131,21 @@ under `rootDir` to the same path under `outDir`, with `.js` for `.tssql`, as
 - It strips types with Node's own type stripping, as `tssql/register` does, so
   syntax that needs more than stripping, such as an `enum`, fails in both.
 - It rewrites relative imports of `.ts`, `.tsx`, `.mts`, `.cts` and `.tssql`
-  files to `.js`, `.js`, `.mjs`, `.cjs` and `.js`. Imports whose specifier isn't
-  a string, such as ``import(`./${name}.ts`)``, stay as they are.
+  files to `.js`, `.js`, `.mjs`, `.cjs` and `.js`, but not of declarations. A
+  dynamic import whose argument isn't a string literal, such as
+  ``import(`./${name}.ts`)``, stays as it is, where `tsc` would rewrite it at
+  run time with a helper.
 - Lines and columns stay those of the `.tssql` file, except on a rewritten
   import, so the output needs no source map.
-- It writes ES modules, and fails where a `.js` file in `outDir` would load as
-  CommonJS.
+- It writes ES modules, and fails where a package.json above `outDir` has a
+  `type` other than `module`, as Node would load them as CommonJS. Without a
+  `type`, Node detects their syntax.
+- It fails where `tsc` writes the same file for another one, such as
+  `queries.ts` beside `queries.tssql`.
+- It checks and strips every file before it writes any.
 
 Pass `tsc`'s `rootDir` and `outDir`. It skips `node_modules` and hidden
-directories.
+directories, and follows symbolic links.
 
 ## Developing
 

@@ -1,13 +1,16 @@
-// The JavaScript of a library's `.tssql` files. With the content mapper, tsc
-// emits `queries.d.ts` for `queries.tssql`, and rewrites imports of it to
-// `./queries.js`, but writes no `queries.js`. This writes it, with Node's own
-// type stripping, as `node --import tssql/register` runs it.
+// The JavaScript of a library's `.tssql` files. The content mapper declares
+// `.js` as a `.tssql` file's output, so tsc emits `queries.d.ts` for
+// `queries.tssql` and rewrites imports of it to `./queries.js`, but writes no
+// `queries.js`, as it writes no JavaScript for a mapped file. This writes it,
+// with Node's own type stripping, as `node --import tssql/register` runs it.
 
 import {
     existsSync,
     mkdirSync,
     readdirSync,
     readFileSync,
+    realpathSync,
+    statSync,
     writeFileSync
 } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -23,7 +26,11 @@ const OUTPUT_EXTENSIONS: Record<string, string> = {
     '.cts': '.cjs'
 };
 
-const REWRITTEN = /(?<!\.d)(\.tssql|\.tsx?|\.mts|\.cts)$/;
+/** The extension of a file with a name before it, as `./.ts` has none */
+const REWRITTEN = /(?<=[^/])(\.tssql|\.tsx?|\.mts|\.cts)$/;
+
+/** Declarations, which tsc doesn't rewrite: `.d.ts`, `.d.mts`, `.d.cts` and `.d.tssql.ts` */
+const DECLARATION = /\.d\.(?:[^./]+\.)?[cm]?ts$/;
 
 export interface StrippedFile {
     source: string;
@@ -42,19 +49,25 @@ export async function stripDirectory(
     outDir: string
 ): Promise<StrippedFile[]> {
     await init();
-    const files = findTssql(resolve(rootDir)).map(source => ({
+    const root = resolve(rootDir);
+    const files = findTssql(root).map(source => ({
         source,
         output: join(
             resolve(outDir),
-            relative(resolve(rootDir), source).replace(/\.tssql$/, '.js')
+            relative(root, source).replace(/\.tssql$/, '.js')
         )
     }));
-    for (const { source, output } of files) {
+    // Checks and strips every file before it writes any, so that a failure
+    // leaves outDir as it was
+    const outputs = files.map(({ source, output }) => {
+        assertOnlySource(source, output);
         assertModuleScope(output);
-        const js = stripSource(readFileSync(source, 'utf8'), source);
+        return stripSource(readFileSync(source, 'utf8'), source);
+    });
+    files.forEach(({ output }, i) => {
         mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, js);
-    }
+        writeFileSync(output, outputs[i] ?? '');
+    });
     return files;
 }
 
@@ -74,7 +87,11 @@ export function stripSource(code: string, path: string): string {
     return rewriteImports(js);
 }
 
-/** Rewrites the relative imports of TypeScript to those of its JavaScript */
+/**
+ * Rewrites the relative imports of TypeScript to those of its JavaScript,
+ * where the specifier is a string literal, as tsc does where it can tell at
+ * compile time. It changes the extension alone, as written.
+ */
 export function rewriteImports(js: string): string {
     const [imports] = parse(js);
     let out = '';
@@ -86,37 +103,59 @@ export function rewriteImports(js: string): string {
         if (entry.type === 'dynamic' && entry.glob) {
             continue;
         }
-        const specifier = outputSpecifier(entry.specifier);
-        if (specifier === entry.specifier) {
+        const extensions = rewrittenExtension(entry.specifier);
+        // A dynamic import's range is its argument, with the quotes
+        const end = entry.type === 'dynamic' ? entry.end - 1 : entry.end;
+        if (!extensions || !js.slice(last, end).endsWith(extensions[0])) {
             continue;
         }
-        // A dynamic import's range is its argument, with the quotes
-        const quotes = entry.type === 'dynamic' ? 1 : 0;
-        out += js.slice(last, entry.start + quotes) + specifier;
-        last = entry.end - quotes;
+        out += js.slice(last, end - extensions[0].length) + extensions[1];
+        last = end;
     }
     return out + js.slice(last);
 }
 
 /** The specifier as tsc emits it: relative TypeScript as its JavaScript */
 export function outputSpecifier(specifier: string): string {
-    if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
-        return specifier;
-    }
-    return specifier.replace(
-        REWRITTEN,
-        extension => OUTPUT_EXTENSIONS[extension] ?? extension
-    );
+    const extensions = rewrittenExtension(specifier);
+    return extensions
+        ? specifier.slice(0, -extensions[0].length) + extensions[1]
+        : specifier;
 }
 
-/** The `.tssql` files under the directory, outside node_modules and hidden directories */
-function findTssql(directory: string): string[] {
+/** The extension that tsc rewrites in the specifier, and what to */
+function rewrittenExtension(specifier: string): [string, string] | undefined {
+    if (
+        (!specifier.startsWith('./') && !specifier.startsWith('../')) ||
+        DECLARATION.test(specifier)
+    ) {
+        return undefined;
+    }
+    const [extension] = REWRITTEN.exec(specifier) ?? [];
+    const output =
+        extension === undefined ? undefined : OUTPUT_EXTENSIONS[extension];
+    return extension === undefined || output === undefined
+        ? undefined
+        : [extension, output];
+}
+
+/**
+ * The `.tssql` files under the directory, outside node_modules and hidden
+ * directories, through symbolic links, each directory once
+ */
+function findTssql(directory: string, seen = new Set<string>()): string[] {
+    const real = realpathSync(directory);
+    if (seen.has(real)) {
+        return [];
+    }
+    seen.add(real);
     const found: string[] = [];
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
         const path = join(directory, entry.name);
-        if (entry.isDirectory()) {
+        const stats = entry.isSymbolicLink() ? statSync(path) : entry;
+        if (stats.isDirectory()) {
             if (entry.name !== 'node_modules' && !entry.name.startsWith('.')) {
-                found.push(...findTssql(path));
+                found.push(...findTssql(path, seen));
             }
         } else if (entry.name.endsWith('.tssql')) {
             found.push(path);
@@ -126,31 +165,53 @@ function findTssql(directory: string): string[] {
 }
 
 /**
- * Fails unless Node loads a `.js` file at the path as an ES module, which
- * the output is. A CommonJS build's `require('./queries.js')` would fail
- * later, in the library's users.
+ * Fails where tsc writes the same output for another file beside the
+ * `.tssql` file, such as `queries.ts` beside `queries.tssql`, which tssql
+ * strip would overwrite
+ */
+function assertOnlySource(source: string, output: string): void {
+    const stem = source.slice(0, -'.tssql'.length);
+    for (const extension of ['.ts', '.tsx', '.js', '.jsx']) {
+        if (existsSync(stem + extension)) {
+            throw new Error(
+                `${source} and ${stem}${extension} would both be ${output}.`
+            );
+        }
+    }
+}
+
+/**
+ * Fails where Node would load a `.js` file at the path as CommonJS: in the
+ * scope of a package.json whose `type` isn't `module`. The output is an ES
+ * module, and a CommonJS build's `require('./queries.js')` would fail in the
+ * library's users. Without a `type`, Node detects the ES module's syntax.
  */
 function assertModuleScope(path: string): void {
     for (let directory = dirname(path); ; directory = dirname(directory)) {
         const packageJson = join(directory, 'package.json');
         if (existsSync(packageJson)) {
-            const { type } = JSON.parse(readFileSync(packageJson, 'utf8')) as {
-                type?: unknown;
-            };
-            if (type === 'module') {
+            const { type } = readPackageJson(packageJson);
+            if (type === undefined || type === 'module') {
                 return;
             }
             throw new Error(
-                `${path} would be CommonJS, as ${packageJson} has no "type": "module". ` +
-                    'tssql strip writes ES modules.'
+                `${path} would load as CommonJS, as ${packageJson} has ` +
+                    `"type": ${JSON.stringify(type)}. tssql strip writes ES modules.`
             );
         }
         if (dirname(directory) === directory) {
-            throw new Error(
-                `${path} has no package.json with "type": "module" above it. ` +
-                    'tssql strip writes ES modules.'
-            );
+            return;
         }
+    }
+}
+
+function readPackageJson(path: string): { type?: unknown } {
+    try {
+        return JSON.parse(readFileSync(path, 'utf8')) as { type?: unknown };
+    } catch (error) {
+        throw new Error(`${path}: ${(error as Error).message}`, {
+            cause: error
+        });
     }
 }
 
