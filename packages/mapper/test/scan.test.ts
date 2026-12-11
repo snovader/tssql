@@ -61,6 +61,76 @@ describe('scan', () => {
         expect(kinds(source)).toEqual(['value']);
     });
 
+    it('takes a name a parameter or a closer declaration shadows for a value', () => {
+        const fragment = 'const where = sql.fragment`id = 1`;\n';
+        const shadowed = [
+            'export const f = (where: number) => sql`select ${where}`;',
+            'export function f({ where }: { where: number }) { return sql`select ${where}`; }',
+            'export function f(...[where]: number[]) { return sql`select ${where}`; }',
+            '{ let where = 1; sql`select ${where}`; }',
+            'function f() { if (x) { var where = 1; } return sql`select ${where}`; }',
+            'try {} catch (where) { sql`select ${where}`; }',
+            'for (const where of xs) sql`select ${where}`;',
+            '(function where() { return sql`select ${where}`; })();',
+            'class C { constructor(private where: number) { sql`select ${where}`; } }'
+        ];
+        for (const body of shadowed) {
+            expect(kinds(src(fragment + body))).toEqual(['value']);
+        }
+        // Still a fragment where the closest declaration is one
+        expect(
+            kinds(src(fragment + 'export const f = (id: number) => sql`select ${where}`;'))
+        ).toEqual(['fragment']);
+        expect(
+            kinds(
+                src(
+                    'const where = 1;\nfunction f() { const where = sql.fragment`id = 1`; return sql`select ${where}`; }'
+                )
+            )
+        ).toEqual(['fragment']);
+    });
+
+    it("doesn't take a parameter or a variable that shadows the tag for the tag", () => {
+        expect(scanned(src('export const f = (sql: Function) => sql`select 1`;')).roots).toEqual(
+            []
+        );
+        expect(
+            scanned(src('function f() { const sql = String.raw; return sql`select 1`; }')).roots
+        ).toEqual([]);
+        // A fragment made with the shadowing name is no fragment either
+        expect(
+            kinds(
+                src(
+                    'function f(sql: any) { const w = sql.fragment`x`; return w; }\nconst w = 1;\nsql`select ${w}`;'
+                )
+            )
+        ).toEqual(['value']);
+        expect(
+            kinds(
+                src(
+                    'function f(sql: any) { const w = sql.fragment`x`; return tssql`select ${w}`; }'
+                ).replace('{ sql }', '{ sql as tssql }')
+            )
+        ).toEqual(['value']);
+    });
+
+    it("doesn't take a query inline in a fragment for a statement", () => {
+        const source = src(
+            'const written = sql.fragment`exists (${sql`select 1 from posts p where p.author_id = users.id`})`;\n' +
+                'const unused = sql.fragment`${c ? sql`and a` : sql``}`;\n' +
+                'sql`select id from users where ${written}`;'
+        );
+        const { roots } = scanned(source);
+        expect(roots).toHaveLength(1);
+        const root = roots.at(0);
+        if (!root) {
+            throw new Error('no statement');
+        }
+        expect([...variants(root, source)].map(v => v.text)).toEqual([
+            'select id from users where exists (select 1 from posts p where p.author_id = users.id)'
+        ]);
+    });
+
     it('notes explicit type arguments', () => {
         expect(scanned(src('sql<{ a: 1 }>`select 1 as a`;')).roots[0]?.typed).toBe(true);
     });

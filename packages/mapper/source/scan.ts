@@ -1,7 +1,8 @@
 // Finds the sql`` templates in a .tssql file and what each `${}` in them is. The mapper only sees
 // syntax (TypeScript never answers it), so a fragment counts as one only where the source shows
-// it: an inline sql`` or sql.fragment``, a `const` declared with one in the same file, or a
-// `cond ? a : b` between two of those. Every other `${}` is a value, sent as a parameter.
+// it: an inline sql`` or sql.fragment``, a `const` declared with one that is the closest
+// declaration of the name in scope, or a `cond ? a : b` between two of those. Every other `${}` is
+// a value, sent as a parameter. The tag is the imported `sql` only where nothing shadows it.
 /* oxlint-disable typescript/no-explicit-any, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- the walk reads oxc's ESTree nodes by their keys, through the loose `Node` */
 import { parseSync } from 'oxc-parser';
 
@@ -61,35 +62,206 @@ function unwrap(node: Node | null | undefined): Node | undefined {
     return n;
 }
 
-export function walk(
-    node: unknown,
-    visit: (node: Node) => boolean | void
+/** A name a scope declares. */
+interface Binding {
+    /** The `sql` tag, imported from one of the configured modules. */
+    tag?: boolean;
+    /** `const name = ...`, whose initializer may be a fragment. */
+    declarator?: Node;
+}
+
+interface Scope {
+    parent: Scope | undefined;
+    names: Map<string, Binding>;
+    /** Where `var` goes: a function, a static block, a namespace or the module. */
+    hoists: boolean;
+}
+
+const newScope = (parent: Scope | undefined, hoists: boolean): Scope => ({
+    parent,
+    names: new Map(),
+    hoists
+});
+
+function resolve(scope: Scope | undefined, name: string): Binding | undefined {
+    for (let s = scope; s; s = s.parent) {
+        const binding = s.names.get(name);
+        if (binding) {
+            return binding;
+        }
+    }
+    return undefined;
+}
+
+function declare(scope: Scope, name: string, binding: Binding = {}): void {
+    // Declared twice in one scope (overloads, merged namespaces, `var` again): nothing to follow.
+    scope.names.set(name, scope.names.has(name) ? {} : binding);
+}
+
+/** Declares every name a binding pattern introduces. */
+function declarePattern(
+    pattern: Node | null | undefined,
+    scope: Scope,
+    binding: Binding = {}
 ): void {
-    if (Array.isArray(node)) {
-        for (const child of node) {
-            walk(child, visit);
+    switch (pattern?.type) {
+        case 'Identifier':
+            declare(scope, pattern.name, binding);
+            break;
+        case 'ObjectPattern':
+            for (const p of pattern.properties as Node[]) {
+                declarePattern(
+                    p.type === 'RestElement' ? p.argument : p.value,
+                    scope
+                );
+            }
+            break;
+        case 'ArrayPattern':
+            for (const e of pattern.elements as Array<Node | null>) {
+                declarePattern(e, scope);
+            }
+            break;
+        case 'AssignmentPattern':
+            declarePattern(pattern.left, scope);
+            break;
+        case 'RestElement':
+            declarePattern(pattern.argument, scope);
+            break;
+        case 'TSParameterProperty':
+            declarePattern(pattern.parameter, scope);
+            break;
+        default:
+    }
+}
+
+/**
+ * Binds the file's value names to their scopes and returns the scope each tagged template is in,
+ * in source order. Types don't shadow values, so type-level declarations are left out.
+ */
+function bind(
+    program: Node,
+    isTag: (statement: Node, specifier: Node) => boolean
+): Map<Node, Scope> {
+    const scopes = new Map<Node, Scope>();
+    const hoisting = (scope: Scope): Scope => {
+        let s = scope;
+        while (!s.hoists && s.parent) {
+            s = s.parent;
         }
-        return;
-    }
-    if (
-        !node ||
-        typeof node !== 'object' ||
-        typeof (node as Node).type !== 'string'
-    ) {
-        return;
-    }
-    if (visit(node as Node) === false) {
-        return;
-    }
-    for (const key in node) {
-        if (key === 'parent' || key === 'loc' || key === 'range') {
-            continue;
+        return s;
+    };
+    const children = (node: Node, scope: Scope, skip?: string): void => {
+        for (const key in node) {
+            if (key !== skip && key !== 'parent') {
+                visit(node[key], scope);
+            }
         }
-        const child = (node as Record<string, unknown>)[key];
-        if (child && typeof child === 'object') {
-            walk(child, visit);
+    };
+    const fn = (node: Node, scope: Scope): void => {
+        for (const p of node.params as Node[]) {
+            declarePattern(p, scope);
         }
+        visit(node.params, scope);
+        visit(node.body, scope);
+    };
+    function visit(node: unknown, scope: Scope): void {
+        if (Array.isArray(node)) {
+            for (const child of node) {
+                visit(child, scope);
+            }
+            return;
+        }
+        if (
+            !node ||
+            typeof node !== 'object' ||
+            typeof (node as Node).type !== 'string'
+        ) {
+            return;
+        }
+        const n = node as Node;
+        switch (n.type) {
+            case 'TaggedTemplateExpression':
+                scopes.set(n, scope);
+                break;
+            case 'ImportDeclaration':
+                for (const s of n.specifiers as Node[]) {
+                    declare(scope, s.local.name, { tag: isTag(n, s) });
+                }
+                return;
+            case 'VariableDeclaration': {
+                const target = n.kind === 'var' ? hoisting(scope) : scope;
+                for (const d of n.declarations as Node[]) {
+                    declarePattern(
+                        d.id,
+                        target,
+                        n.kind === 'const' ? { declarator: d } : {}
+                    );
+                    visit(d.init, scope);
+                }
+                return;
+            }
+            case 'FunctionDeclaration':
+            case 'TSDeclareFunction':
+                if (n.id) {
+                    declare(scope, n.id.name);
+                }
+                fn(n, newScope(scope, true));
+                return;
+            case 'FunctionExpression': {
+                const inner = newScope(scope, true);
+                if (n.id) {
+                    declare(inner, n.id.name);
+                }
+                fn(n, inner);
+                return;
+            }
+            case 'ArrowFunctionExpression':
+                fn(n, newScope(scope, true));
+                return;
+            case 'ClassDeclaration':
+            case 'ClassExpression': {
+                if (n.id && n.type === 'ClassDeclaration') {
+                    declare(scope, n.id.name);
+                }
+                const inner = newScope(scope, false);
+                if (n.id) {
+                    declare(inner, n.id.name);
+                }
+                children(n, inner, 'id');
+                return;
+            }
+            case 'CatchClause': {
+                const inner = newScope(scope, false);
+                declarePattern(n.param, inner);
+                visit(n.body, inner);
+                return;
+            }
+            case 'TSModuleDeclaration':
+                if (n.id?.type === 'Identifier') {
+                    declare(scope, n.id.name);
+                }
+                visit(n.body, newScope(scope, true));
+                return;
+            case 'TSEnumDeclaration':
+            case 'TSImportEqualsDeclaration':
+                declare(scope, n.id.name);
+                return;
+            case 'StaticBlock':
+                children(n, newScope(scope, true));
+                return;
+            case 'BlockStatement':
+            case 'ForStatement':
+            case 'ForInStatement':
+            case 'ForOfStatement':
+            case 'SwitchStatement':
+                children(n, newScope(scope, false));
+                return;
+            default:
+        }
+        children(n, scope);
     }
+    visit(program, newScope(undefined, true));
+    return scopes;
 }
 
 /** `undefined` when the file cannot be parsed at all; TypeScript then reports the syntax error. */
@@ -104,30 +276,25 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         return undefined;
     }
 
-    // The tag: `import { sql } from "tssql"`, under whatever local name.
-    const locals = new Set<string>();
-    for (const statement of program.body as Node[]) {
-        if (
-            statement.type !== 'ImportDeclaration' ||
-            statement.importKind === 'type' ||
-            !modules.includes(statement.source.value)
-        ) {
-            continue;
-        }
-        for (const s of statement.specifiers as Node[]) {
-            const imported =
-                s.type === 'ImportSpecifier'
-                    ? (s.imported.name ?? s.imported.value)
-                    : undefined;
-            if (imported === 'sql' && s.importKind !== 'type') {
-                locals.add(s.local.name);
-            }
-        }
-    }
-    if (locals.size === 0) {
+    // The tag: `import { sql } from "tssql"`, under whatever local name, where no closer
+    // declaration of that name shadows it.
+    let imported = false;
+    const scopes = bind(program, (statement, s) => {
+        const tag =
+            statement.importKind !== 'type' &&
+            modules.includes(statement.source.value) &&
+            s.type === 'ImportSpecifier' &&
+            s.importKind !== 'type' &&
+            (s.imported.name ?? s.imported.value) === 'sql';
+        imported ||= tag;
+        return tag;
+    });
+    if (!imported) {
         return { roots: [] };
     }
 
+    const isTag = (node: Node, name: string): boolean =>
+        resolve(scopes.get(node), name)?.tag === true;
     const tagOf = (
         node: Node | undefined
     ): { tag: Template['tag']; local: string } | undefined => {
@@ -135,14 +302,14 @@ export function scan(source: string, modules: string[]): Scan | undefined {
             return undefined;
         }
         const tag = node.tag as Node;
-        if (tag.type === 'Identifier' && locals.has(tag.name)) {
+        if (tag.type === 'Identifier' && isTag(node, tag.name)) {
             return { tag: 'query', local: tag.name };
         }
         if (
             tag.type === 'MemberExpression' &&
             !tag.computed &&
             tag.object.type === 'Identifier' &&
-            locals.has(tag.object.name) &&
+            isTag(node, tag.object.name) &&
             tag.property.name === 'fragment'
         ) {
             return { tag: 'fragment', local: tag.object.name };
@@ -150,26 +317,15 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         return undefined;
     };
 
-    // `const name = sql...` anywhere in the file; a name declared twice resolves to nothing.
-    const consts = new Map<string, Node | null>();
-    walk(program, n => {
-        if (n.type !== 'VariableDeclaration' || n.kind !== 'const') {
-            return;
-        }
-        for (const d of n.declarations as Node[]) {
-            const init = unwrap(d.init);
-            if (d.id.type !== 'Identifier' || !tagOf(init)) {
-                continue;
-            }
-            consts.set(d.id.name, consts.has(d.id.name) ? null : init!);
-        }
-    });
-
     const templates = new Map<Node, Template>();
     const building = new Set<Node>();
     const inline = new Set<Node>();
 
-    const fragmentOf = (expression: Node | undefined): Template | undefined => {
+    // `scope` is the scope of the template the expression is interpolated in.
+    const fragmentOf = (
+        expression: Node | undefined,
+        scope: Scope | undefined
+    ): Template | undefined => {
         const e = unwrap(expression);
         if (!e) {
             return undefined;
@@ -179,8 +335,10 @@ export function scan(source: string, modules: string[]): Scan | undefined {
             return template(e);
         }
         if (e.type === 'Identifier') {
-            const declared = consts.get(e.name);
-            return declared ? template(declared) : undefined;
+            // The closest declaration of the name decides: a parameter or a closer variable that
+            // shadows a fragment makes a value.
+            const init = unwrap(resolve(scope, e.name)?.declarator?.init);
+            return init && tagOf(init) ? template(init) : undefined;
         }
         return undefined;
     };
@@ -196,10 +354,11 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         }
         building.add(node);
         const { tag, local } = tagOf(node)!;
+        const scope = scopes.get(node);
         const quasi = node.quasi as Node;
         const last = quasi.quasis.length - 1;
         const slots = (quasi.expressions as Node[]).map((expression): Slot => {
-            const fragment = fragmentOf(expression);
+            const fragment = fragmentOf(expression, scope);
             if (fragment) {
                 return {
                     kind: 'fragment',
@@ -209,8 +368,8 @@ export function scan(source: string, modules: string[]): Scan | undefined {
             }
             const e = unwrap(expression)!;
             if (e.type === 'ConditionalExpression') {
-                const consequent = fragmentOf(e.consequent);
-                const alternate = consequent && fragmentOf(e.alternate);
+                const consequent = fragmentOf(e.consequent, scope);
+                const alternate = consequent && fragmentOf(e.alternate, scope);
                 if (consequent && alternate) {
                     return {
                         kind: 'choice',
@@ -240,16 +399,18 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         return t;
     }
 
-    // Pre-order, so a statement claims its inline fragments before the walk reaches them.
-    const roots: Template[] = [];
-    walk(program, n => {
-        if (tagOf(n)?.tag !== 'query' || inline.has(n)) {
-            return;
-        }
-        const t = template(n);
+    // Every template first, so that each one claims its inline pieces wherever it is declared. An
+    // inline sql`` is part of the template it is interpolated in, even when that is a fragment:
+    // the statements that use the fragment describe it, so a correlated subquery sees the tables
+    // around it. Every other query is a statement of its own.
+    const built: Template[] = [];
+    for (const node of scopes.keys()) {
+        const t = tagOf(node) && template(node);
         if (t) {
-            roots.push(t);
+            built.push(t);
         }
-    });
-    return { roots };
+    }
+    return {
+        roots: built.filter(t => t.tag === 'query' && !inline.has(t.node))
+    };
 }
