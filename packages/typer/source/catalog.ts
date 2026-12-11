@@ -1,0 +1,546 @@
+// A model of the Postgres catalog built without a database: pg_catalog's own types, ranges,
+// casts, functions and operators come from builtins.json (dumped from PGlite once, see
+// scripts/dump-builtins.ts); the project's schemas, tables, views, types and functions come from
+// its DDL (see ddl.ts).
+import { readFileSync } from 'node:fs';
+
+export const OID = {
+    bool: 16,
+    bytea: 17,
+    char: 18,
+    name: 19,
+    int8: 20,
+    int2: 21,
+    int4: 23,
+    text: 25,
+    oid: 26,
+    tid: 27,
+    xid: 28,
+    cid: 29,
+    json: 114,
+    float4: 700,
+    float8: 701,
+    unknown: 705,
+    bpchar: 1042,
+    varchar: 1043,
+    date: 1082,
+    time: 1083,
+    timestamp: 1114,
+    timestamptz: 1184,
+    interval: 1186,
+    timetz: 1266,
+    bit: 1560,
+    numeric: 1700,
+    record: 2249,
+    cstring: 2275,
+    any: 2276,
+    anyarray: 2277,
+    void: 2278,
+    trigger: 2279,
+    internal: 2281,
+    anyelement: 2283,
+    anynonarray: 2776,
+    uuid: 2950,
+    anyenum: 3500,
+    jsonb: 3802,
+    anyrange: 3831,
+    anymultirange: 4537,
+    anycompatiblemultirange: 4538,
+    anycompatible: 5077,
+    anycompatiblearray: 5078,
+    anycompatiblenonarray: 5079,
+    anycompatiblerange: 5080
+} as const;
+
+/** pg_type.typtype: b base, c composite, d domain, e enum, p pseudo, r range, m multirange. */
+export type TypeKind = 'b' | 'c' | 'd' | 'e' | 'p' | 'r' | 'm';
+
+export interface PgType {
+    oid: number;
+    name: string;
+    schema: string;
+    kind: TypeKind;
+    /** pg_type.typcategory: A array, B boolean, N numeric, S string, D datetime, U user, ... */
+    category: string;
+    preferred: boolean;
+    /** The element type of an array, else 0. */
+    elem: number;
+    /** The array type over this one, else 0. */
+    array: number;
+    /** The base type of a domain, else 0. */
+    base: number;
+    /** An enum's labels, in order. */
+    labels: string[];
+    /** A domain declared NOT NULL. */
+    notNull?: boolean;
+    /** A composite type's attributes. */
+    columns?: Column[];
+    /** A range's subtype, a multirange's range. */
+    subtype?: number;
+    /** A range's multirange. */
+    multirange?: number;
+    /** Named in the DDL but defined nowhere it could see (an extension's type, say). */
+    opaque?: boolean;
+}
+
+/** pg_proc.prokind, with ordered-set (o) and hypothetical-set (h) aggregates told apart. */
+export type ProcKind = 'f' | 'a' | 'w' | 'o' | 'h';
+
+export interface Proc {
+    name: string;
+    schema: string;
+    args: number[];
+    ret: number;
+    retset: boolean;
+    strict: boolean;
+    kind: ProcKind;
+    /** The element type of a VARIADIC last argument, else 0. */
+    variadic: number;
+    ndefaults: number;
+    /** An ordered-set aggregate's direct arguments, which come before its WITHIN GROUP ones. */
+    ndirect: number;
+    /** The input arguments' names, for named notation; '' where an argument has none. */
+    argnames?: string[];
+    /** Columns of a function that returns a record through OUT parameters or RETURNS TABLE. */
+    out?: Array<{ name: string; type: number }>;
+    /** The name of a function's single OUT parameter, which names its column in FROM. */
+    outName?: string;
+}
+
+export interface Operator {
+    name: string;
+    kind: string;
+    left: number;
+    right: number;
+    result: number;
+    code: string;
+}
+
+export interface Column {
+    name: string;
+    type: number;
+    notNull: boolean;
+    hasDefault: boolean;
+    generated?: 'stored' | 'virtual';
+    identity?: boolean;
+}
+
+export interface Key {
+    name: string;
+    columns: string[];
+    primary: boolean;
+}
+
+export interface ForeignKey {
+    name: string;
+    columns: string[];
+    table: string;
+    refColumns: string[];
+}
+
+export interface Relation {
+    schema: string;
+    name: string;
+    kind: 'table' | 'view' | 'matview' | 'composite';
+    columns: Column[];
+    /** The primary key, then every UNIQUE constraint and unique index without a predicate. */
+    keys: Key[];
+    foreignKeys: ForeignKey[];
+    /** Relations a view or materialized view reads, as `schema.name`. */
+    dependsOn: string[];
+}
+
+export interface Warning {
+    file?: string;
+    message: string;
+}
+
+interface Builtins {
+    version: string;
+    types: Map<number, PgType>;
+    typeNames: Map<string, number>;
+    casts: Map<number, Map<number, string>>;
+    procs: Map<string, Proc[]>;
+    operators: Map<string, Operator[]>;
+}
+
+type RawType = [
+    number,
+    string,
+    TypeKind,
+    string,
+    boolean,
+    number,
+    number,
+    number
+];
+type RawProc = [
+    string,
+    number[] | null,
+    number,
+    boolean,
+    boolean,
+    ProcKind,
+    number,
+    number,
+    number,
+    string[] | null,
+    Array<[string, number]> | null
+];
+
+interface RawBuiltins {
+    postgres: string;
+    types: RawType[];
+    ranges: Array<[number, number, number]>;
+    casts: Array<[number, number, string]>;
+    procs: RawProc[];
+    operators: Array<[string, string, number, number, number, string]>;
+}
+
+let builtins: Builtins | undefined;
+
+function loadBuiltins(): Builtins {
+    if (builtins !== undefined) {
+        return builtins;
+    }
+    const raw = JSON.parse(
+        readFileSync(new URL('builtins.json', import.meta.url), 'utf8')
+    ) as RawBuiltins;
+    const types = new Map<number, PgType>();
+    for (const [
+        oid,
+        name,
+        kind,
+        category,
+        preferred,
+        elem,
+        array,
+        base
+    ] of raw.types) {
+        types.set(oid, {
+            oid,
+            name,
+            schema: 'pg_catalog',
+            kind,
+            category,
+            preferred,
+            elem,
+            array,
+            base,
+            labels: []
+        });
+    }
+    for (const [range, subtype, multirange] of raw.ranges) {
+        const r = types.get(range);
+        const m = types.get(multirange);
+        if (r !== undefined) {
+            r.subtype = subtype;
+            r.multirange = multirange;
+        }
+        if (m !== undefined) {
+            m.subtype = range;
+        }
+    }
+    const typeNames = new Map([...types.values()].map(t => [t.name, t.oid]));
+    const casts = new Map<number, Map<number, string>>();
+    for (const [source, target, context] of raw.casts) {
+        let map = casts.get(source);
+        if (map === undefined) {
+            map = new Map();
+            casts.set(source, map);
+        }
+        map.set(target, context);
+    }
+    const procs = new Map<string, Proc[]>();
+    for (const row of raw.procs) {
+        const [
+            name,
+            args,
+            ret,
+            retset,
+            strict,
+            kind,
+            variadic,
+            ndefaults,
+            ndirect
+        ] = row;
+        const [, , , , , , , , , argnames, outs] = row;
+        const proc: Proc = {
+            name,
+            schema: 'pg_catalog',
+            args: args ?? [],
+            ret,
+            retset,
+            strict,
+            kind,
+            variadic,
+            ndefaults,
+            ndirect,
+            ...(argnames !== null && { argnames }),
+            ...(outs !== null && outFields(ret, outs))
+        };
+        const list = procs.get(name) ?? [];
+        list.push(proc);
+        procs.set(name, list);
+    }
+    const operators = new Map<string, Operator[]>();
+    for (const [name, kind, left, right, result, code] of raw.operators) {
+        const list = operators.get(name) ?? [];
+        list.push({ name, kind, left, right, result, code });
+        operators.set(name, list);
+    }
+    builtins = {
+        version: raw.postgres,
+        types,
+        typeNames,
+        casts,
+        procs,
+        operators
+    };
+    return builtins;
+}
+
+export class StaticCatalog {
+    readonly postgresVersion: string;
+    readonly casts: Map<number, Map<number, string>>;
+    readonly operators: Map<string, Operator[]>;
+    readonly relations = new Map<string, Relation>();
+    readonly schemas = new Set(['public', 'pg_catalog']);
+    readonly extensions = new Set<string>();
+    readonly warnings: Warning[] = [];
+    searchPath = ['public'];
+
+    readonly #builtinTypes: Map<number, PgType>;
+    readonly #builtinTypeNames: Map<string, number>;
+    readonly #builtinProcs: Map<string, Proc[]>;
+    readonly #types = new Map<number, PgType>();
+    readonly #typeNames = new Map<string, number>();
+    readonly #procs = new Map<string, Proc[]>();
+    #nextOid = 1_000_000;
+
+    constructor() {
+        const b = loadBuiltins();
+        this.postgresVersion = b.version;
+        this.#builtinTypes = b.types;
+        this.#builtinTypeNames = b.typeNames;
+        this.casts = b.casts;
+        this.#builtinProcs = b.procs;
+        this.operators = b.operators;
+    }
+
+    type(oid: number): PgType | undefined {
+        return this.#builtinTypes.get(oid) ?? this.#types.get(oid);
+    }
+
+    /** The type behind a domain, through domains over domains. */
+    baseType(oid: number): number {
+        let t = this.type(oid);
+        while (t?.kind === 'd') {
+            t = this.type(t.base);
+        }
+        return t?.oid ?? oid;
+    }
+
+    isArray(oid: number): boolean {
+        const t = this.type(this.baseType(oid));
+        return t !== undefined && t.category === 'A' && t.elem !== 0;
+    }
+
+    /** The array type over a type; throws for a type with none (an array's, say). */
+    arrayOf(oid: number): number {
+        const t = this.type(oid);
+        if (t !== undefined && t.array !== 0) {
+            return t.array;
+        }
+        throw new Error(`no array type over ${t?.name ?? oid}`);
+    }
+
+    elementOf(oid: number): number {
+        return this.type(this.baseType(oid))?.elem ?? 0;
+    }
+
+    /** A range's subtype, or a multirange's range's subtype; 0 for anything else. */
+    rangeSubtype(oid: number): number {
+        const t = this.type(this.baseType(oid));
+        if (t?.kind === 'r') {
+            return t.subtype ?? 0;
+        }
+        if (t?.kind === 'm') {
+            return this.rangeSubtype(t.subtype ?? 0);
+        }
+        return 0;
+    }
+
+    /** The range type over a subtype, when exactly one exists. */
+    rangeOver(subtype: number): number | undefined {
+        const found = [...this.#allTypes()].filter(
+            t => t.kind === 'r' && t.subtype === subtype
+        );
+        return found.length === 1 ? found[0]?.oid : undefined;
+    }
+
+    /** A range's multirange, or a multirange's range. */
+    rangePartner(oid: number): number | undefined {
+        const t = this.type(this.baseType(oid));
+        return t?.kind === 'r'
+            ? t.multirange
+            : t?.kind === 'm'
+              ? t.subtype
+              : undefined;
+    }
+
+    typeName(oid: number): string {
+        return this.type(oid)?.name ?? `oid:${oid}`;
+    }
+
+    /** A type a statement names, with the search path; pg_catalog comes first, as in Postgres. */
+    lookupType(names: string[]): number | undefined {
+        const name = names.at(-1);
+        if (name === undefined) {
+            return undefined;
+        }
+        if (names.length >= 2) {
+            const schema = names.at(-2);
+            if (schema === 'pg_catalog') {
+                return this.#builtinTypeNames.get(name);
+            }
+            return this.#typeNames.get(`${schema}.${name}`);
+        }
+        return (
+            this.#builtinTypeNames.get(name) ??
+            this.searchPath
+                .map(s => this.#typeNames.get(`${s}.${name}`))
+                .find(o => o !== undefined)
+        );
+    }
+
+    /** Adds a type, and the array type over it as Postgres does for every type it creates. */
+    addType(
+        t: Omit<PgType, 'oid' | 'array' | 'labels' | 'preferred'> &
+            Partial<Pick<PgType, 'labels' | 'preferred'>>
+    ): PgType {
+        const oid = this.#nextOid++;
+        const array = this.#nextOid++;
+        const type: PgType = { labels: [], preferred: false, ...t, oid, array };
+        this.#types.set(oid, type);
+        this.#types.set(array, {
+            oid: array,
+            name: `_${t.name}`,
+            schema: t.schema,
+            kind: 'b',
+            category: 'A',
+            preferred: false,
+            elem: oid,
+            array: 0,
+            base: 0,
+            labels: []
+        });
+        this.#typeNames.set(`${t.schema}.${t.name}`, oid);
+        this.#typeNames.set(`${t.schema}._${t.name}`, array);
+        return type;
+    }
+
+    dropType(schema: string, name: string): boolean {
+        const oid = this.#typeNames.get(`${schema}.${name}`);
+        const t = oid === undefined ? undefined : this.#types.get(oid);
+        if (oid === undefined || t === undefined) {
+            return false;
+        }
+        this.#types.delete(oid);
+        this.#types.delete(t.array);
+        this.#typeNames.delete(`${schema}.${name}`);
+        this.#typeNames.delete(`${schema}._${name}`);
+        return true;
+    }
+
+    renameType(schema: string, name: string, to: string): void {
+        const oid = this.#typeNames.get(`${schema}.${name}`);
+        const t = oid === undefined ? undefined : this.#types.get(oid);
+        if (oid === undefined || t === undefined) {
+            return;
+        }
+        const arr = this.#types.get(t.array);
+        t.name = to;
+        if (arr !== undefined) {
+            arr.name = `_${to}`;
+        }
+        this.#typeNames.delete(`${schema}.${name}`);
+        this.#typeNames.delete(`${schema}._${name}`);
+        this.#typeNames.set(`${schema}.${to}`, oid);
+        this.#typeNames.set(`${schema}._${to}`, t.array);
+    }
+
+    /** The functions a call may mean: the schema's own on the search path, then pg_catalog's. */
+    procs(names: string[]): Proc[] {
+        const name = names.at(-1) ?? '';
+        const schema = names.length >= 2 ? names.at(-2) : undefined;
+        const builtin =
+            schema !== undefined && schema !== 'pg_catalog'
+                ? []
+                : (this.#builtinProcs.get(name) ?? []);
+        const user = (this.#procs.get(name) ?? []).filter(p =>
+            schema === undefined
+                ? this.searchPath.includes(p.schema)
+                : p.schema === schema
+        );
+        return [...user, ...builtin];
+    }
+
+    addProc(p: Proc, replace: boolean): void {
+        const list = (this.#procs.get(p.name) ?? []).filter(
+            q => !(replace && q.schema === p.schema && sameArgs(q.args, p.args))
+        );
+        list.push(p);
+        this.#procs.set(p.name, list);
+    }
+
+    dropProc(schema: string, name: string, args?: number[]): void {
+        const list = this.#procs.get(name) ?? [];
+        this.#procs.set(
+            name,
+            list.filter(
+                p => !(p.schema === schema && (!args || sameArgs(p.args, args)))
+            )
+        );
+    }
+
+    /** A relation a statement names, with the search path. */
+    relation(name: string, schema?: string): Relation | undefined {
+        if (schema !== undefined) {
+            return this.relations.get(`${schema}.${name}`);
+        }
+        for (const s of this.searchPath) {
+            const r = this.relations.get(`${s}.${name}`);
+            if (r !== undefined) {
+                return r;
+            }
+        }
+        return undefined;
+    }
+
+    /** Where an unqualified CREATE puts things: the first schema of the search path. */
+    get creationSchema(): string {
+        return this.searchPath[0] ?? 'public';
+    }
+
+    *#allTypes(): Iterable<PgType> {
+        yield* this.#builtinTypes.values();
+        yield* this.#types.values();
+    }
+}
+
+/** A record's OUT columns, or the name of a single OUT parameter. */
+function outFields(
+    ret: number,
+    outs: Array<[string, number]>
+): Pick<Proc, 'out' | 'outName'> {
+    if (ret === OID.record) {
+        return { out: outs.map(([name, type]) => ({ name, type })) };
+    }
+    const name = outs.length === 1 ? outs[0]?.[0] : undefined;
+    return name === undefined || name === '' ? {} : { outName: name };
+}
+
+function sameArgs(a: number[], b: number[]): boolean {
+    return a.length === b.length && a.every((x, i) => x === b[i]);
+}

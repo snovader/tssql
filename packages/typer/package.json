@@ -1,0 +1,32 @@
+{
+  "name": "@tssql/typer",
+  "version": "0.0.0",
+  "description": "Types Postgres statements from SQL schema files, with no database: row and parameter types, nullability and cardinality.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./source/index.ts",
+    "./pglite": "./source/pglite.ts"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "dependencies": {
+    "libpg-query": "18.3.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3"
+  },
+  "peerDependencies": {
+    "@electric-sql/pglite": "0.6.3"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/pglite": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "dump-builtins": "node scripts/dump-builtins.ts",
+    "report": "node scripts/report.ts"
+  }
+}

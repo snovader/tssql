@@ -1,0 +1,52 @@
+// The corpus the static typer is checked against Postgres (PGlite) with: suites of statements,
+// each over its schema files.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { q, type Case } from '../case.ts';
+import { cases as blog } from './blog/cases.ts';
+import { cases as kysely } from './kysely/cases.ts';
+import { cases as shop } from './shop/cases.ts';
+import { cases as typer } from './typer/cases.ts';
+
+export interface Suite {
+    name: string;
+    files: string[];
+    cases: Case[];
+}
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+
+/** The .sql files of a directory, in name order, as migrations are applied. */
+function sqlFiles(dir: string): string[] {
+    return readdirSync(dir)
+        .filter(f => f.endsWith('.sql'))
+        .toSorted()
+        .map(f => join(dir, f));
+}
+
+const shopFiles = sqlFiles(join(here, 'shop', 'migrations'));
+
+const heldout = (
+    JSON.parse(
+        readFileSync(join(here, 'shop', 'heldout.json'), 'utf8')
+    ) as Array<{
+        sql: string;
+    }>
+).map(c => q(c.sql));
+
+export const suites: Suite[] = [
+    { name: 'blog', files: [join(here, 'blog', 'schema.sql')], cases: blog },
+    {
+        name: 'kysely',
+        files: [join(here, 'kysely', 'schema.sql')],
+        cases: kysely
+    },
+    { name: 'typer', files: [join(here, 'typer', 'schema.sql')], cases: typer },
+    { name: 'shop', files: shopFiles, cases: shop },
+    // Written by a separate agent from the schema files alone, without seeing the static typer.
+    { name: 'held-out', files: shopFiles, cases: heldout }
+];
+
+/** The shop schema's files, for tests of their own. */
+export const shopSchema = shopFiles;

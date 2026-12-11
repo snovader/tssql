@@ -5,6 +5,13 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
+"@electric-sql/pglite@npm:0.6.3":
+  version: 0.6.3
+  resolution: "@electric-sql/pglite@npm:0.6.3"
+  checksum: 10c0/e2f0f3d6eb04793d569008baa2704dc9098370aee9aaf53152c8de4e2407dec8b5693a9629e89104195984a6d13fb52191f701fc1a6e2f44dd41535763b6a1bc
+  languageName: node
+  linkType: hard
+
 "@oxfmt/binding-android-arm-eabi@npm:0.81.0":
   version: 0.81.0
   resolution: "@oxfmt/binding-android-arm-eabi@npm:0.81.0"
@@ -271,6 +278,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@pgsql/types@npm:^18.0.0":
+  version: 18.0.0
+  resolution: "@pgsql/types@npm:18.0.0"
+  checksum: 10c0/81e0739d8f76957f3bda88a68bed58064ad4ba4fdb87b522e46073162d747aaa8fbebee30efd12387241c1a7d65b6eb3df841db013e9504a1f12087824dcfc6c
+  languageName: node
+  linkType: hard
+
 "@sinonjs/commons@npm:^3.0.1":
   version: 3.0.1
   resolution: "@sinonjs/commons@npm:3.0.1"
@@ -382,6 +396,15 @@ __metadata:
   conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
+
+"@tssql/typer@workspace:packages/typer":
+  version: 0.0.0-use.local
+  resolution: "@tssql/typer@workspace:packages/typer"
+  dependencies:
+    "@electric-sql/pglite": "npm:0.6.3"
+    libpg-query: "npm:18.3.0"
+  languageName: unknown
+  linkType: soft
 
 "@types/chai@npm:^5.2.2":
   version: 5.2.3
@@ -644,6 +667,15 @@ __metadata:
   bin:
     hypotes: ./dist/cli.js
   checksum: 10c0/771bf5bc80093ea0e4523ed0cc70fb6a063b46c86986b659407b9e016ea8813098dcb8588ee5ec77195a4133b2306acb055faecbba7d2c91831b3e26a685028f
+  languageName: node
+  linkType: hard
+
+"libpg-query@npm:18.3.0":
+  version: 18.3.0
+  resolution: "libpg-query@npm:18.3.0"
+  dependencies:
+    "@pgsql/types": "npm:^18.0.0"
+  checksum: 10c0/d12bcc29219c5639ed921bdf35a657cbfc11bad3f901a273044c54031f1e750c2cde52f679d10a5b46489024aa7fe33f9ee92725046a2c13ab9a0b3aa6893e4d
   languageName: node
   linkType: hard
 

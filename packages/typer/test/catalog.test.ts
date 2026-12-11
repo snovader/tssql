@@ -1,0 +1,118 @@
+// What the static catalog makes of DDL: views typed at CREATE, migrations replayed in order,
+// domains, generated columns, extensions and the search path.
+import { describe, expect, it } from 'hypotes';
+import { SchemaError } from '../source/ddl.ts';
+import { schemaOf, typesOf } from './helpers.ts';
+
+describe('the static catalog', () => {
+    it('keeps the columns a SELECT * view was created with', async () => {
+        const schema =
+            'create table t (a int not null); create view v as select * from t; alter table t add column b text;';
+        expect(await typesOf(schema, 'select * from v')).toEqual({ a: 'int4' });
+        expect(await typesOf(schema, 'select * from t')).toEqual({ a: 'int4', b: 'text?' });
+    });
+
+    it("keeps a view's column name after the table's column is renamed", async () => {
+        const schema =
+            'create table t (a int not null); create view v as select a from t; alter table t rename column a to b;';
+        expect(await typesOf(schema, 'select * from v')).toEqual({ a: 'int4' });
+    });
+
+    it('carries nullability through views on views', async () => {
+        const schema = `
+            create table p (id int primary key, name text not null);
+            create table c (id int primary key, p_id int not null references p, note text);
+            create view pc as select p.id, p.name, c.note, c.id as c_id from p left join c on c.p_id = p.id;
+            create view named as select id, name, coalesce(note, '') as note from pc;
+            create view only_children as select * from pc where c_id is not null;`;
+        expect(await typesOf(schema, 'select * from pc')).toEqual({
+            id: 'int4',
+            name: 'text',
+            note: 'text?',
+            c_id: 'int4?'
+        });
+        expect(await typesOf(schema, 'select * from named')).toEqual({
+            id: 'int4',
+            name: 'text',
+            note: 'text'
+        });
+        // A strict test in a view's WHERE narrows the columns of the view below it.
+        expect(await typesOf(schema, 'select * from only_children')).toEqual({
+            id: 'int4',
+            name: 'text',
+            note: 'text?',
+            c_id: 'int4'
+        });
+    });
+
+    it('follows drops, re-creates, DROP ... CASCADE and renamed tables', async () => {
+        const schema = `
+            create table a (id int primary key);
+            create view va as select id from a;
+            alter table a rename to b;
+            create view vb as select id from va;
+            drop view va cascade;
+            create view va as select id, id * 2 as twice from b;`;
+        expect(await typesOf(schema, 'select * from va')).toEqual({ id: 'int4', twice: 'int4' });
+        await expect(typesOf(schema, 'select * from vb')).rejects.toThrow(
+            'relation "vb" does not exist'
+        );
+    });
+
+    it('refuses DROP without CASCADE while a view depends on the table', async () => {
+        await expect(
+            schemaOf('create table a (id int); create view v as select id from a; drop table a;')
+        ).rejects.toThrow(SchemaError);
+    });
+
+    it('places a schema error at its statement in its file', async () => {
+        const error = await schemaOf(
+            'create table a (id int);\ncreate view v as select nope from a;'
+        ).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SchemaError);
+        expect((error as SchemaError).file).toBe('schema.sql');
+        expect((error as SchemaError).message).toContain('column "nope" does not exist');
+        expect((error as SchemaError).position).toBe(50);
+    });
+
+    it('makes a NOT NULL domain non-null, and a generated column of non-null inputs', async () => {
+        const schema = `
+            create domain cents as int8 not null;
+            create table t (
+                price cents, qty int not null,
+                total int8 generated always as (price * qty) stored,
+                maybe int8 generated always as (price * nullif(qty, 0)) stored);`;
+        expect(await typesOf(schema, 'select price, total, maybe from t')).toEqual({
+            price: 'int8',
+            total: 'int8',
+            maybe: 'int8?'
+        });
+    });
+
+    it("keeps an extension's type opaque and does not guess its functions", async () => {
+        const schema = await schemaOf(
+            'create extension citext; create table t (name citext not null);'
+        );
+        expect(schema.warnings.some(w => w.message.includes('extension "citext"'))).toBe(true);
+        const plain = schema.type('select name from t');
+        expect(plain.kind === 'typed' && plain.columns[0]?.type.opaque).toBe(true);
+        expect(schema.type('select name from t where name = $1').kind).toBe('gave-up');
+    });
+
+    it('follows search_path and schema-qualified names', async () => {
+        const schema =
+            'create schema app; set search_path = app, public; create table users (id int primary key); create table public.users (uid text);';
+        expect(await typesOf(schema, 'select * from users')).toEqual({ id: 'int4' });
+        expect(await typesOf(schema, 'select * from public.users')).toEqual({ uid: 'text?' });
+    });
+
+    it('makes a range type and its multirange', async () => {
+        const schema = 'create type floatrange as range (subtype = float8);';
+        expect(await typesOf(schema, "select '[1,2]'::floatrange as r")).toEqual({
+            r: 'floatrange'
+        });
+        expect(await typesOf(schema, "select '{[1,2]}'::floatmultirange as m")).toEqual({
+            m: 'floatmultirange'
+        });
+    });
+});
