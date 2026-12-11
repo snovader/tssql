@@ -114,4 +114,44 @@ describe('the server', () => {
             messageText: 'tssql closed this project.'
         });
     });
+
+    it("reports a schema file's syntax error in Postgres' words, for either typer", async () => {
+        const dir = projectDir({
+            'schema.sql': 'create table t (id int);\ncreate tabel u (id int);'
+        });
+        for (const typer of ['static', 'pglite']) {
+            const { project } = await Project.open({
+                configFileName: join(dir, 'tsconfig.json'),
+                projectHandle: 'p',
+                options: { schema: 'schema.sql', typer },
+                compilerOptions: {}
+            });
+            const result = await project.transform(content);
+            expect(result.diagnostics?.[0], typer).toMatchObject({
+                code: Code.Unavailable,
+                messageText: 'schema.sql: syntax error at or near "tabel"'
+            });
+            await project.close();
+        }
+    });
+
+    it('says that Postgres refuses the schema files when a statement needs it', async () => {
+        // The static typer takes a type it doesn't know for an extension's
+        const schema = readFileSync(join(fixtures, 'basic', 'schema.sql'), 'utf8');
+        const dir = projectDir({ 'schema.sql': `${schema}\ncreate table u (id nope);` });
+        const { project } = await Project.open({
+            configFileName: join(dir, 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        expect((await project.transform(content)).diagnostics ?? []).toEqual([]);
+        const bad = await project.transform(
+            'import { sql } from "tssql";\nexport const q = () => sql`select nmae from users`;'
+        );
+        expect(bad.diagnostics?.map(d => d.messageText)).toEqual([
+            'column "nmae" does not exist. Not confirmed by Postgres (PGlite), which refused the schema files: schema.sql: type "nope" does not exist.'
+        ]);
+        await project.close();
+    });
 });

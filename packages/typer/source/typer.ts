@@ -81,6 +81,8 @@ export interface Failed {
     message: string;
     /** 1-based, in characters of the statement, as Postgres reports it. */
     position?: number;
+    /** Postgres' hint, where it was Postgres that reported the error. */
+    hint?: string;
     /** How the answer was reached, when it was not by the static typer alone. */
     notes?: string[];
 }

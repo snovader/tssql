@@ -99,7 +99,7 @@ describe('tsc', () => {
             "error tssql1100: No file matches 'missing/*.sql'.",
             `error tssql1100: 'driver' must be one of "pg", "postgres", "pglite".`,
             `error tssql1100: 'sqlErrors' must be one of "diagnostics", "directives".`,
-            "error tssql1100: Unknown tssql option 'colour'. Known options: schema, databaseUrlEnv, driver, modules, maxVariants, sqlErrors."
+            "error tssql1100: Unknown tssql option 'colour'. Known options: schema, typer, databaseUrlEnv, driver, modules, maxVariants, sqlErrors."
         ]);
     });
 

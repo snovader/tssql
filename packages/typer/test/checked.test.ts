@@ -72,11 +72,12 @@ describe('CheckedTyper over PGlite', () => {
         await typer.close();
     });
 
-    it('returns a confirmed error with Postgres’ message and position', async () => {
+    it('returns a confirmed error with Postgres’ message, position and hint', async () => {
         expect(await typer.type('select nope from orders')).toEqual({
             kind: 'error',
             message: 'column "nope" does not exist',
-            position: 8
+            position: 8,
+            hint: 'Perhaps you meant to reference the column "orders.note".'
         });
     });
 

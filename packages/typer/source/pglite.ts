@@ -25,7 +25,7 @@ export type Description =
           params: SqlType[];
           returnsRows: boolean;
       }
-    | { kind: 'error'; message: string; position?: number };
+    | { kind: 'error'; message: string; position?: number; hint?: string };
 
 interface PgTypeRow {
     oid: number;
@@ -131,7 +131,7 @@ export class PgliteDescriber {
                 }
             );
             const error = messages.find(m => m.name === 'error') as
-                | { message: string; position?: string }
+                | { message: string; position?: string; hint?: string }
                 | undefined;
             if (error !== undefined) {
                 return {
@@ -139,7 +139,8 @@ export class PgliteDescriber {
                     message: error.message,
                     ...(error.position !== undefined && {
                         position: Number(error.position)
-                    })
+                    }),
+                    ...(error.hint !== undefined && { hint: error.hint })
                 };
             }
             const params =

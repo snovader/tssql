@@ -6,6 +6,7 @@ describe('parseOptions', () => {
         expect(parseOptions(undefined)).toEqual({
             options: {
                 schema: undefined,
+                typer: 'static',
                 databaseUrlEnv: 'DATABASE_URL',
                 driver: 'pg',
                 modules: ['tssql'],
@@ -19,6 +20,19 @@ describe('parseOptions', () => {
     it('refuses a schema that names no files', () => {
         expect(parseOptions({ schema: [] }).diagnostics).toEqual([
             { path: ['schema'], messageText: "'schema' must name at least one file.", code: 1100 }
+        ]);
+    });
+});
+
+describe('the typer option', () => {
+    it('takes PGlite for every statement, and nothing unknown', () => {
+        expect(parseOptions({ typer: 'pglite' }).options.typer).toBe('pglite');
+        expect(parseOptions({ typer: 'postgres' }).diagnostics).toEqual([
+            {
+                path: ['typer'],
+                messageText: `'typer' must be one of "static", "pglite".`,
+                code: 1100
+            }
         ]);
     });
 });
