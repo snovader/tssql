@@ -11,6 +11,9 @@ const integer =
 const decimal =
     /^\s*[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d+)?\s*$/u;
 const special = /^\s*(?:[+-]?(?:infinity|inf)|nan)\s*$/iu;
+/** string_to_uuid: 32 hex digits, a hyphen allowed after any group of four, in braces or not. */
+const uuid =
+    /^(?:[\da-f]{4}(?:-?[\da-f]{4}){7}|\{[\da-f]{4}(?:-?[\da-f]{4}){7}\})$/iu;
 
 const integerRanges: Record<number, [bigint, bigint]> = {
     [OID.int2]: [-32_768n, 32_767n],
@@ -67,8 +70,25 @@ export function literalError(
         }
         return undefined;
     }
-    if (base === OID.numeric || base === OID.float4 || base === OID.float8) {
+    if (base === OID.numeric) {
+        // numeric takes 0x, 0o and 0b integers too (Postgres 16).
+        return decimal.test(value) || integer.test(value) || special.test(value)
+            ? undefined
+            : syntax;
+    }
+    if (base === OID.float4 || base === OID.float8) {
         return decimal.test(value) || special.test(value) ? undefined : syntax;
+    }
+    if (base === OID.uuid) {
+        return uuid.test(value) ? undefined : syntax;
+    }
+    if (base === OID.json || base === OID.jsonb) {
+        try {
+            JSON.parse(value);
+            return undefined;
+        } catch {
+            return 'invalid input syntax for type json';
+        }
     }
     if (base === OID.bool) {
         return isBoolean(value) ? undefined : syntax;

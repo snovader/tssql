@@ -49,6 +49,11 @@ const kinds: Record<string, SqlType['kind']> = {
     m: 'multirange'
 };
 
+export interface DescriberOptions extends LoadOptions {
+    /** The search_path statements are described with; what the schema files leave by default. */
+    searchPath?: string[];
+}
+
 /** The schema files in an in-process Postgres, describing statements. */
 export class PgliteDescriber {
     readonly #pg: PGlite;
@@ -65,7 +70,7 @@ export class PgliteDescriber {
      */
     static async open(
         sources: SchemaSource[],
-        options: LoadOptions = {}
+        options: DescriberOptions = {}
     ): Promise<PgliteDescriber> {
         const root = options.root ?? process.cwd();
         const files = sources.map(source =>
@@ -93,6 +98,13 @@ export class PgliteDescriber {
                         : Number(err.position)
                 );
             }
+        }
+        if (options.searchPath !== undefined) {
+            // The static typer's search_path, so that both resolve names alike.
+            const path = options.searchPath
+                .map(n => `"${n.replaceAll('"', '""')}"`)
+                .join(', ');
+            await pg.exec(`set search_path to ${path || "''"}`);
         }
         return new PgliteDescriber(pg);
     }
@@ -306,7 +318,15 @@ function cstring(s: string): Buffer {
     return Buffer.from(`${s}\0`, 'utf8');
 }
 
+/** Statements whose answers CheckedTyper keeps. */
+const cacheSize = 1000;
+
 export interface CheckedOptions extends LoadOptions {
+    /**
+     * Which static answers Postgres confirms: errors and give-ups only (the default), or every
+     * answer, at the cost of starting PGlite for the first statement.
+     */
+    confirm?: 'failures' | 'all';
     /** Starts the describer; PgliteDescriber.open over the same schema files by default. */
     describer?: () => Promise<Pick<PgliteDescriber, 'type' | 'close'>>;
 }
@@ -321,6 +341,7 @@ export class CheckedTyper implements StatementTyper {
     readonly #start: () => Promise<Pick<PgliteDescriber, 'type' | 'close'>>;
     #describer: Promise<Pick<PgliteDescriber, 'type' | 'close'>> | undefined;
     readonly #cache = new Map<string, Promise<Typing>>();
+    readonly #confirmAll: boolean;
 
     constructor(
         schema: Schema,
@@ -328,8 +349,14 @@ export class CheckedTyper implements StatementTyper {
         options: CheckedOptions = {}
     ) {
         this.schema = schema;
+        this.#confirmAll = options.confirm === 'all';
         this.#start =
-            options.describer ?? (() => PgliteDescriber.open(sources, options));
+            options.describer ??
+            (() =>
+                PgliteDescriber.open(sources, {
+                    ...options,
+                    searchPath: schema.catalog.searchPath
+                }));
     }
 
     /** Loads the schema files for the static typer; PGlite waits until a statement needs it. */
@@ -349,39 +376,77 @@ export class CheckedTyper implements StatementTyper {
         return this.#describer !== undefined;
     }
 
-    type(sql: string): Promise<Typing> {
+    /** Each call gets its own copy of the answer, which it may change. */
+    async type(sql: string): Promise<Typing> {
         let cached = this.#cache.get(sql);
         if (cached === undefined) {
             cached = this.#type(sql);
             this.#cache.set(sql, cached);
+            if (this.#cache.size > cacheSize) {
+                const oldest = this.#cache.keys().next().value;
+                if (oldest !== undefined) {
+                    this.#cache.delete(oldest);
+                }
+            }
             // A failure to start or reach PGlite is not an answer about the statement.
             cached.catch(() => this.#cache.delete(sql));
         }
-        return cached;
+        return structuredClone(await cached);
     }
 
     async close(): Promise<void> {
         const describer = this.#describer;
         this.#describer = undefined;
         if (describer !== undefined) {
-            await (await describer).close();
+            const started = await describer.catch(() => undefined);
+            await started?.close();
         }
     }
 
     async #type(sql: string): Promise<Typing> {
         const own = this.schema.type(sql);
-        if (own.kind === 'typed') {
+        if (own.kind === 'typed' && !this.#confirmAll) {
             return own;
         }
         this.#describer ??= this.#start();
-        const pg = await (await this.#describer).type(sql);
-        if (pg.kind !== 'typed') {
+        let describer: Pick<PgliteDescriber, 'type' | 'close'>;
+        try {
+            describer = await this.#describer;
+        } catch (e) {
+            if (!(e instanceof SchemaError)) {
+                throw e;
+            }
+            // Postgres (PGlite) refuses the schema files, an extension's say: it cannot check.
+            return {
+                ...own,
+                notes: [
+                    `not confirmed by Postgres (PGlite), which refused the schema files: ${e.message}`
+                ]
+            };
+        }
+        const pg = await describer.type(sql);
+        if (own.kind === 'typed') {
+            const d = compare(sql, own, pg);
+            if (d === undefined) {
+                return own;
+            }
+            if (pg.kind !== 'typed') {
+                return {
+                    ...pg,
+                    notes: [
+                        'reported by Postgres (PGlite): the static typer typed the statement'
+                    ]
+                };
+            }
+        } else if (pg.kind !== 'typed') {
             return pg;
         }
         const why =
             own.kind === 'error'
                 ? `the static typer reported "${own.message}", which Postgres does not`
-                : `the static typer gave up: ${own.reason}`;
+                : own.kind === 'gave-up'
+                  ? `the static typer gave up: ${own.reason}`
+                  : `the static typer's types differ: ${compare(sql, own, pg)?.detail ?? ''}`;
         return {
             ...pg,
             columns: pg.columns.map(c => ({
@@ -521,7 +586,11 @@ export async function verify(
     options: LoadOptions = {}
 ): Promise<VerifyReport> {
     const schema = await Schema.load(sources, options);
-    const pg = await PgliteDescriber.open(sources, options);
+    // Throws SchemaError where Postgres refuses the schema files: nothing can be compared then.
+    const pg = await PgliteDescriber.open(sources, {
+        ...options,
+        searchPath: schema.catalog.searchPath
+    });
     try {
         const differences: Difference[] = [];
         for (const sql of statements) {

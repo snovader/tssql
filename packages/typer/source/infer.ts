@@ -24,6 +24,7 @@ import {
     locationOf,
     str,
     strs,
+    visit,
     GiveUp,
     SqlError,
     type Body,
@@ -81,6 +82,7 @@ interface JoinNode {
     right: FromNode;
     using: string[];
     type: string;
+    quals?: Node;
 }
 
 type FromNode = { entry: Entry } | { join: JoinNode };
@@ -107,7 +109,15 @@ interface Item {
 class Scope {
     readonly entries: Entry[] = [];
     readonly roots: FromNode[] = [];
+    /** A join's left sides while its right side is read: LATERAL items and functions see them. */
+    readonly lateral: FromNode[] = [];
     readonly narrowed = new Set<string>();
+    /** The names this level's FROM items go by, to refuse one given twice. */
+    readonly refnames: Array<{
+        name: string;
+        aliased: boolean;
+        relation?: Relation;
+    }> = [];
     /** GROUP BY with plain columns: every group has a row, so aggregates see one. */
     grouped = false;
     /** ROLLUP, CUBE or GROUPING SETS: grouped columns are NULL in the subtotal rows. */
@@ -117,6 +127,12 @@ class Scope {
     /** Where the latest aggregate call of this level is written, to find one nested in another. */
     lastAggregate: number | undefined;
     aggregateCalls = 0;
+    /** The clause being read, where aggregate and window calls are refused: WHERE, say. */
+    noAggregates: string | undefined;
+    /** A set-returning function in this level's expressions: each input row may give many. */
+    setReturning = false;
+    /** The WINDOW clause's definitions, by name. */
+    windows = new Map<string, Body<'WindowDef'>>();
     readonly parent: Scope | undefined;
     readonly ctes: Map<string, Col[]>;
 
@@ -148,6 +164,8 @@ interface Expr {
     location?: number;
     /** A row constructor's fields, which a composite type can take one by one. */
     row?: Expr[];
+    /** An array none of whose elements is NULL: an ARRAY[...] of non-NULL values. */
+    elementsNotNull?: boolean;
     /** An untyped string literal, which a conversion checks. */
     literal?: { value: string; location?: number };
 }
@@ -162,6 +180,23 @@ interface SelectOptions {
     resolveUnknowns: boolean;
     hints?: number[];
 }
+
+const lockStrength: Record<string, string | undefined> = {
+    LCS_FORUPDATE: 'FOR UPDATE',
+    LCS_FORNOKEYUPDATE: 'FOR NO KEY UPDATE',
+    LCS_FORSHARE: 'FOR SHARE',
+    LCS_FORKEYSHARE: 'FOR KEY SHARE'
+};
+
+/** The clauses that refuse aggregate and window calls, as Postgres' messages name them. */
+const noAggregatesIn: Record<string, string | undefined> = {
+    WHERE: 'WHERE',
+    'JOIN/ON': 'JOIN conditions',
+    FILTER: 'FILTER'
+};
+
+/** The columns of a data-modifying CTE with no RETURNING, which no query may read. */
+const withoutReturning = new WeakSet<Col[]>();
 
 const strictButMayReturnNull = new Set([
     'array_length',
@@ -197,7 +232,33 @@ const strictButMayReturnNull = new Set([
     'to_regnamespace',
     'current_setting',
     'nullif',
-    'jsonb_set_lax'
+    'jsonb_set_lax',
+    // A JSON null converts to SQL NULL.
+    'int2',
+    'int4',
+    'int8',
+    'float4',
+    'float8',
+    'numeric',
+    'bool',
+    'jsonb_path_match',
+    'jsonb_path_match_tz',
+    'jsonb_path_match_opr',
+    'uuid_extract_timestamp',
+    'uuid_extract_version',
+    'to_char',
+    'txid_current_if_assigned',
+    'pg_current_xact_id_if_assigned'
+]);
+/** Conversions that are NULL only from a JSON null: from other types they keep a value. */
+const castsThatKeepValues = new Set([
+    'int2',
+    'int4',
+    'int8',
+    'float4',
+    'float8',
+    'numeric',
+    'bool'
 ]);
 const nonStrictButNotNull = new Set([
     'concat',
@@ -461,6 +522,12 @@ export class Inferrer {
         const groups = s.groupClause ?? [];
         scope.groupingSets = groups.some(g => is(g, 'GroupingSet'));
         scope.grouped = groups.length > 0 && !scope.groupingSets;
+        for (const w of s.windowClause ?? []) {
+            const def = get(w, 'WindowDef');
+            if (def?.name !== undefined) {
+                scope.windows.set(def.name, def);
+            }
+        }
 
         const cols: Col[] = [];
         const exprs: Expr[] = [];
@@ -470,6 +537,10 @@ export class Inferrer {
             if (star) {
                 for (const item of this.#expand(star, scope, res.val)) {
                     const r = item.resolve();
+                    // In ROLLUP's, CUBE's or GROUPING SETS' subtotal rows, grouped columns are NULL.
+                    if (scope.groupingSets) {
+                        r.nullable = true;
+                    }
                     cols.push({
                         name: item.name,
                         type: r.type,
@@ -510,7 +581,8 @@ export class Inferrer {
                 name,
                 type,
                 nullable:
-                    e.nullable || (scope.groupingSets && e.ref !== undefined)
+                    e.nullable ||
+                    (scope.groupingSets && this.#readsColumns(res.val))
             });
             exprs.push(e);
         }
@@ -528,13 +600,29 @@ export class Inferrer {
         if (s.havingClause) {
             this.#boolean(s.havingClause, scope, 'HAVING');
         }
+        // SELECT DISTINCT sorts by output columns only.
+        const plainDistinct =
+            s.distinctClause !== undefined &&
+            s.distinctClause.every(d => Object.keys(d).length === 0);
         for (const sort of s.sortClause ?? []) {
             const e = get(sort, 'SortBy')?.node;
             if (isOutputRef(e, outputNames)) {
                 continue;
             }
             this.#expr(e, scope);
+            if (
+                plainDistinct &&
+                !(s.targetList ?? []).some(t =>
+                    this.#sameExpr(get(t, 'ResTarget')?.val, e, scope)
+                )
+            ) {
+                throw new SqlError(
+                    'for SELECT DISTINCT, ORDER BY expressions must appear in select list',
+                    exprLocation(e)
+                );
+            }
         }
+        this.#lockedRels(s, scope);
         for (const d of s.distinctClause ?? []) {
             if (Object.keys(d).length > 0) {
                 this.#expr(d, scope);
@@ -548,7 +636,7 @@ export class Inferrer {
             : cols;
         return {
             cols: out,
-            cardinality: this.#cardinality(s, scope, exprs),
+            cardinality: this.#cardinality(s, scope),
             params: exprs.map(e => e.param)
         };
     }
@@ -559,7 +647,8 @@ export class Inferrer {
         const r = this.#select(s.rarg ?? {}, scope, { resolveUnknowns: false });
         if (l.cols.length !== r.cols.length) {
             throw new SqlError(
-                `each ${op} query must have the same number of columns`
+                `each ${op} query must have the same number of columns`,
+                targetLocation(s.rarg ?? {}, 0)
             );
         }
         const cols = l.cols.map((c, i) => {
@@ -568,6 +657,24 @@ export class Inferrer {
                 targetLocation(s.larg ?? {}, i),
                 targetLocation(s.rarg ?? {}, i)
             ]);
+            // An untyped literal of either branch converts to the column's type.
+            for (const [branch, col] of [
+                [s.larg, c],
+                [s.rarg, rc]
+            ] as const) {
+                const literal = get(targetNode(branch ?? {}, i), 'A_Const');
+                if (col.type === OID.unknown && literal?.sval !== undefined) {
+                    const error = literalError(
+                        this.#cat,
+                        literal.sval.sval ?? '',
+                        type,
+                        t => this.#display(t)
+                    );
+                    if (error !== undefined) {
+                        throw new SqlError(error, literal.location);
+                    }
+                }
+            }
             const nullable =
                 op === 'UNION'
                     ? c.nullable || rc.nullable
@@ -595,7 +702,7 @@ export class Inferrer {
             cols: opts.resolveUnknowns
                 ? cols.map(c => resolveUnknown(c))
                 : cols,
-            cardinality: isOne(s.limitCount) ? 'zero-or-one' : 'many',
+            cardinality: limitsToOne(s) ? 'zero-or-one' : 'many',
             params: cols.map(() => undefined)
         };
     }
@@ -788,6 +895,92 @@ export class Inferrer {
     }
 
     /** A call of an aggregate, not of an ordinary function of the same name. */
+    /** An aggregate call whose arguments read columns, all of them an outer query's. */
+    #outerAggregate(b: Body<'FuncCall'>, scope: Scope): boolean {
+        let own = false;
+        let outer = false;
+        visit([b.args, b.agg_order], (kind, node) => {
+            const ref =
+                kind === 'ColumnRef' ? get(node, 'ColumnRef') : undefined;
+            if (ref === undefined) {
+                return;
+            }
+            const entry = this.#entryOf(ref, scope);
+            if (entry !== undefined && !scope.entries.includes(entry)) {
+                outer = true;
+            } else {
+                own = true;
+            }
+        });
+        return outer && !own;
+    }
+
+    /** Two expressions Postgres would find equal: columns by what they name, others by shape. */
+    #sameExpr(a: Node | undefined, b: Node | undefined, scope: Scope): boolean {
+        const ra = get(a, 'ColumnRef');
+        const rb = get(b, 'ColumnRef');
+        if (ra !== undefined && rb !== undefined) {
+            if (starOf(a) !== undefined) {
+                return true;
+            }
+            const ia = this.#lookup(ra, scope, false);
+            const ib = this.#lookup(rb, scope, false);
+            return (
+                ia !== undefined &&
+                ib !== undefined &&
+                ia.name === ib.name &&
+                ia.entry === ib.entry
+            );
+        }
+        if (starOf(a) !== undefined) {
+            return true;
+        }
+        return a !== undefined && b !== undefined && shape(a) === shape(b);
+    }
+
+    /** FOR UPDATE OF names FROM items of this level. */
+    #lockedRels(s: SelectStmt, scope: Scope): void {
+        for (const l of s.lockingClause ?? []) {
+            const lock = get(l, 'LockingClause');
+            for (const r of lock?.lockedRels ?? []) {
+                const rv = get(r, 'RangeVar');
+                const name = rv?.relname ?? '';
+                if (!scope.entries.some(e => e.alias === name)) {
+                    throw new SqlError(
+                        `relation "${name}" in ${lockStrength[lock?.strength ?? ''] ?? 'FOR UPDATE'} clause not found in FROM clause`,
+                        rv?.location
+                    );
+                }
+            }
+        }
+    }
+
+    /** An expression that reads a column outside aggregate calls: NULL in subtotal rows. */
+    #readsColumns(n: unknown): boolean {
+        if (Array.isArray(n)) {
+            return n.some(item => this.#readsColumns(item));
+        }
+        if (n === null || typeof n !== 'object') {
+            return false;
+        }
+        const node = n as Node;
+        if (is(node, 'ColumnRef') || is(node, 'SubLink')) {
+            return true;
+        }
+        if (is(node, 'GroupingFunc')) {
+            return false;
+        }
+        const call = get(node, 'FuncCall');
+        if (
+            call !== undefined &&
+            call.over === undefined &&
+            this.#isAggregateCall(call)
+        ) {
+            return false;
+        }
+        return Object.values(node).some(v => this.#readsColumns(v));
+    }
+
     #isAggregateCall(call: Body<'FuncCall'>): boolean {
         if (call.agg_star === true || call.agg_within_group === true) {
             return true;
@@ -807,11 +1000,25 @@ export class Inferrer {
     }
 
     #limit(s: SelectStmt, scope: Scope): void {
-        if (s.limitCount) {
-            this.#coerce(this.#expr(s.limitCount, scope), OID.int8, true);
-        }
-        if (s.limitOffset) {
-            this.#coerce(this.#expr(s.limitOffset, scope), OID.int8, true);
+        for (const [n, clause] of [
+            [s.limitCount, 'LIMIT'],
+            [s.limitOffset, 'OFFSET']
+        ] as const) {
+            if (n === undefined) {
+                continue;
+            }
+            const e = this.#expr(n, scope);
+            if (
+                e.param === undefined &&
+                e.type !== OID.unknown &&
+                !canCoerce(this.#cat, e.type, OID.int8, true)
+            ) {
+                throw new SqlError(
+                    `argument of ${clause} must be type bigint, not type ${this.#display(e.type)}`,
+                    e.location
+                );
+            }
+            this.#coerce(e, OID.int8, true);
         }
     }
 
@@ -856,9 +1063,19 @@ export class Inferrer {
                 is(q, 'UpdateStmt') ||
                 is(q, 'DeleteStmt')
             ) {
-                cols = rename(this.#modify(q, scope).cols, aliases);
+                const modified = this.#modify(q, scope);
+                cols = rename(modified.cols, aliases);
+                if (modified.cardinality === 'none') {
+                    withoutReturning.add(cols);
+                }
             } else {
                 throw new GiveUp(`CTE over ${kindOf(q)}`);
+            }
+            if (aliases.length > cols.length) {
+                throw new SqlError(
+                    `WITH query "${name}" has ${cols.length} columns available but ${aliases.length} columns specified`,
+                    cte.location
+                );
             }
             scope.ctes.set(name, cols);
         }
@@ -912,14 +1129,16 @@ export class Inferrer {
                     resolveUnknowns: true
                 }
             );
-            const cols = rename(out.cols, strs(b.alias?.colnames));
-            return {
-                entry: this.#entry(
-                    scope,
-                    b.alias?.aliasname ?? 'unnamed_subquery',
-                    cols
-                )
-            };
+            const name = b.alias?.aliasname ?? 'unnamed_subquery';
+            const cols = this.#aliasColumns(
+                out.cols,
+                strs(b.alias?.colnames),
+                name
+            );
+            if (b.alias !== undefined) {
+                this.#claim(scope, name, true);
+            }
+            return { entry: this.#entry(scope, name, cols) };
         }
         if ('RangeFunction' in item) {
             return { entry: this.#rangeFunction(item.RangeFunction, scope) };
@@ -949,11 +1168,13 @@ export class Inferrer {
             scope,
             underNullable || type === 'JOIN_RIGHT' || type === 'JOIN_FULL'
         );
+        scope.lateral.push(left);
         const right = this.#from(
             b.rarg,
             scope,
             underNullable || type === 'JOIN_LEFT' || type === 'JOIN_FULL'
         );
+        scope.lateral.pop();
         if (type === 'JOIN_LEFT' || type === 'JOIN_FULL') {
             for (const e of entriesOf(right)) {
                 e.nullBy.add(id);
@@ -989,7 +1210,16 @@ export class Inferrer {
                 );
             }
         }
-        const join: FromNode = { join: { id, left, right, using, type } };
+        const join: FromNode = {
+            join: {
+                id,
+                left,
+                right,
+                using,
+                type,
+                ...(b.quals && { quals: b.quals })
+            }
+        };
         if (b.quals) {
             // ON sees both sides; its strict tests filter an inner join's rows.
             const on = new Scope(scope.parent, scope.ctes);
@@ -1030,10 +1260,30 @@ export class Inferrer {
         if (rv.schemaname === undefined) {
             const cte = scope.cte(relname);
             if (cte) {
-                return this.#entry(scope, alias, rename(cte, colnames));
+                if (withoutReturning.has(cte)) {
+                    throw new SqlError(
+                        `WITH query "${relname}" does not have a RETURNING clause`,
+                        rv.location
+                    );
+                }
+                this.#claim(scope, alias, rv.alias !== undefined);
+                return this.#entry(
+                    scope,
+                    alias,
+                    this.#aliasColumns(cte, colnames, alias)
+                );
             }
         }
         const rel = this.#cat.relation(relname, rv.schemaname);
+        if (
+            rel === undefined &&
+            (rv.schemaname === 'pg_catalog' ||
+                rv.schemaname === 'information_schema' ||
+                (rv.schemaname === undefined && relname.startsWith('pg_')))
+        ) {
+            // The system catalogs and views are not in the static catalog.
+            throw new GiveUp(`system catalog "${relname}"`);
+        }
         if (rel === undefined || rel.kind === 'composite') {
             const shown =
                 rv.schemaname === undefined
@@ -1047,16 +1297,56 @@ export class Inferrer {
         if (rel.untyped !== undefined) {
             throw new GiveUp(rel.untyped);
         }
+        this.#claim(scope, alias, rv.alias !== undefined, rel);
         this.#reads?.add(rel);
         return this.#entry(
             scope,
             alias,
-            rename(
+            this.#aliasColumns(
                 rel.columns.map(c => this.#columnOf(c)),
-                colnames
+                colnames,
+                alias
             ),
             rel
         );
+    }
+
+    /** Two FROM items of one level may not share a name, but for two tables named alike. */
+    #claim(
+        scope: Scope,
+        name: string,
+        aliased: boolean,
+        relation?: Relation
+    ): void {
+        const clash = scope.refnames.find(
+            r =>
+                r.name === name &&
+                !(
+                    !aliased &&
+                    !r.aliased &&
+                    relation !== undefined &&
+                    r.relation !== undefined &&
+                    r.relation !== relation
+                )
+        );
+        if (clash !== undefined) {
+            throw new SqlError(`table name "${name}" specified more than once`);
+        }
+        scope.refnames.push({
+            name,
+            aliased,
+            ...(relation && { relation })
+        });
+    }
+
+    /** An alias's column names over a FROM item's columns, which must be as many at least. */
+    #aliasColumns(cols: Col[], names: string[], alias: string): Col[] {
+        if (names.length > cols.length) {
+            throw new SqlError(
+                `table "${alias}" has ${cols.length} columns available but ${names.length} columns specified`
+            );
+        }
+        return rename(cols, names);
     }
 
     #columnOf(c: Column): Col {
@@ -1147,10 +1437,33 @@ export class Inferrer {
     #rangeFunction(rf: Body<'RangeFunction'>, scope: Scope): Entry {
         const alias = rf.alias?.aliasname;
         const colnames = strs(rf.alias?.colnames);
+        const value = get(listItems(rf.functions?.[0])[0], 'SQLValueFunction');
+        if (
+            value !== undefined &&
+            rf.functions?.length === 1 &&
+            rf.ordinality !== true
+        ) {
+            // FROM current_date, FROM user, ...: one row of the value.
+            const [name, type] = svf[value.op ?? ''] ?? ['?column?', OID.text];
+            const refname = alias ?? name;
+            const cols = this.#aliasColumns(
+                [{ name: refname, type, nullable: false }],
+                colnames,
+                refname
+            );
+            this.#claim(scope, refname, alias !== undefined);
+            const entry = this.#entry(scope, refname, cols);
+            entry.scalar = true;
+            return entry;
+        }
         let functions = (rf.functions ?? []).map(f => {
             const [call, coldefs] = listItems(f);
+            const fc = get(call, 'FuncCall');
+            if (fc === undefined) {
+                throw new GiveUp(`FROM function ${kindOf(call)}`);
+            }
             return {
-                call: get(call, 'FuncCall') ?? {},
+                call: fc,
                 defs: get(coldefs, 'List')?.items
             };
         });
@@ -1210,7 +1523,10 @@ export class Inferrer {
                     })
                 );
             } else if (proc?.out) {
-                const notNull = srfNotNullColumns[proc.name] ?? [];
+                const notNull =
+                    proc.schema === 'pg_catalog'
+                        ? (srfNotNullColumns[proc.name] ?? [])
+                        : [];
                 cols.push(
                     ...proc.out.map(o => ({
                         name: o.name,
@@ -1219,15 +1535,20 @@ export class Inferrer {
                     }))
                 );
             } else if (this.#cat.type(expr.type)?.kind === 'c') {
+                // A table's row type: its NOT NULL constraints do not bind what a function returns.
                 cols.push(
-                    ...(this.#cat.type(expr.type)?.columns ?? []).map(c =>
-                        this.#columnOf(c)
-                    )
+                    ...(this.#cat.type(expr.type)?.columns ?? []).map(c => {
+                        const col = this.#columnOf(c);
+                        col.nullable = true;
+                        return col;
+                    })
                 );
             } else {
                 const name = proc?.name ?? expr.name ?? '?column?';
+                // A function of the schema's own may return NULL rows, as its body is not followed.
                 const nullable = proc
-                    ? srfMayYieldNull.has(proc.name) ||
+                    ? proc.schema !== 'pg_catalog' ||
+                      srfMayYieldNull.has(proc.name) ||
                       (!proc.retset && expr.nullable)
                     : true;
                 scalar = !several;
@@ -1251,6 +1572,11 @@ export class Inferrer {
             );
         }
         cols = rename(cols, colnames);
+        this.#claim(
+            scope,
+            alias ?? firstName ?? 'function',
+            alias !== undefined
+        );
         const entry = this.#entry(
             scope,
             alias ?? firstName ?? 'function',
@@ -1282,7 +1608,9 @@ export class Inferrer {
                     continue;
                 }
                 const found = this.#lookup(ref, scope, false);
-                if (found?.entry) {
+                // Only this query level's own rows are filtered: a correlated test on an outer
+                // column says nothing about the outer query's rows.
+                if (found?.entry && scope.entries.includes(found.entry)) {
                     scope.narrowed.add(`${found.entry.id}.${found.name}`);
                     found.entry.nullBy.clear();
                 }
@@ -1407,7 +1735,7 @@ export class Inferrer {
         if (names.length === 1) {
             for (let s: Scope | undefined = scope; s; s = s.parent) {
                 const owner = s;
-                const items = owner.roots
+                const items = [...owner.roots, ...owner.lateral]
                     .flatMap(r => this.#visibleItems(r, owner))
                     .filter(i => i.name === column);
                 if (items.length > 1) {
@@ -1477,7 +1805,14 @@ export class Inferrer {
     // ------------------------------------------------------------------ expressions
 
     #boolean(n: Node, scope: Scope, context: string): void {
-        const e = this.#expr(n, scope);
+        const before = scope.noAggregates;
+        scope.noAggregates = noAggregatesIn[context] ?? before;
+        let e: Expr;
+        try {
+            e = this.#expr(n, scope);
+        } finally {
+            scope.noAggregates = before;
+        }
         this.#coerce(e, OID.bool);
         if (
             e.type !== OID.bool &&
@@ -1597,34 +1932,7 @@ export class Inferrer {
             return this.#case(n.CaseExpr, scope);
         }
         if ('A_ArrayExpr' in n) {
-            const elems = (n.A_ArrayExpr.elements ?? []).map(e =>
-                this.#expr(e, scope)
-            );
-            if (elems.length === 0) {
-                throw new SqlError(
-                    'cannot determine type of empty array',
-                    n.A_ArrayExpr.location
-                );
-            }
-            const elem = this.#common(
-                elems.map(e =>
-                    this.#cat.isArray(e.type)
-                        ? this.#cat.elementOf(e.type)
-                        : e.type
-                ),
-                'ARRAY'
-            );
-            for (const e of elems) {
-                if (!this.#cat.isArray(e.type)) {
-                    this.#coerce(e, elem);
-                }
-            }
-            return {
-                type: this.#cat.arrayOf(elem),
-                nullable: false,
-                name: 'array',
-                strength: 2
-            };
+            return this.#arrayExpr(n.A_ArrayExpr, scope);
         }
         if ('RowExpr' in n) {
             const row = (n.RowExpr.args ?? []).map(a => this.#expr(a, scope));
@@ -1764,23 +2072,83 @@ export class Inferrer {
         const nullable =
             shape.nullable === 'always' ||
             (shape.nullable === 'input' && inputs.some(i => i.nullable)) ||
-            (aggregate && !scope.grouped && agg?.over === undefined);
+            (aggregate &&
+                (agg?.agg_filter !== undefined ||
+                    (agg?.over === undefined
+                        ? !scope.grouped
+                        : frameMayBeEmpty(
+                              this.#frameOptions(
+                                  agg.over as Body<'WindowDef'>,
+                                  scope
+                              )
+                          ))));
         const name = shape.names?.[op] ?? shape.name;
         return name === undefined
             ? { type, nullable, strength: 0 }
             : { type, nullable, name, strength: 2 };
     }
 
+    /**
+     * ARRAY[...]: the elements' common type, or with a cast to an array type around it, that type's
+     * element type for every element (transformArrayExpr).
+     */
+    #arrayExpr(b: Body<'A_ArrayExpr'>, scope: Scope, target?: number): Expr {
+        const elemTarget =
+            target === undefined ? undefined : this.#cat.elementOf(target);
+        const elems = (b.elements ?? []).map(e => {
+            const inner = get(e, 'A_ArrayExpr');
+            return inner !== undefined && target !== undefined
+                ? this.#arrayExpr(inner, scope, target)
+                : this.#expr(e, scope);
+        });
+        if (elems.length === 0) {
+            if (target !== undefined) {
+                return {
+                    type: target,
+                    nullable: false,
+                    name: 'array',
+                    strength: 2,
+                    elementsNotNull: true
+                };
+            }
+            throw new SqlError(
+                'cannot determine type of empty array',
+                b.location
+            );
+        }
+        const elem =
+            elemTarget ??
+            this.#common(
+                elems.map(e =>
+                    this.#cat.isArray(e.type)
+                        ? this.#cat.elementOf(e.type)
+                        : e.type
+                ),
+                'ARRAY'
+            );
+        for (const e of elems) {
+            if (!this.#cat.isArray(e.type)) {
+                this.#coerce(e, elem, elemTarget !== undefined);
+            }
+        }
+        return {
+            type: target ?? this.#cat.arrayOf(elem),
+            nullable: false,
+            name: 'array',
+            strength: 2,
+            elementsNotNull: elems.every(e =>
+                this.#cat.isArray(e.type)
+                    ? e.elementsNotNull === true
+                    : !e.nullable
+            )
+        };
+    }
+
     #typeCast(b: Body<'TypeCast'>, scope: Scope): Expr {
         const target = this.#typeName(b.typeName);
         const array = get(b.arg, 'A_ArrayExpr');
-        if (array !== undefined && (array.elements ?? []).length === 0) {
-            return {
-                type: target,
-                nullable: false,
-                name: 'array',
-                strength: 2
-            };
+        if (array !== undefined && this.#cat.isArray(target)) {
+            return this.#arrayExpr(array, scope, target);
         }
         const arg = this.#expr(b.arg, scope);
         this.#coerce(arg, target);
@@ -1797,6 +2165,15 @@ export class Inferrer {
         const typeLast = str(b.typeName?.names?.at(-1));
         const np =
             arg.nullParam === undefined ? {} : { nullParam: arg.nullParam };
+        // jsonb's casts to numbers and booleans turn a JSON null into SQL NULL.
+        const fromJsonNull =
+            this.#cat.baseType(arg.type) === OID.jsonb &&
+            this.#cat.type(this.#cat.baseType(target))?.category !== 'S' &&
+            this.#cat.baseType(target) !== OID.jsonb &&
+            this.#cat.baseType(target) !== OID.json;
+        if (fromJsonNull) {
+            arg.nullable = true;
+        }
         if (arg.strength > 1) {
             return {
                 type: target,
@@ -2037,9 +2414,13 @@ export class Inferrer {
                         this.#cat.arrayOf(res.args[1] ?? OID.unknown)
                     );
                 }
+                // NULL when no element matches and one of them is NULL.
+                const elementsNotNull =
+                    r.elementsNotNull === true ||
+                    (r.literal !== undefined && !/null/i.test(r.literal.value));
                 return {
                     type: OID.bool,
-                    nullable: l.nullable || r.nullable,
+                    nullable: l.nullable || r.nullable || !elementsNotNull,
                     strength: 0
                 };
             }
@@ -2260,6 +2641,7 @@ export class Inferrer {
             this.#boolean(b.agg_filter, scope, 'FILTER');
         }
         if (b.over) {
+            this.#frameOptions(b.over, scope);
             for (const p of b.over.partitionClause ?? []) {
                 this.#expr(p, scope);
             }
@@ -2295,6 +2677,10 @@ export class Inferrer {
             if (expanded) {
                 candidates.push({ args: expanded, ret: p.ret, source: p });
             }
+        }
+        const coercion = this.#coercionCall(b, names, direct, candidates);
+        if (coercion !== undefined) {
+            return { expr: coercion };
         }
         // A VARIADIC function spread to the same arguments as a plain one gives way to it
         // (FuncnameGetCandidates).
@@ -2344,13 +2730,37 @@ export class Inferrer {
             if (e.message === 'ambiguous') {
                 throw new SqlError(`function ${sig} is not unique`, b.location);
             }
+            if (
+                b.over === undefined &&
+                !within &&
+                procs.length > 0 &&
+                procs.every(p => p.kind === 'w')
+            ) {
+                throw new SqlError(
+                    `window function ${fname} requires an OVER clause`,
+                    b.location
+                );
+            }
             throw new SqlError(`function ${sig} does not exist`, b.location);
         }
         const proc = chosen.source;
-        if (
+        // An aggregate over an outer query's columns only belongs to that query.
+        const aggregateKind =
             (proc.kind === 'a' || proc.kind === 'o' || proc.kind === 'h') &&
-            b.over === undefined
+            !this.#outerAggregate(b, scope);
+        if (
+            scope.noAggregates !== undefined &&
+            (b.over !== undefined || aggregateKind)
         ) {
+            throw new SqlError(
+                `${b.over === undefined ? 'aggregate' : 'window'} functions are not allowed in ${scope.noAggregates}`,
+                b.location
+            );
+        }
+        if (proc.retset && !inFrom) {
+            scope.setReturning = true;
+        }
+        if (aggregateKind && b.over === undefined) {
             if (scope.aggregateCalls > callsBefore) {
                 throw new SqlError(
                     'aggregate function calls cannot be nested',
@@ -2410,6 +2820,59 @@ export class Inferrer {
     }
 
     /**
+     * func_get_detail's type-coercion request: with no exact match, `name(x)` where name is a type
+     * and x converts to it by I/O (or is a literal) is the cast `x::name`.
+     */
+    #coercionCall(
+        b: Body<'FuncCall'>,
+        names: string[],
+        direct: Expr[],
+        candidates: Array<Candidate<Proc>>
+    ): Expr | undefined {
+        const arg = direct[0];
+        if (
+            arg === undefined ||
+            direct.length !== 1 ||
+            b.agg_star === true ||
+            b.agg_within_group === true ||
+            b.agg_order !== undefined ||
+            b.agg_filter !== undefined ||
+            b.over !== undefined ||
+            b.func_variadic === true ||
+            is(b.args?.[0], 'NamedArgExpr') ||
+            candidates.some(c => c.args[0] === arg.type)
+        ) {
+            return undefined;
+        }
+        const target = this.#cat.lookupType(names);
+        if (target === undefined) {
+            return undefined;
+        }
+        const from = this.#cat.baseType(arg.type);
+        const to = this.#cat.baseType(target);
+        const ft = this.#cat.type(from);
+        const tt = this.#cat.type(to);
+        const literal = arg.type === OID.unknown && arg.param === undefined;
+        const io =
+            from !== to &&
+            ft !== undefined &&
+            tt !== undefined &&
+            this.#cat.casts.get(from)?.get(to) === undefined &&
+            ((tt.category === 'S' && ft.kind !== 'c' && from !== OID.record) ||
+                ft.category === 'S');
+        if (!literal && !io) {
+            return undefined;
+        }
+        this.#coerce(arg, target);
+        return {
+            type: target,
+            nullable: arg.nullable,
+            name: names.at(-1) ?? '?column?',
+            strength: 2
+        };
+    }
+
+    /**
      * A hypothetical-set aggregate (rank(...) WITHIN GROUP (ORDER BY ...)): as many direct
      * arguments as ordered ones, each pair resolved to a common type.
      */
@@ -2439,6 +2902,26 @@ export class Inferrer {
         }
     }
 
+    /** A call's window frame, following a named window: frameOptions' bits. */
+    #frameOptions(over: Body<'WindowDef'>, scope: Scope): number {
+        const own = over.frameOptions ?? 0;
+        const name = over.name ?? over.refname;
+        if (name === undefined) {
+            return own;
+        }
+        const def = scope.windows.get(name);
+        if (def === undefined) {
+            throw new SqlError(
+                `window "${name}" does not exist`,
+                over.location
+            );
+        }
+        if (over.name !== undefined || (own & FRAME.nondefault) === 0) {
+            return def.frameOptions ?? 0;
+        }
+        return own;
+    }
+
     #callNullable(
         proc: Proc,
         b: Body<'FuncCall'>,
@@ -2461,7 +2944,10 @@ export class Inferrer {
         if (proc.kind === 'a' || proc.kind === 'o' || proc.kind === 'h') {
             // Over a non-empty group (GROUP BY, or a window frame holding the current row) an
             // aggregate of non-NULL values is not NULL, but for a few statistics that need two rows.
-            const nonEmpty = scope.grouped || b.over !== undefined;
+            const nonEmpty =
+                b.over === undefined
+                    ? scope.grouped
+                    : !frameMayBeEmpty(this.#frameOptions(b.over, scope));
             if (fname === 'count' || fname === 'regr_count') {
                 return false;
             }
@@ -2496,6 +2982,13 @@ export class Inferrer {
             return true;
         }
         if (proc.kind === 'w') {
+            if (
+                (fname === 'first_value' || fname === 'last_value') &&
+                b.over !== undefined &&
+                frameMayBeEmpty(this.#frameOptions(b.over, scope))
+            ) {
+                return true;
+            }
             return windowNotNull.has(fname)
                 ? false
                 : windowNullable.has(fname) || anyNullable;
@@ -2505,14 +2998,25 @@ export class Inferrer {
             return true;
         }
         if (proc.strict) {
-            const second = args[1];
+            const second = proc.args[1];
             return (
                 anyNullable ||
-                strictButMayReturnNull.has(fname) ||
+                (strictButMayReturnNull.has(fname) &&
+                    !(
+                        castsThatKeepValues.has(fname) &&
+                        !args.some(
+                            a => a.type === OID.jsonb || a.type === OID.json
+                        )
+                    )) ||
+                // substring(text from pattern) is NULL when the pattern does not match.
                 (fname === 'substring' &&
                     second !== undefined &&
-                    this.#cat.type(second.type)?.category === 'S')
+                    this.#cat.type(second)?.category === 'S')
             );
+        }
+        // concat_ws() and format() are NULL when the separator or the format is.
+        if (fname === 'concat_ws' || fname === 'format') {
+            return args[0]?.nullable ?? true;
         }
         // A range or multirange type's constructors take NULL bounds as unbounded.
         const ret = this.#cat.type(proc.ret);
@@ -2653,10 +3157,14 @@ export class Inferrer {
         };
         const assign = (c: Column, e: Expr, at: Node | undefined): void => {
             if (c.generated !== undefined && !is(at, 'SetToDefault')) {
-                throw new SqlError(
-                    `cannot insert a non-DEFAULT value into column "${c.name}"`,
-                    locationOf(at)
-                );
+                throw insert
+                    ? new SqlError(
+                          `cannot insert a non-DEFAULT value into column "${c.name}"`,
+                          locationOf(at)
+                      )
+                    : new SqlError(
+                          `column "${c.name}" can only be updated to DEFAULT`
+                      );
             }
             const p =
                 e.param === undefined ? undefined : this.#params[e.param - 1];
@@ -2685,6 +3193,12 @@ export class Inferrer {
             cardinality = this.#insertSource(b, rel, scope, column, assign);
         }
 
+        this.#claim(
+            scope,
+            rv.alias?.aliasname ?? rel.name,
+            rv.alias !== undefined,
+            rel
+        );
         const target = this.#entry(
             scope,
             rv.alias?.aliasname ?? rel.name,
@@ -2701,6 +3215,13 @@ export class Inferrer {
         }
         if (b.whereClause) {
             this.#narrow(b.whereClause, scope);
+            // WHERE tests the old row; RETURNING shows the new value of what SET assigns.
+            for (const t of b.targetList ?? []) {
+                const name = get(t, 'ResTarget')?.name;
+                if (name !== undefined) {
+                    scope.narrowed.delete(`${target.id}.${name}`);
+                }
+            }
             this.#boolean(b.whereClause, scope, 'WHERE');
         }
         if (!insert) {
@@ -2798,9 +3319,16 @@ export class Inferrer {
                   return column(res.name, res.location);
               })
             : rel.columns;
+        // ON CONFLICT DO NOTHING, or DO UPDATE ... WHERE, can leave a row out of RETURNING.
+        const oc = b.onConflictClause;
+        const oneRow =
+            oc !== undefined &&
+            (oc.action === 'ONCONFLICT_NOTHING' || oc.whereClause !== undefined)
+                ? 'zero-or-one'
+                : 'one';
         const select = get(b.selectStmt, 'SelectStmt');
         if (select === undefined) {
-            return 'one';
+            return oneRow;
         }
         if (select.valuesLists && !select.withClause) {
             const rows = select.valuesLists;
@@ -2812,6 +3340,12 @@ export class Inferrer {
                         locationOf(items[targets.length])
                     );
                 }
+                if (b.cols !== undefined && items.length < targets.length) {
+                    throw new SqlError(
+                        'INSERT has more target columns than expressions',
+                        locationOf(b.cols[items.length])
+                    );
+                }
                 for (const [i, item] of items.entries()) {
                     const target = targets[i];
                     if (is(item, 'SetToDefault') || target === undefined) {
@@ -2821,12 +3355,7 @@ export class Inferrer {
                     assign(target, this.#expr(item, scope), item);
                 }
             }
-            if (rows.length !== 1) {
-                return 'many';
-            }
-            return b.onConflictClause?.action === 'ONCONFLICT_NOTHING'
-                ? 'zero-or-one'
-                : 'one';
+            return rows.length === 1 ? oneRow : 'many';
         }
         // The SELECT's untyped literals stay unknown, for the target columns to type them; a set
         // operation's still resolve to text first.
@@ -2869,6 +3398,12 @@ export class Inferrer {
                     throw new SqlError(error, literal.location);
                 }
             }
+        }
+        if (b.cols !== undefined && out.cols.length < targets.length) {
+            throw new SqlError(
+                'INSERT has more target columns than expressions',
+                locationOf(b.cols[out.cols.length])
+            );
         }
         return 'many';
     }
@@ -2980,17 +3515,14 @@ export class Inferrer {
      * One row at most: a key of the driving table is pinned by `col = value` tests, and every join
      * follows a key.
      */
-    #cardinality(s: SelectStmt, scope: Scope, exprs: Expr[]): Cardinality {
+    #cardinality(s: SelectStmt, scope: Scope): Cardinality {
         const groups = s.groupClause ?? [];
-        const aggregate =
-            groups.length === 0 &&
-            (scope.aggregates ||
-                exprs.some(
-                    e => e.name !== undefined && this.#isAggregateName(e.name)
-                )) &&
-            !(s.targetList ?? []).some(t =>
-                is(get(t, 'ResTarget')?.val, 'ColumnRef')
-            );
+        const limitOne = limitsToOne(s);
+        if (scope.setReturning) {
+            return limitOne || isZero(s.limitCount) ? 'zero-or-one' : 'many';
+        }
+        // An aggregate call of this level (not a window's) groups the rows into one.
+        const aggregate = groups.length === 0 && scope.aggregates;
         const cut = s.limitOffset !== undefined || isZero(s.limitCount);
         if (aggregate && !s.havingClause) {
             return cut ? 'zero-or-one' : 'one';
@@ -3002,19 +3534,16 @@ export class Inferrer {
                 ? 'zero-or-one'
                 : 'one';
         }
-        const limitOne = isOne(s.limitCount);
         if (scope.entries.length === 0) {
             return limitOne ? 'zero-or-one' : 'many';
         }
         // Entries known to give at most one row, starting from those whose key WHERE pins to
-        // constants.
-        const eqs = equalities(s.whereClause);
-        for (const join of joinQuals(s.fromClause ?? [])) {
-            eqs.push(...equalities(join));
+        // constants. An outer join's ON filters only the side it NULL-extends.
+        const pins: Pin[] = equalities(s.whereClause).map(pair => ({ pair }));
+        for (const root of scope.roots) {
+            joinPins(root, pins);
         }
         const single = new Set<Entry>();
-        const resolve = (ref: Body<'ColumnRef'>): Entry | undefined =>
-            this.#lookup(ref, scope, false)?.entry;
         let grew = true;
         while (grew) {
             grew = false;
@@ -3022,7 +3551,7 @@ export class Inferrer {
                 if (single.has(e) || e.relation === undefined) {
                     continue;
                 }
-                const pinned = pinnedColumns(eqs, e, resolve, single);
+                const pinned = this.#pinnedColumns(pins, e, scope, single);
                 if (
                     e.relation.keys.some(k =>
                         k.columns.every(c => pinned.has(c))
@@ -3045,24 +3574,74 @@ export class Inferrer {
         where: Node | undefined,
         scope: Scope
     ): boolean {
+        const pins: Pin[] = equalities(where).map(pair => ({ pair }));
+        const pinned = this.#pinnedColumns(pins, target, scope, new Set());
+        return rel.keys.some(k => k.columns.every(c => pinned.has(c)));
+    }
+
+    /** The columns of an entry that equalities tie to values fixed for the whole query. */
+    #pinnedColumns(
+        pins: Pin[],
+        e: Entry,
+        scope: Scope,
+        single: Set<Entry>
+    ): Set<string> {
         const pinned = new Set<string>();
-        for (const pair of equalities(where)) {
+        for (const { pair, only } of pins) {
+            if (only !== undefined && !only.has(e)) {
+                continue;
+            }
             for (const [a, other] of [pair, [pair[1], pair[0]]] as const) {
                 const ref = get(a, 'ColumnRef');
                 if (
                     ref !== undefined &&
-                    !is(other, 'ColumnRef') &&
-                    this.#lookup(ref, scope, false)?.entry === target
+                    this.#entryOf(ref, scope) === e &&
+                    this.#fixed(other, scope, single)
                 ) {
                     pinned.add(str(ref.fields?.at(-1)));
                 }
             }
         }
-        return rel.keys.some(k => k.columns.every(c => pinned.has(c)));
+        return pinned;
     }
 
-    #isAggregateName(name: string): boolean {
-        return this.#cat.procs([name]).some(p => p.kind === 'a');
+    #entryOf(ref: Body<'ColumnRef'>, scope: Scope): Entry | undefined {
+        try {
+            return this.#lookup(ref, scope, false)?.entry;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * A value that is the same for every row of this query level: constants, parameters, outer
+     * columns and columns of entries that give one row, under functions that are not volatile.
+     */
+    #fixed(n: Node | undefined, scope: Scope, single: Set<Entry>): boolean {
+        if (n === undefined) {
+            return false;
+        }
+        let fixed = true;
+        visit(n, (kind, node) => {
+            if (kind === 'SubLink') {
+                fixed = false;
+            } else if (kind === 'FuncCall') {
+                const name = strs(get(node, 'FuncCall')?.funcname).at(-1);
+                if (volatileFunctions.has(name ?? '')) {
+                    fixed = false;
+                }
+            } else if (kind === 'ColumnRef') {
+                const ref = get(node, 'ColumnRef');
+                const entry = ref && this.#entryOf(ref, scope);
+                if (
+                    entry === undefined ||
+                    (scope.entries.includes(entry) && !single.has(entry))
+                ) {
+                    fixed = false;
+                }
+            }
+        });
+        return fixed;
     }
 
     // ------------------------------------------------------------------ types
@@ -3166,7 +3745,8 @@ export class Inferrer {
             !canCoerce(this.#cat, e.type, target, true)
         ) {
             throw new SqlError(
-                `column "${column}" is of type ${this.#display(target)} but expression is of type ${this.#display(e.type)}`
+                `column "${column}" is of type ${this.#display(target)} but expression is of type ${this.#display(e.type)}`,
+                e.location
             );
         }
     }
@@ -3182,7 +3762,7 @@ export class Inferrer {
     }
 
     #typeName(tn: Body<'TypeName'> | undefined): number {
-        return resolveTypeName(this.#cat, tn);
+        return resolveTypeName(this.#cat, tn, true);
     }
 
     /** A type as Postgres' messages write it. */
@@ -3199,13 +3779,18 @@ function constant(b: Body<'A_Const'>): Expr {
         return { type: OID.int4, nullable: false, strength: 0 };
     }
     if (b.fval !== undefined) {
-        const text = b.fval.fval ?? '';
-        const integral =
-            /^-?\d+$/u.test(text) &&
-            BigInt(text) <= 9_223_372_036_854_775_807n &&
-            BigInt(text) >= -9_223_372_036_854_775_808n;
+        // make_const: an integer too long for the lexer's int4 is int4 still if it fits once
+        // negated (-2147483648), else int8, else numeric.
+        const text = (b.fval.fval ?? '').replaceAll('_', '');
+        const n = /^-?\d+$/u.test(text) ? BigInt(text) : undefined;
+        const fits = (lo: bigint, hi: bigint): boolean =>
+            n !== undefined && n >= lo && n <= hi;
         return {
-            type: integral ? OID.int8 : OID.numeric,
+            type: fits(-2_147_483_648n, 2_147_483_647n)
+                ? OID.int4
+                : fits(-9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n)
+                  ? OID.int8
+                  : OID.numeric,
             nullable: false,
             strength: 0
         };
@@ -3305,7 +3890,8 @@ const serials: Record<string, number> = {
 /** A TypeName node as a type OID: `int` is pg_catalog.int4, `serial` int4, `text[]` the array. */
 export function resolveTypeName(
     cat: StaticCatalog,
-    tn: Body<'TypeName'> | undefined
+    tn: Body<'TypeName'> | undefined,
+    inStatement = false
 ): number {
     if (tn === undefined) {
         throw new GiveUp('a missing type name');
@@ -3317,6 +3903,19 @@ export function resolveTypeName(
     const last = names.at(-1) ?? '';
     const serial = names.length === 1 ? serials[last] : undefined;
     let oid = serial ?? cat.lookupType(names);
+    if (oid === undefined && inStatement) {
+        // A statement does not define types: an unknown one is an error, unless an extension
+        // the catalog does not follow might define it.
+        if (cat.extensions.size > 0) {
+            throw new GiveUp(
+                `type "${names.join('.')}" is not in the schema files`
+            );
+        }
+        throw new SqlError(
+            `type "${names.join('.')}" does not exist`,
+            tn.location
+        );
+    }
     if (oid === undefined) {
         // A type nothing in the schema defines: an extension's (citext, vector, ...). Keep it
         // opaque.
@@ -3450,6 +4049,11 @@ function visible(n: FromNode): Array<{ name: string }> {
     ];
 }
 
+/** LIMIT 1 or FETCH FIRST 1 ROW ONLY: WITH TIES can give more. */
+function limitsToOne(s: SelectStmt): boolean {
+    return isOne(s.limitCount) && s.limitOption !== 'LIMIT_OPTION_WITH_TIES';
+}
+
 function isOne(n: Node | undefined): boolean {
     return get(n, 'A_Const')?.ival?.ival === 1;
 }
@@ -3482,36 +4086,6 @@ function equalities(
     return out;
 }
 
-/** The columns of an entry that equalities tie to constants or to entries already single. */
-function pinnedColumns(
-    eqs: Array<[Node | undefined, Node | undefined]>,
-    e: Entry,
-    resolve: (ref: Body<'ColumnRef'>) => Entry | undefined,
-    single: Set<Entry>
-): Set<string> {
-    const pinned = new Set<string>();
-    for (const [l, r] of eqs) {
-        for (const [a, other] of [
-            [l, r],
-            [r, l]
-        ] as const) {
-            const ref = get(a, 'ColumnRef');
-            if (ref === undefined || resolve(ref) !== e) {
-                continue;
-            }
-            const otherRef = get(other, 'ColumnRef');
-            const o = otherRef === undefined ? undefined : resolve(otherRef);
-            if (otherRef !== undefined && o === undefined) {
-                continue;
-            }
-            if (o === undefined || single.has(o)) {
-                pinned.add(str(ref.fields?.at(-1)));
-            }
-        }
-    }
-    return pinned;
-}
-
 function unwrapCast(n: Node | undefined): Node | undefined {
     let out = n;
     while (is(out, 'TypeCast')) {
@@ -3520,26 +4094,68 @@ function unwrapCast(n: Node | undefined): Node | undefined {
     return out;
 }
 
-/** The ON conditions of inner and left joins in a FROM list. */
-function joinQuals(from: Node[]): Node[] {
-    const out: Node[] = [];
-    const walk = (n: Node | undefined): void => {
-        const j = get(n, 'JoinExpr');
-        if (j === undefined) {
-            return;
-        }
-        // A left join to a table on its key keeps one row per left row: no more than one.
-        if (
-            (j.jointype === 'JOIN_INNER' || j.jointype === 'JOIN_LEFT') &&
-            j.quals
-        ) {
-            out.push(j.quals);
-        }
-        walk(j.larg);
-        walk(j.rarg);
-    };
-    for (const f of from) {
-        walk(f);
+/** An equality, and the entries it may pin: those an outer join's ON filters. */
+interface Pin {
+    pair: [Node | undefined, Node | undefined];
+    only?: Set<Entry>;
+}
+
+/** The equalities of a FROM tree's ON conditions, with the entries each filters. */
+function joinPins(n: FromNode, out: Pin[]): void {
+    if ('entry' in n) {
+        return;
     }
-    return out;
+    const { left, right, type, quals } = n.join;
+    joinPins(left, out);
+    joinPins(right, out);
+    if (quals === undefined || type === 'JOIN_FULL') {
+        return;
+    }
+    const only = new Set(
+        type === 'JOIN_LEFT'
+            ? entriesOf(right)
+            : type === 'JOIN_RIGHT'
+              ? entriesOf(left)
+              : entriesOf(n)
+    );
+    for (const pair of equalities(quals)) {
+        out.push({ pair, only });
+    }
+}
+
+/** Functions whose value changes from row to row. */
+const volatileFunctions = new Set([
+    'random',
+    'random_normal',
+    'gen_random_uuid',
+    'uuidv4',
+    'uuidv7',
+    'nextval',
+    'setval',
+    'clock_timestamp',
+    'timeofday',
+    'txid_current',
+    'currval',
+    'lastval'
+]);
+
+/** frameOptions' bits (parsenodes.h). */
+const FRAME = {
+    nondefault: 0x1,
+    startOffsetFollowing: 0x2000,
+    endOffsetPreceding: 0x1000,
+    excludeCurrentRow: 0x8000,
+    excludeGroup: 0x10000
+};
+
+/** A frame that may hold no row: one that can leave out the current row. */
+function frameMayBeEmpty(options: number): boolean {
+    return (
+        (options &
+            (FRAME.startOffsetFollowing |
+                FRAME.endOffsetPreceding |
+                FRAME.excludeCurrentRow |
+                FRAME.excludeGroup)) !==
+        0
+    );
 }

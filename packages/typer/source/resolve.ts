@@ -431,12 +431,14 @@ function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
         if (input === OID.unknown || !polymorphic.has(a)) {
             continue;
         }
+        // anyelement and anycompatible take a domain as it is; arrays and ranges count as their
+        // base type.
         const t = cat.baseType(input);
         switch (a) {
             case OID.anyelement:
             case OID.anynonarray:
             case OID.anyenum:
-                elements.push(t);
+                elements.push(input);
                 break;
             case OID.anyarray:
                 elements.push(cat.elementOf(t));
@@ -456,7 +458,7 @@ function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
             }
             case OID.anycompatible:
             case OID.anycompatiblenonarray:
-                compatible.push(t);
+                compatible.push(input);
                 break;
             case OID.anycompatiblearray:
                 compatible.push(cat.elementOf(t));

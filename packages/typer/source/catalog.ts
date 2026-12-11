@@ -4,6 +4,16 @@
 // its DDL (see ddl.ts).
 import { readFileSync } from 'node:fs';
 
+/** A type with no array type over it, which Postgres reports as an error: an array type's own. */
+export class NoArrayType extends Error {
+    readonly oid: number;
+
+    constructor(oid: number) {
+        super(`no array type over type ${oid}`);
+        this.oid = oid;
+    }
+}
+
 export const OID = {
     bool: 16,
     bytea: 17,
@@ -318,6 +328,9 @@ export class StaticCatalog {
     readonly extensions = new Set<string>();
     readonly warnings: Warning[] = [];
     searchPath = ['public'];
+    /** The session's search_path while a SET LOCAL holds; restored at the transaction's end. */
+    sessionPath: string[] | undefined;
+    inTransaction = false;
 
     readonly #builtinTypes: Map<number, PgType>;
     readonly #builtinTypeNames: Map<string, number>;
@@ -355,13 +368,13 @@ export class StaticCatalog {
         return t !== undefined && t.category === 'A' && t.elem !== 0;
     }
 
-    /** The array type over a type; throws for a type with none (an array's, say). */
+    /** The array type over a type; throws NoArrayType for a type with none (an array's, say). */
     arrayOf(oid: number): number {
         const t = this.type(oid);
         if (t !== undefined && t.array !== 0) {
             return t.array;
         }
-        throw new Error(`no array type over ${t?.name ?? oid}`);
+        throw new NoArrayType(oid);
     }
 
     elementOf(oid: number): number {

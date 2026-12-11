@@ -4,9 +4,14 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { loadModule, parseSync } from 'libpg-query';
 import { GiveUp, SqlError } from './ast.ts';
-import { StaticCatalog, type TypeKind, type Warning } from './catalog.ts';
+import {
+    NoArrayType,
+    StaticCatalog,
+    type TypeKind,
+    type Warning
+} from './catalog.ts';
 import { applySql } from './ddl.ts';
-import { Inferrer, type Cardinality } from './infer.ts';
+import { displayType, Inferrer, type Cardinality } from './infer.ts';
 
 export type { Cardinality } from './infer.ts';
 export type { Warning } from './catalog.ts';
@@ -76,12 +81,16 @@ export interface Failed {
     message: string;
     /** 1-based, in characters of the statement, as Postgres reports it. */
     position?: number;
+    /** How the answer was reached, when it was not by the static typer alone. */
+    notes?: string[];
 }
 
 /** The static typer does not model something in the statement: an answer would be a guess. */
 export interface GaveUp {
     kind: 'gave-up';
     reason: string;
+    /** How the answer was reached, when it was not by the static typer alone. */
+    notes?: string[];
 }
 
 export type Typing = Typed | Failed | GaveUp;
@@ -122,6 +131,14 @@ export class Schema implements StatementTyper {
                 applySql(cat, source.sql, source.file);
             }
         }
+        if (cat.searchPath.length === 0) {
+            // pg_dump's files empty it for their own session; the application's has a path.
+            cat.warnings.push({
+                message:
+                    'the schema files leave search_path empty (as pg_dump does); statements are typed with search_path public'
+            });
+            cat.searchPath = ['public'];
+        }
         return new Schema(cat);
     }
 
@@ -138,6 +155,15 @@ export class Schema implements StatementTyper {
     /** One statement's types, or the error Postgres would report, or a give-up. */
     type(sql: string): Typing {
         let stmts;
+        if (sql.trim() === '') {
+            // An empty statement: Postgres takes it, and it returns nothing.
+            return {
+                kind: 'typed',
+                columns: [],
+                params: [],
+                cardinality: 'none'
+            };
+        }
         try {
             stmts = parseSync(sql).stmts ?? [];
         } catch (e) {
@@ -152,14 +178,21 @@ export class Schema implements StatementTyper {
                 ...(at !== undefined && { position: at + 1 })
             };
         }
+        if (stmts.length === 0) {
+            // An empty statement: Postgres takes it, and it returns nothing.
+            return {
+                kind: 'typed',
+                columns: [],
+                params: [],
+                cardinality: 'none'
+            };
+        }
         const first = stmts[0];
         if (stmts.length !== 1 || first === undefined) {
             return {
                 kind: 'error',
                 message:
-                    stmts.length > 1
-                        ? 'cannot insert multiple commands into a prepared statement'
-                        : 'empty statement'
+                    'cannot insert multiple commands into a prepared statement'
             };
         }
         try {
@@ -187,10 +220,20 @@ export class Schema implements StatementTyper {
                     })
                 };
             }
+            if (e instanceof NoArrayType) {
+                return {
+                    kind: 'error',
+                    message: `could not find array type for data type ${displayType(this.catalog, e.oid)}`
+                };
+            }
             if (e instanceof GiveUp) {
                 return { kind: 'gave-up', reason: e.message };
             }
-            throw e;
+            // A failure of the typer's own is no answer about the statement: give up on it.
+            return {
+                kind: 'gave-up',
+                reason: `internal error: ${e instanceof Error ? e.message : String(e)}`
+            };
         }
     }
 

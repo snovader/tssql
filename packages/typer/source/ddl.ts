@@ -147,7 +147,6 @@ const ignored = new Set([
     'UpdateStmt',
     'DeleteStmt',
     'SelectStmt',
-    'TransactionStmt',
     'CreateStatsStmt',
     'ClusterStmt',
     'VacuumStmt',
@@ -156,7 +155,57 @@ const ignored = new Set([
     'AlterDomainStmt'
 ]);
 
+/** SET search_path: a session's for good, a SET LOCAL's until the transaction ends. */
+function setSearchPath(
+    cat: StaticCatalog,
+    names: string[],
+    local: boolean
+): void {
+    const path = names
+        .map(n => n.trim().replace(/^"(.*)"$/su, '$1'))
+        .filter(n => n !== '' && n !== 'pg_catalog' && n !== '$user');
+    if (local) {
+        if (!cat.inTransaction) {
+            // Outside a transaction block, SET LOCAL does nothing.
+            return;
+        }
+        cat.sessionPath ??= cat.searchPath;
+    } else if (cat.sessionPath !== undefined) {
+        cat.sessionPath = path;
+    }
+    cat.searchPath = path;
+}
+
+/** `SELECT set_config('search_path', value, is_local)` alone: the path it sets. */
+function setConfigPath(s: Body<'SelectStmt'>): [string[], boolean] | undefined {
+    const targets = s.targetList ?? [];
+    const call = get(get(targets[0], 'ResTarget')?.val, 'FuncCall');
+    if (
+        targets.length !== 1 ||
+        s.fromClause !== undefined ||
+        call === undefined ||
+        strs(call.funcname).at(-1) !== 'set_config'
+    ) {
+        return undefined;
+    }
+    const [name, value, local] = (call.args ?? []).map(a => get(a, 'A_Const'));
+    if (name?.sval?.sval !== 'search_path' || value?.sval === undefined) {
+        return undefined;
+    }
+    return [
+        (value.sval.sval ?? '').split(','),
+        local?.boolval?.boolval === true
+    ];
+}
+
 function apply(cat: StaticCatalog, stmt: Node | undefined): void {
+    const config = get(stmt, 'SelectStmt');
+    const set = config === undefined ? undefined : setConfigPath(config);
+    if (set !== undefined) {
+        // pg_dump's SELECT pg_catalog.set_config('search_path', '', false);
+        setSearchPath(cat, set[0], set[1]);
+        return;
+    }
     const kind = kindOf(stmt);
     if (kind !== undefined && ignored.has(kind)) {
         return;
@@ -173,9 +222,34 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     } else if ('VariableSetStmt' in b) {
         const v = b.VariableSetStmt;
         if (v.name === 'search_path' && v.kind === 'VAR_SET_VALUE') {
-            cat.searchPath = (v.args ?? [])
-                .map(a => get(a, 'A_Const')?.sval?.sval ?? str(a))
-                .filter(s => s !== '' && s !== 'pg_catalog');
+            setSearchPath(
+                cat,
+                (v.args ?? []).map(
+                    a => get(a, 'A_Const')?.sval?.sval ?? str(a)
+                ),
+                v.is_local === true
+            );
+        } else if (
+            (v.name === 'search_path' &&
+                (v.kind === 'VAR_SET_DEFAULT' || v.kind === 'VAR_RESET')) ||
+            v.kind === 'VAR_RESET_ALL'
+        ) {
+            setSearchPath(cat, ['$user', 'public'], v.is_local === true);
+        }
+    } else if ('TransactionStmt' in b) {
+        // SET LOCAL lasts to the end of the transaction.
+        const kind = b.TransactionStmt.kind;
+        if (kind === 'TRANS_STMT_BEGIN' || kind === 'TRANS_STMT_START') {
+            cat.inTransaction = true;
+        } else if (
+            kind === 'TRANS_STMT_COMMIT' ||
+            kind === 'TRANS_STMT_ROLLBACK'
+        ) {
+            cat.inTransaction = false;
+            if (cat.sessionPath !== undefined) {
+                cat.searchPath = cat.sessionPath;
+                cat.sessionPath = undefined;
+            }
         }
     } else if ('CreateExtensionStmt' in b) {
         const name = b.CreateExtensionStmt.extname ?? '';
@@ -726,9 +800,25 @@ function alterCommand(
         case 'AT_SetNotNull':
             col().notNull = true;
             return;
-        case 'AT_DropNotNull':
-            col().notNull = false;
+        case 'AT_DropNotNull': {
+            const x = col();
+            x.notNull = false;
+            // Views and generated columns over it may be NULL now; they are not re-derived.
+            const key = `${rel.schema}.${rel.name}`;
+            for (const v of cat.relations.values()) {
+                if (v.dependsOn.includes(key)) {
+                    for (const vc of v.columns) {
+                        vc.notNull = false;
+                    }
+                }
+            }
+            for (const g of rel.columns) {
+                if (g.generated !== undefined) {
+                    g.notNull = false;
+                }
+            }
             return;
+        }
         case 'AT_AlterColumnType':
             col().type = resolveTypeName(
                 cat,
@@ -906,6 +996,18 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
             case 'OBJECT_EXTENSION':
                 cat.extensions.delete(str(obj));
                 break;
+            case 'OBJECT_INDEX': {
+                // A dropped unique index no longer makes a key.
+                const names = strs(get(obj, 'List')?.items);
+                const name = names.at(-1) ?? '';
+                for (const rel of cat.relations.values()) {
+                    if (names.length > 1 && rel.schema !== names.at(-2)) {
+                        continue;
+                    }
+                    rel.keys = rel.keys.filter(k => k.name !== name);
+                }
+                break;
+            }
             default:
                 break;
         }
