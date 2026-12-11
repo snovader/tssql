@@ -125,6 +125,8 @@ export interface Column {
     hasDefault: boolean;
     generated?: 'stored' | 'virtual';
     identity?: boolean;
+    /** GENERATED ALWAYS AS IDENTITY: INSERT takes no value for it but with OVERRIDING SYSTEM VALUE. */
+    identityAlways?: boolean;
 }
 
 export interface Key {

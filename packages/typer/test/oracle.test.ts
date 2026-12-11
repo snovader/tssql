@@ -14,6 +14,11 @@ const known: Array<[string, DifferenceKind, string]> = [
         'range between 1 preceding and current row',
         'missed-error',
         'Postgres checks that a RANGE frame with an offset orders by one column of a type with in_range support; the static typer does not check window frames'
+    ],
+    [
+        'MERGE INTO vehicles',
+        'gave-up',
+        'MERGE is not typed statically; the cross-check answers it'
     ]
 ];
 

@@ -84,6 +84,13 @@ export const suites: Suite[] = [
         files: [join(here, 'bookings', 'schema.sql')],
         cases: jsonCases(join(here, 'bookings', 'cases.json'))
     },
+    // Written blind to the typer after the fixes, with a schema of its own (parcel logistics):
+    // the held-out measure of the fixed typer.
+    {
+        name: 'parcels',
+        files: [join(here, 'parcels', 'schema.sql')],
+        cases: jsonCases(join(here, 'parcels', 'cases.json'))
+    },
     // GROUP BY validity: valid grouped shapes and the errors.
     { name: 'grouping', files: shopFiles, cases: grouping }
 ];

@@ -457,6 +457,7 @@ function columnDef(cat: StaticCatalog, d: Body<'ColumnDef'>): ColumnDefinition {
                 break;
             case 'CONSTR_IDENTITY':
                 column.identity = true;
+                column.identityAlways = con.generated_when === 'a';
                 column.notNull = true;
                 column.hasDefault = true;
                 break;
@@ -745,6 +746,7 @@ function alterCommand(
         }
         case 'AT_DropIdentity':
             col().identity = false;
+            col().identityAlways = false;
             return;
         case 'AT_DropExpression':
             delete col().generated;

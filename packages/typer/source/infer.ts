@@ -114,6 +114,9 @@ class Scope {
     groupingSets = false;
     /** An aggregate call belongs to this query level: it is grouped, if only into one group. */
     aggregates = false;
+    /** Where the latest aggregate call of this level is written, to find one nested in another. */
+    lastAggregate: number | undefined;
+    aggregateCalls = 0;
     readonly parent: Scope | undefined;
     readonly ctes: Map<string, Col[]>;
 
@@ -681,6 +684,21 @@ export class Inferrer {
                     groupedColumns.add(key);
                 }
             }
+            // A column merged by USING is its left input's (its right input's, for a RIGHT JOIN);
+            // a FULL JOIN's is a COALESCE of both, which groups neither.
+            if (ref.length === 1 && is(ref[0], 'String')) {
+                const name = str(ref[0]);
+                const found = this.#lookup(
+                    get(g, 'ColumnRef') ?? {},
+                    scope,
+                    false
+                );
+                if (found !== undefined && found.entry === undefined) {
+                    for (const root of scope.roots) {
+                        mergedInput(root, name, groupedColumns);
+                    }
+                }
+            }
         }
         const dependent = (entry: Entry): boolean => {
             const primary = entry.relation?.keys.find(k => k.primary);
@@ -820,6 +838,9 @@ export class Inferrer {
                     const rec = this.#select(select.rarg ?? {}, scope, {
                         resolveUnknowns: true
                     }).cols;
+                    if (round === 0) {
+                        this.#recursiveTypes(name, select, cols, rec);
+                    }
                     const changed = widenNullability(cols, rec);
                     if (!changed) {
                         break;
@@ -840,6 +861,36 @@ export class Inferrer {
                 throw new GiveUp(`CTE over ${kindOf(q)}`);
             }
             scope.ctes.set(name, cols);
+        }
+    }
+
+    /** The recursive term must not widen the non-recursive term's types. */
+    #recursiveTypes(
+        name: string,
+        select: SelectStmt,
+        anchor: Col[],
+        rec: Col[]
+    ): void {
+        if (anchor.length !== rec.length) {
+            throw new SqlError(
+                'each UNION query must have the same number of columns'
+            );
+        }
+        for (const [i, a] of anchor.entries()) {
+            const r = rec[i];
+            if (r === undefined) {
+                continue;
+            }
+            const overall = this.#common([a.type, r.type], 'UNION', [
+                targetLocation(select.larg ?? {}, i),
+                targetLocation(select.rarg ?? {}, i)
+            ]);
+            if (overall !== a.type) {
+                throw new SqlError(
+                    `recursive query "${name}" column ${i + 1} has type ${this.#display(a.type)} in non-recursive term but type ${this.#display(overall)} overall`,
+                    targetLocation(select.larg ?? {}, i)
+                );
+            }
         }
     }
 
@@ -1980,7 +2031,7 @@ export class Inferrer {
                 }
                 const res = this.#operatorTypes(name, l.type, elem, at);
                 this.#coerce(l, res.args[0] ?? OID.unknown);
-                if (r.param !== undefined) {
+                if (r.param !== undefined || r.type === OID.unknown) {
                     this.#coerce(
                         r,
                         this.#cat.arrayOf(res.args[1] ?? OID.unknown)
@@ -2200,6 +2251,7 @@ export class Inferrer {
     ): { expr: Expr; proc?: Proc } {
         const names = strs(b.funcname);
         const fname = names.at(-1) ?? '';
+        const callsBefore = scope.aggregateCalls;
         const direct = (b.args ?? []).map(a => this.#expr(a, scope));
         const ordered = (b.agg_order ?? []).map(o =>
             this.#expr(get(o, 'SortBy')?.node, scope)
@@ -2299,7 +2351,15 @@ export class Inferrer {
             (proc.kind === 'a' || proc.kind === 'o' || proc.kind === 'h') &&
             b.over === undefined
         ) {
+            if (scope.aggregateCalls > callsBefore) {
+                throw new SqlError(
+                    'aggregate function calls cannot be nested',
+                    scope.lastAggregate
+                );
+            }
             scope.aggregates = true;
+            scope.aggregateCalls++;
+            scope.lastAggregate = b.location;
         }
         if (within && b.over !== undefined) {
             throw new SqlError(
@@ -2606,6 +2666,17 @@ export class Inferrer {
             ) {
                 p.nullable = true;
             }
+            if (
+                this.#subscripted.has(c) &&
+                e.type !== OID.unknown &&
+                e.param === undefined &&
+                !canCoerce(this.#cat, e.type, c.type, true)
+            ) {
+                throw new SqlError(
+                    `subscripted assignment to "${c.name}" requires type ${this.#display(c.type)} but expression is of type ${this.#display(e.type)}`,
+                    this.#subscripted.get(c)
+                );
+            }
             this.#coerce(e, c.type, true, c.name);
         };
 
@@ -2746,6 +2817,7 @@ export class Inferrer {
                     if (is(item, 'SetToDefault') || target === undefined) {
                         continue;
                     }
+                    this.#identityAlways(target, b);
                     assign(target, this.#expr(item, scope), item);
                 }
             }
@@ -2769,14 +2841,48 @@ export class Inferrer {
                     'INSERT has more expressions than target columns'
                 );
             }
+            this.#identityAlways(t, b);
+            const isComposite =
+                this.#cat.type(this.#cat.baseType(t.type))?.kind === 'c';
+            if (c.type === OID.record && isComposite) {
+                // A ROW(...) is no row constructor once it is a subquery's output.
+                throw new SqlError(
+                    `cannot cast type record to ${this.#display(t.type)}`,
+                    targetLocation(select, i)
+                );
+            }
             if (!canCoerce(this.#cat, c.type, t.type, true)) {
                 throw new SqlError(
                     `column "${t.name}" is of type ${this.#display(t.type)} but expression is of type ${this.#display(c.type)}`,
                     targetLocation(select, i)
                 );
             }
+            const literal = get(targetNode(select, i), 'A_Const');
+            if (c.type === OID.unknown && literal?.sval !== undefined) {
+                const error = literalError(
+                    this.#cat,
+                    literal.sval.sval ?? '',
+                    t.type,
+                    type => this.#display(type)
+                );
+                if (error !== undefined) {
+                    throw new SqlError(error, literal.location);
+                }
+            }
         }
         return 'many';
+    }
+
+    /** The rewriter's refusal of a value for a GENERATED ALWAYS identity column. */
+    #identityAlways(c: Column, b: Body<'InsertStmt'>): void {
+        if (
+            c.identityAlways === true &&
+            b.override !== 'OVERRIDING_SYSTEM_VALUE'
+        ) {
+            throw new SqlError(
+                `cannot insert a non-DEFAULT value into column "${c.name}"`
+            );
+        }
     }
 
     #updateTargets(
@@ -2790,7 +2896,12 @@ export class Inferrer {
             const whole = column(res.name, res.location);
             const c =
                 (res.indirection ?? []).length > 0
-                    ? this.#partOf(whole, res.indirection ?? [], scope)
+                    ? this.#partOf(
+                          whole,
+                          res.indirection ?? [],
+                          scope,
+                          res.location
+                      )
                     : whole;
             const multi = get(res.val, 'MultiAssignRef');
             if (multi === undefined) {
@@ -2816,7 +2927,15 @@ export class Inferrer {
      * The target of `SET col[i] = ...` or `SET col.field = ...`: an element or slice of an array,
      * a jsonb subscript, a composite field. Never generated, and it may be set to NULL.
      */
-    #partOf(c: Column, indirection: Node[], scope: Scope): Column {
+    /** The columns #partOf made for a subscripted assignment, and where each target is written. */
+    readonly #subscripted = new Map<Column, number | undefined>();
+
+    #partOf(
+        c: Column,
+        indirection: Node[],
+        scope: Scope,
+        at: number | undefined
+    ): Column {
         let type = c.type;
         let name = c.name;
         for (let i = 0; i < indirection.length; i++) {
@@ -2848,7 +2967,11 @@ export class Inferrer {
                 ColumnRef: { fields: [{ String: { sval: c.name } }] }
             }));
         }
-        return { ...c, name, type, notNull: false, generated: c.generated };
+        const part = { ...c, name, type, notNull: false };
+        if (indirection.some(i => is(i, 'A_Indices'))) {
+            this.#subscripted.set(part, at);
+        }
+        return part;
     }
 
     // ------------------------------------------------------------------ cardinality
@@ -3235,8 +3358,45 @@ function targetLocation(s: SelectStmt, i: number): number | undefined {
     if (s.op !== undefined && s.op !== 'SETOP_NONE') {
         return targetLocation(s.larg ?? {}, i);
     }
-    const t = get(s.targetList?.[i], 'ResTarget');
+    const targets = (s.targetList ?? []).map(t => get(t, 'ResTarget'));
+    // Past a *, the columns it expands to are written where the * is.
+    const star = targets.find(t => starOf(t?.val) !== undefined);
+    if (star !== undefined) {
+        return star.location;
+    }
+    const t = targets[i];
     return exprLocation(t?.val) ?? t?.location;
+}
+
+/** A plain query's i-th output expression, where no * comes before it. */
+function targetNode(s: SelectStmt, i: number): Node | undefined {
+    if (s.op !== undefined && s.op !== 'SETOP_NONE') {
+        return undefined;
+    }
+    const targets = s.targetList ?? [];
+    if (targets.some(t => starOf(get(t, 'ResTarget')?.val) !== undefined)) {
+        return undefined;
+    }
+    return get(targets[i], 'ResTarget')?.val;
+}
+
+/** Marks the input column a USING join's merged column stands for, through nested joins. */
+function mergedInput(node: FromNode, name: string, grouped: Set<string>): void {
+    if (!('join' in node)) {
+        return;
+    }
+    const j = node.join;
+    if (j.using.includes(name) && j.type !== 'JOIN_FULL') {
+        const side = j.type === 'JOIN_RIGHT' ? j.right : j.left;
+        const entry = entriesOf(side).find(e =>
+            e.cols.some(c => c.name === name)
+        );
+        if (entry !== undefined) {
+            grouped.add(`${entry.id}.${name}`);
+        }
+    }
+    mergedInput(j.left, name, grouped);
+    mergedInput(j.right, name, grouped);
 }
 
 /** An expression's structure, without locations: what GROUP BY matching compares. */
