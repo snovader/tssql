@@ -94,7 +94,7 @@ describe('the server', () => {
             compilerOptions: {}
         });
         const result = await project.transform(content);
-        expect(result.diagnostics?.[0]).toMatchObject({
+        expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0]).toMatchObject({
             code: Code.Unavailable,
             messageText: expect.stringMatching(/found no schema files/)
         });
@@ -109,7 +109,7 @@ describe('the server', () => {
         });
         await project.close();
         const result = await project.transform(content);
-        expect(result.diagnostics?.[0]).toMatchObject({
+        expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0]).toMatchObject({
             code: Code.Unavailable,
             messageText: 'tssql closed this project.'
         });

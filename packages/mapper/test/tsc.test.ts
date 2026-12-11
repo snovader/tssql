@@ -98,7 +98,7 @@ describe('tsc', () => {
         ).toEqual([
             "error tssql1100: No file matches 'missing/*.sql'.",
             `error tssql1100: 'driver' must be one of "pg", "postgres", "pglite".`,
-            `error tssql1100: 'sqlErrors' must be one of "diagnostics", "directives".`,
+            `error tssql1100: 'sqlErrors' must be one of "directives", "diagnostics".`,
             "error tssql1100: Unknown tssql option 'colour'. Known options: schema, databaseUrlEnv, driver, modules, maxVariants, sqlErrors."
         ]);
     });
@@ -112,30 +112,45 @@ describe('tsc', () => {
 });
 
 describe('tsrs', () => {
-    it.each(['basic', 'sql-errors', 'ts-errors', 'mixed-errors/tsconfig.directives.json'])(
-        'runs the mapper as tsc does, for %s',
-        async project => {
-            const [byTsc, byTsrs] = await Promise.all([
-                tsc(project, [], noDatabase),
-                tsc(project, ['--fast'], noDatabase, tsrsBin)
-            ]);
-            expect(byTsrs).toEqual(byTsc);
-        }
-    );
+    it.each([
+        'basic',
+        'sql-errors',
+        'ts-errors',
+        'mixed-errors',
+        'mixed-errors/tsconfig.diagnostics.json'
+    ])('runs the mapper as tsc does, for %s', async project => {
+        const [byTsc, byTsrs] = await Promise.all([
+            tsc(project, [], noDatabase),
+            tsc(project, ['--fast'], noDatabase, tsrsBin)
+        ]);
+        expect(byTsrs).toEqual(byTsc);
+    });
 });
 
 describe('tsc, with one SQL error and one type error', () => {
     const sqlError = `${at('mixed-errors', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
     const typeError = `${at('mixed-errors', 'src/main.ts', 'views')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
 
-    it('prints only the SQL error with transform diagnostics, the default', async () => {
+    it('prints both by default, with the SQL error as a directive', async () => {
         const result = await tsc('mixed-errors', [], noDatabase);
+        expect(result).toEqual({ code: 2, output: [typeError, sqlError].join('\n') });
+    });
+
+    it('prints only the SQL error with sqlErrors: "diagnostics"', async () => {
+        const result = await tsc('mixed-errors/tsconfig.diagnostics.json', [], noDatabase);
         expect(result).toEqual({ code: 2, output: sqlError });
     });
 
-    it('prints both with sqlErrors: "directives"', async () => {
-        const result = await tsc('mixed-errors/tsconfig.directives.json', [], noDatabase);
-        expect(result).toEqual({ code: 2, output: [typeError, sqlError].join('\n') });
+    // What the default costs: a directive is part of checking, so a run that
+    // skips checking skips the SQL error too
+    it('prints nothing by default under --noCheck, and the SQL error with "diagnostics"', async () => {
+        expect(await tsc('mixed-errors', ['--noCheck'], noDatabase)).toEqual({
+            code: 0,
+            output: ''
+        });
+        expect(
+            await tsc('mixed-errors/tsconfig.diagnostics.json', ['--noCheck'], noDatabase)
+        ).toEqual({ code: 2, output: sqlError });
     });
 });
 
