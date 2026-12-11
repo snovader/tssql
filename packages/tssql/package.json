@@ -1,0 +1,13 @@
+{
+  "name": "tssql",
+  "version": "0.0.0",
+  "description": "SQL in TypeScript template literals, typed by your database through a TypeScript 7.1 content mapper.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./source/index.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

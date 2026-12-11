@@ -1,0 +1,11 @@
+{
+    // The repository's TypeScript, which tsrs checks and lints with type
+    // information: the packages' source and tests, and the configurations
+    // of oxfmt and oxlint
+    "extends": "@snovader/tsconfig/node",
+    "include": [
+        "*.config.ts",
+        "packages/*/source",
+        "packages/*/test"
+    ]
+}
