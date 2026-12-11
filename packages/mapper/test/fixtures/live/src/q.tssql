@@ -1,0 +1,6 @@
+import { sql } from "tssql";
+
+export const latest = (author: number) => sql`
+  select u.name, p.title, p.status
+  from users u left join posts p on p.author_id = u.id
+  where u.id = ${author}`;

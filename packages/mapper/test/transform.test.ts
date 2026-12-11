@@ -1,0 +1,233 @@
+import { describe, expect, it } from 'hypotes';
+import { Code } from '../source/protocol.ts';
+import { report } from '../source/report.ts';
+import { transform, type TransformOptions } from '../source/transform.ts';
+import { fakeTyper, ok } from './helpers.ts';
+
+const src = (body: string): string => `import { sql } from "tssql";\n${body}`;
+const run = (
+    source: string,
+    typer: TransformOptions['typer'] = fakeTyper(() => ok({})),
+    sqlErrors: TransformOptions['sqlErrors'] = 'diagnostics'
+): ReturnType<typeof transform> =>
+    transform(source, { modules: ['tssql'], maxVariants: 64, typer, sqlErrors });
+const after = (text: string): string => text.slice(text.indexOf('\n') + 1);
+const at = (source: string, needle: string): { start: number; length: number } => ({
+    start: source.indexOf(needle),
+    length: needle.length
+});
+
+describe('transform', () => {
+    it('leaves a file without statements as it is', async () => {
+        const source = 'export const x = 1;';
+        const result = await run(source);
+        expect(result.text).toBe(source);
+        expect(result.mappings).toEqual([[0, source.length, 0, source.length, 0]]);
+    });
+
+    it('puts the row and the parameters after the tag, and maps the rest verbatim', async () => {
+        const source = src(
+            'export const q = (id: number) => sql`select id, name from users where id = ${id}`;'
+        );
+        const typer = fakeTyper(() => ok({ id: 'number', name: 'string' }, ['number']));
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual(['select id, name from users where id = $1']);
+        expect(after(result.text)).toBe(
+            'export const q = (id: number) => sql<{ id: number; name: string }, [number]>`select id, name from users where id = ${id}`;'
+        );
+        const tagEnd = source.indexOf('sql`') + 3;
+        const inserted = '<{ id: number; name: string }, [number]>'.length;
+        expect(result.mappings).toEqual([
+            [0, tagEnd, 0, tagEnd, 0],
+            [tagEnd + inserted, source.length - tagEnd, tagEnd, source.length - tagEnd, 0]
+        ]);
+        expect(result.diagnostics).toBeUndefined();
+    });
+
+    it("types fragments and choices, with the union of the variants' rows", async () => {
+        const source = src(
+            "const pub = sql.fragment`status = 'published'`;\nsql`select id ${b ? sql`, body` : sql``} from posts where ${pub} and author_id = ${a}`;"
+        );
+        const typer = fakeTyper(text =>
+            text.includes('body')
+                ? ok({ id: 'number', body: 'string | null' }, ['number'])
+                : ok({ id: 'number' }, ['number'])
+        );
+        const result = await run(source, typer);
+        expect(after(result.text)).toBe(
+            "const pub = sql.fragment<[]>`status = 'published'`;\n" +
+                'sql<{ id: number; body: string | null } | { id: number }, [ReturnType<typeof sql.fragment>, ReturnType<typeof sql.fragment>, number]>' +
+                '`select id ${b ? sql<never, []>`, body` : sql<never, []>``} from posts where ${pub} and author_id = ${a}`;'
+        );
+    });
+
+    it('places a database error where the database points', async () => {
+        const source = src('sql`select id, nmae from users`;');
+        const typer = fakeTyper(() => ({
+            ok: false,
+            message: 'column "nmae" does not exist',
+            position: 12
+        }));
+        const result = await run(source, typer);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'column "nmae" does not exist',
+                ...at(source, 'nmae'),
+                code: Code.Database
+            }
+        ]);
+        // A statement that doesn't type gets no type arguments
+        expect(result.text).toBe(source);
+    });
+
+    it('names a parameter as written, and puts its error on it', async () => {
+        const source = src('sql`select ${opts.flag} is null`;');
+        const typer = fakeTyper(() => ({
+            ok: false,
+            message: 'could not determine data type of parameter $1'
+        }));
+        const result = await run(source, typer);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'could not determine data type of parameter ${opts.flag}',
+                ...at(source, 'opts.flag'),
+                code: Code.Database
+            }
+        ]);
+    });
+
+    it("says which variant an error belongs to when the others don't have it", async () => {
+        const source = src(
+            'sql`select id from posts where ${byTitle ? sql`title = ${q}` : sql`bdy = ${q}`}`;'
+        );
+        const typer = fakeTyper(text =>
+            text.includes('bdy')
+                ? {
+                      ok: false,
+                      message: 'column "bdy" does not exist',
+                      position: text.indexOf('bdy') + 1
+                  }
+                : ok({ id: 'number' }, ['string'])
+        );
+        const result = await run(source, typer);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'column "bdy" does not exist (when `byTitle` is falsy)',
+                ...at(source, 'bdy'),
+                code: Code.Database
+            }
+        ]);
+    });
+
+    it('refuses a statement with more variants than maxVariants', async () => {
+        const flags = Array.from(
+            { length: 7 },
+            (_, i) => `\${f${i} ? sql\`and a${i}\` : sql\`\`}`
+        ).join(' ');
+        const result = await run(src(`sql\`select 1 where true ${flags}\`;`));
+        expect(result.diagnostics?.[0]?.code).toBe(Code.TooManyVariants);
+        expect(result.diagnostics?.[0]?.messageText).toMatch(/128 combinations/);
+    });
+
+    it('reports a column name that a row object would lose', async () => {
+        const source = src('sql`select u.id, p.id from users u, posts p`;');
+        const result = await run(
+            source,
+            fakeTyper(() => ok({}, []))
+        );
+        expect(result.diagnostics).toBeUndefined();
+        const dup = await run(
+            source,
+            fakeTyper(() => ({
+                ok: true,
+                columns: [
+                    { name: 'id', type: 'number' },
+                    { name: 'id', type: 'number' }
+                ],
+                params: []
+            }))
+        );
+        expect(dup.diagnostics?.[0]?.messageText).toMatch(/'id' appears more than once/);
+        expect(dup.text).toMatch(/sql<\{ id: number \}, \[\]>/);
+    });
+
+    it('says why nothing is typed when there is no database', async () => {
+        const source = src('sql`select 1`;');
+        const result = await run(source, { unavailable: 'no database', code: Code.NoDatabase });
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'no database',
+                start: source.indexOf('sql`'),
+                length: 3,
+                code: Code.NoDatabase
+            }
+        ]);
+    });
+
+    it('leaves explicit type arguments alone but still checks the statement', async () => {
+        const source = src('sql<{ a: string }>`select 1 as a`;');
+        const typer = fakeTyper(() => ok({ a: 'number' }));
+        const result = await run(source, typer);
+        expect(result.text).toBe(source);
+        expect(typer.seen).toHaveLength(1);
+    });
+
+    it('reports errors as unused expect directives when asked to', async () => {
+        const source = src('sql`select id, nmae from users`;');
+        const typer = fakeTyper(() => ({
+            ok: false,
+            message: 'column "nmae" does not exist',
+            position: 12
+        }));
+        const result = await run(source, typer, 'directives');
+        expect(result.diagnostics).toBeUndefined();
+        expect(result.text).toBe(`${source}\n;`);
+        expect(result.diagnosticDirectives).toEqual({
+            unusedExpectDirectiveDiagnostics: [
+                { code: Code.Database, messageText: 'column "nmae" does not exist' }
+            ],
+            directives: [
+                [...Object.values(at(source, 'nmae')), source.length + 1, source.length + 2, 1, 0]
+            ]
+        });
+    });
+});
+
+describe('report', () => {
+    const mapped = { text: 'x', mappings: [] };
+    const errors = [
+        { messageText: 'one', start: 0, length: 1, code: 1 },
+        { messageText: 'two', start: 1, length: 0, code: 2 }
+    ];
+
+    it('adds nothing for a file without errors, either way', () => {
+        expect(report(mapped, [], 'diagnostics')).toEqual({ ...mapped, extension: '.ts' });
+        expect(report(mapped, [], 'directives')).toEqual({ ...mapped, extension: '.ts' });
+    });
+
+    it('returns transform diagnostics by default', () => {
+        expect(report(mapped, errors, 'diagnostics')).toEqual({
+            ...mapped,
+            extension: '.ts',
+            diagnostics: errors
+        });
+    });
+
+    it('gives each error an empty statement of its own, as a directive', () => {
+        expect(report(mapped, errors, 'directives')).toEqual({
+            text: 'x\n;\n;',
+            mappings: [],
+            extension: '.ts',
+            diagnosticDirectives: {
+                unusedExpectDirectiveDiagnostics: [
+                    { code: 1, messageText: 'one' },
+                    { code: 2, messageText: 'two' }
+                ],
+                directives: [
+                    [0, 1, 2, 3, 1, 0],
+                    [1, 0, 4, 5, 1, 1]
+                ]
+            }
+        });
+    });
+});

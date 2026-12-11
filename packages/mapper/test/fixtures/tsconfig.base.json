@@ -1,0 +1,9 @@
+{
+    // What the fixtures share: the workspace's base, plus what a project that
+    // emits from .tssql files needs (outputExtensions requires
+    // rewriteRelativeImportExtensions, TS18120)
+    "extends": "@snovader/tsconfig/base",
+    "compilerOptions": {
+        "rewriteRelativeImportExtensions": true
+    }
+}

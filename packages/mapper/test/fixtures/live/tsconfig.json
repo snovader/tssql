@@ -1,0 +1,13 @@
+{
+    "extends": "../tsconfig.base.json",
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "databaseUrlEnv": "TSSQL_TEST_DATABASE_URL",
+                "driver": "postgres"
+            }
+        }
+    ],
+    "include": ["src"]
+}
