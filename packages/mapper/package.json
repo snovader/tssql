@@ -1,0 +1,40 @@
+{
+  "name": "@tssql/mapper",
+  "version": "0.0.0",
+  "description": "The TypeScript content mapper behind .tssql files: types each sql`` template through a Typer, by default Postgres describing it.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./source/index.ts"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "typescript": {
+    "contentMapper": {
+      "exec": [
+        "node",
+        "source/main.ts"
+      ],
+      "extensions": [
+        ".tssql"
+      ],
+      "outputExtensions": {
+        ".tssql": ".js"
+      },
+      "compilerOptions": [],
+      "dynamicConfig": true
+    }
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "0.5.11",
+    "libpg-query": "18.1.5",
+    "oxc-parser": "0.155.0",
+    "postgres": "3.4.9"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite-socket": "0.2.14",
+    "tssql": "workspace:*",
+    "typescript": "7.1.1-rc"
+  }
+}

@@ -6,5 +6,12 @@ export default defineConfig({
     // hypotes' rules see only the tests and assertions declared through
     // hypotes, so they apply to the test files alone
     extends: [oxlint, hypotes],
-    ignorePatterns: ['.yarn', 'packages/*/dist']
+    ignorePatterns: [
+        '.yarn',
+        'packages/*/dist',
+        // Projects that the tests build and run, outside the TypeScript
+        // project that gives the type-aware rules their types: some have
+        // errors on purpose, and the rules can't run their content mappers
+        'packages/*/test/fixtures'
+    ]
 });

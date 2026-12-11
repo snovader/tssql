@@ -1,0 +1,174 @@
+// The mapper as tsc runs it: `tsc --runExternalCode` over the projects in
+// test/fixtures
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
+import { at, fixtures, tsc, tsrsBin } from './helpers.ts';
+
+const noDatabase = { DATABASE_URL: undefined };
+
+const outDirs: string[] = [];
+
+/** An empty folder for tsc's output, inside a package of the given module type */
+function outDir(type: 'module' | 'commonjs'): string {
+    const dir = mkdtempSync(join(tmpdir(), 'tssql-out-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type }));
+    outDirs.push(dir);
+    return dir;
+}
+
+const emit = (out: string): string[] => [
+    '--noEmit',
+    'false',
+    '--declaration',
+    '--rootDir',
+    'src',
+    '--outDir',
+    out
+];
+
+afterAll(() => {
+    for (const dir of outDirs) {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+describe('tsc', () => {
+    it('passes a project whose statements all type', async () => {
+        expect(await tsc('basic', [], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+
+    it("writes the database's types into the declarations, as queries.d.ts", async () => {
+        const out = outDir('module');
+        expect((await tsc('basic', emit(out), noDatabase)).output).toBe('');
+        const d = readFileSync(join(out, 'queries.d.ts'), 'utf8');
+        expect(d).toMatch(
+            /export declare function getUser\(id: number\): import\("tssql"\)\.Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}>/
+        );
+        expect(d).toMatch(/status: "draft" \| "published" \| "archived";/);
+        expect(d).toMatch(/latest_title: string \| null;\s*n: string;\s*body: string;/);
+        expect(d).toMatch(
+            /createUser: \(name: string, email: string \| null\) => import\("tssql"\)\.Query<\{\s*id: number;\s*\}>/
+        );
+    });
+
+    it('emits ES modules that import ./queries.js, for a build step to write', async () => {
+        const out = outDir('module');
+        expect((await tsc('basic', emit(out), noDatabase)).output).toBe('');
+        expect(readFileSync(join(out, 'main.js'), 'utf8')).toMatch(
+            /^import \{ createUser, getUser, listPosts, usersWithLatestPost \} from '\.\/queries\.js';$/m
+        );
+        expect(readFileSync(join(out, 'main.d.ts'), 'utf8')).toMatch(/from '\.\/queries\.js';/);
+        // TypeScript emits no JavaScript for a mapped file
+        expect(existsSync(join(out, 'queries.js'))).toBe(false);
+    });
+
+    it("refuses declarations in another module format than the .tssql file's (TS18125)", async () => {
+        const result = await tsc('basic', emit(outDir('commonjs')), noDatabase);
+        expect(result.output).toBe(
+            "src/queries.tssql(1,1): error TS18125: The content mapper '@tssql/mapper' returned virtual extension '.ts', whose module format does not match declaration output 'queries.d.ts'."
+        );
+    });
+
+    it("reports the database's errors at their place in the .tssql file", async () => {
+        const result = await tsc('sql-errors', [], noDatabase);
+        const file = 'src/bad.tssql';
+        expect(result.output.split('\n')).toEqual([
+            `${at('sql-errors', file, 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`,
+            `${at('sql-errors', file, 'bdy')}: error tssql1001: column "bdy" does not exist (when \`byTitle\` is falsy). Perhaps you meant to reference the column "posts.body".`,
+            `${at('sql-errors', file, 'flag} is null')}: error tssql1001: could not determine data type of parameter \${flag}`
+        ]);
+    });
+
+    it("reports TypeScript's errors: a value of the wrong type, a column that isn't there", async () => {
+        const result = await tsc('ts-errors', [], noDatabase);
+        expect(result.output.split('\n')).toEqual([
+            `${at('ts-errors', 'src/main.ts', 'nmae')}: error TS2339: Property 'nmae' does not exist on type '{ id: number; name: string; }'.`,
+            `${at('ts-errors', 'src/queries.tssql', 'email}`')}: error TS2345: Argument of type 'number' is not assignable to parameter of type 'string'.`
+        ]);
+    });
+
+    it('reports invalid options at their place in tsconfig.json', async () => {
+        const result = await tsc('bad-options', [], noDatabase);
+        expect(
+            result.output.split('\n').map(l => l.replace(/^tsconfig\.json\(\d+,\d+\): /, ''))
+        ).toEqual([
+            "error tssql1100: No file matches 'missing/*.sql'.",
+            `error tssql1100: 'driver' must be one of "pg", "postgres", "pglite".`,
+            `error tssql1100: 'sqlErrors' must be one of "diagnostics", "directives".`,
+            "error tssql1100: Unknown tssql option 'colour'. Known options: schema, databaseUrlEnv, driver, modules, maxVariants, sqlErrors."
+        ]);
+    });
+
+    it('says when there is nothing to type against', async () => {
+        const result = await tsc('no-db', [], noDatabase);
+        expect(result.output).toMatch(
+            /^src\/q\.tssql\(3,26\): error tssql1003: tssql has nothing to type this statement against/
+        );
+    });
+});
+
+describe('tsrs', () => {
+    it.each(['basic', 'sql-errors', 'ts-errors', 'mixed-errors/tsconfig.directives.json'])(
+        'runs the mapper as tsc does, for %s',
+        async project => {
+            const [byTsc, byTsrs] = await Promise.all([
+                tsc(project, [], noDatabase),
+                tsc(project, ['--fast'], noDatabase, tsrsBin)
+            ]);
+            expect(byTsrs).toEqual(byTsc);
+        }
+    );
+});
+
+describe('tsc, with one SQL error and one type error', () => {
+    const sqlError = `${at('mixed-errors', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
+    const typeError = `${at('mixed-errors', 'src/main.ts', 'views')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
+
+    it('prints only the SQL error with transform diagnostics, the default', async () => {
+        const result = await tsc('mixed-errors', [], noDatabase);
+        expect(result).toEqual({ code: 2, output: sqlError });
+    });
+
+    it('prints both with sqlErrors: "directives"', async () => {
+        const result = await tsc('mixed-errors/tsconfig.directives.json', [], noDatabase);
+        expect(result).toEqual({ code: 2, output: [typeError, sqlError].join('\n') });
+    });
+});
+
+describe('tsc, with a running database named by an environment variable', () => {
+    let pglite: PGlite;
+    let server: PGLiteSocketServer;
+
+    beforeAll(async () => {
+        pglite = await PGlite.create();
+        await pglite.exec(readFileSync(join(fixtures, 'basic', 'schema.sql'), 'utf8'));
+        server = new PGLiteSocketServer({ db: pglite, port: 0 });
+        await server.start();
+    });
+
+    afterAll(async () => {
+        await server.stop();
+        await pglite.close();
+    });
+
+    it('types the statements', async () => {
+        const out = outDir('module');
+        const url = `postgres://postgres@${server.getServerConn()}/postgres`;
+        const result = await tsc('live', emit(out), { TSSQL_TEST_DATABASE_URL: url });
+        expect(result.output).toBe('');
+        expect(readFileSync(join(out, 'q.d.ts'), 'utf8')).toMatch(
+            /name: string;\s*title: string \| null;\s*status: "draft" \| "published" \| "archived" \| null;/
+        );
+    });
+
+    it("says when it can't be reached", async () => {
+        const result = await tsc('live', [], {
+            TSSQL_TEST_DATABASE_URL: 'postgres://postgres@127.0.0.1:1/postgres'
+        });
+        expect(result.output).toMatch(/error tssql1004: Could not connect to the database/);
+    });
+});

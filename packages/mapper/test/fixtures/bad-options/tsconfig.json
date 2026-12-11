@@ -1,0 +1,18 @@
+{
+    "extends": "../tsconfig.base.json",
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "schema": [
+                    "../basic/schema.sql",
+                    "missing/*.sql"
+                ],
+                "driver": "mysql",
+                "sqlErrors": "loud",
+                "colour": "blue"
+            }
+        }
+    ],
+    "include": ["src"]
+}

@@ -1,0 +1,242 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
+import type { Driver } from '../source/config.ts';
+import { openPglite } from '../source/describe/pglite.ts';
+import { openPostgres } from '../source/describe/postgres.ts';
+import type { Describer } from '../source/describe/types.ts';
+import { PostgresTyper } from '../source/postgres/postgres-typer.ts';
+
+const schema = `
+    create type mood as enum ('happy', 'sad');
+    create domain email_address as text check (value like '%@%');
+    create table users (
+        id serial primary key,
+        name text not null,
+        email email_address,
+        moods mood[] not null default '{}',
+        created_at timestamptz not null default now()
+    );
+    create table posts (
+        id serial primary key,
+        author_id int not null references users(id),
+        title text not null,
+        body text,
+        views int8 not null default 0,
+        tags text[] not null default '{}'
+    );
+`;
+
+let db: Describer;
+const typers = new Map<Driver, PostgresTyper>();
+
+async function types(
+    text: string,
+    driver: Driver = 'pg'
+): Promise<{ row: Record<string, string>; params: string[] }> {
+    const typer = typers.get(driver) ?? new PostgresTyper(db, driver);
+    typers.set(driver, typer);
+    const result = await typer.statement(text);
+    if (!result.ok) {
+        throw new Error(`expected types, got: ${result.message}`);
+    }
+    return {
+        row: Object.fromEntries(result.columns.map(c => [c.name, c.type])),
+        params: result.params
+    };
+}
+
+const row = async (text: string, driver?: Driver): Promise<Record<string, string>> =>
+    (await types(text, driver)).row;
+const params = async (text: string): Promise<string[]> => (await types(text)).params;
+
+beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tssql-'));
+    writeFileSync(join(dir, 'schema.sql'), schema);
+    db = await openPglite([join(dir, 'schema.sql')], dir);
+});
+
+afterAll(() => db.close());
+
+describe('types', () => {
+    it("a table's columns, NOT NULL or not", async () => {
+        expect(await types('select id, name, email, created_at from users where id = $1')).toEqual({
+            row: { id: 'number', name: 'string', email: 'string | null', created_at: 'Date' },
+            params: ['number']
+        });
+    });
+
+    it('enums, domains and arrays', async () => {
+        expect(await row('select moods, email, tags from users, posts')).toEqual({
+            moods: 'string',
+            email: 'string | null',
+            tags: 'string[]'
+        });
+        // postgres.js parses arrays of every type, enums included
+        expect((await row('select moods from users', 'postgres')).moods).toBe(
+            '("happy" | "sad")[]'
+        );
+        expect((await row("select 'happy'::mood as m")).m).toBe('"happy" | "sad"');
+    });
+
+    it('what each driver makes of an int8', async () => {
+        expect((await row('select views from posts', 'pg')).views).toBe('string');
+        expect((await row('select views from posts', 'pglite')).views).toBe('number');
+        expect(await params('select id from posts where views > $1')).toEqual([
+            'number | bigint | string'
+        ]);
+    });
+
+    it('an error, where the database places it', async () => {
+        expect(await new PostgresTyper(db, 'pg').statement('select nmae from users')).toEqual({
+            ok: false,
+            message: 'column "nmae" does not exist',
+            position: 8,
+            hint: 'Perhaps you meant to reference the column "users.name".'
+        });
+    });
+});
+
+describe('nullability', () => {
+    it('the null side of an outer join', async () => {
+        expect(
+            await row(
+                'select u.id, u.name, p.title, p.id as post_id from users u left join posts p on p.author_id = u.id'
+            )
+        ).toEqual({
+            id: 'number',
+            name: 'string',
+            title: 'string | null',
+            post_id: 'number | null'
+        });
+        expect(
+            await row(
+                'select u.name, p.title from users u right join posts p on p.author_id = u.id'
+            )
+        ).toEqual({ name: 'string | null', title: 'string' });
+        expect(
+            (await row('select p.* from users u left join posts p on p.author_id = u.id')).title
+        ).toBe('string | null');
+    });
+
+    it('a strict test in WHERE rules the null side out', async () => {
+        expect(
+            await types(
+                'select u.id, p.title, p.body from users u left join posts p on p.author_id = u.id where p.title ilike $1'
+            )
+        ).toEqual({
+            row: { id: 'number', title: 'string', body: 'string | null' },
+            params: ['string']
+        });
+        expect((await row('select body from posts where body is not null')).body).toBe('string');
+    });
+
+    it('expressions', async () => {
+        expect(
+            await row(
+                "select count(*) as n, count(*)::int as m, coalesce(body, '') as b, max(views) as top, exists(select 1) as e, 1 as one, title || '!' as t from posts group by body, title"
+            )
+        ).toEqual({
+            n: 'string',
+            m: 'number',
+            b: 'string',
+            top: 'string | null',
+            e: 'boolean',
+            one: 'number',
+            t: 'string'
+        });
+    });
+
+    it("doesn't follow a CTE or a set operation", async () => {
+        expect((await row('with x as (select id from users) select id from x')).id).toBe(
+            'number | null'
+        );
+        expect((await row('select id from users union select id from posts')).id).toBe(
+            'number | null'
+        );
+    });
+
+    it('parameters that the statement lets be NULL', async () => {
+        expect(
+            await params('insert into users (name, email) values ($1, $2) returning id')
+        ).toEqual(['string', 'string | null']);
+        expect(await params('update users set email = $1, name = $2 where id = $3')).toEqual([
+            'string | null',
+            'string',
+            'number'
+        ]);
+        expect(
+            await params('select id from posts where ($1::int is null or author_id = $1)')
+        ).toEqual(['number | null']);
+        expect(await params('select id from posts where body is not distinct from $1')).toEqual([
+            'string | null'
+        ]);
+    });
+});
+
+describe('a running Postgres, through postgres.js', () => {
+    let server: PGLiteSocketServer;
+    let pglite: PGlite;
+    let live: Describer;
+
+    beforeAll(async () => {
+        pglite = await PGlite.create();
+        await pglite.exec(schema);
+        server = new PGLiteSocketServer({ db: pglite, port: 0 });
+        await server.start();
+        live = await openPostgres(`postgres://postgres@${server.getServerConn()}/postgres`);
+    });
+
+    afterAll(async () => {
+        await live.close();
+        await server.stop();
+        await pglite.close();
+    });
+
+    it('describes like PGlite does', async () => {
+        const typer = new PostgresTyper(live, 'postgres');
+        expect(
+            await typer.statement(
+                'select u.id, p.title, u.moods from users u left join posts p on p.author_id = u.id where u.id = $1'
+            )
+        ).toEqual({
+            ok: true,
+            columns: [
+                { name: 'id', type: 'number' },
+                { name: 'title', type: 'string | null' },
+                { name: 'moods', type: '("happy" | "sad")[]' }
+            ],
+            params: ['number']
+        });
+        expect(await typer.statement('select nmae from users')).toMatchObject({
+            ok: false,
+            position: 8
+        });
+    });
+
+    it('rejects for a lost connection, rather than call the statement invalid', async () => {
+        const db = await PGlite.create();
+        const lost = new PGLiteSocketServer({ db, port: 0 });
+        await lost.start();
+        const describer = await openPostgres(
+            `postgres://postgres@${lost.getServerConn()}/postgres`
+        );
+        await lost.stop();
+        await db.close();
+        const typer = new PostgresTyper(describer, 'postgres');
+        // ECONNRESET, or ECONNREFUSED on reconnecting, by the timing
+        await expect(typer.statement('select 1 as one')).rejects.toBeInstanceOf(Error);
+        // Not cached as the statement's answer: it's asked again
+        await expect(typer.statement('select 1 as one')).rejects.toBeInstanceOf(Error);
+        await describer.close().catch(() => undefined);
+    });
+
+    it("says when the database can't be reached", async () => {
+        await expect(openPostgres('postgres://postgres@127.0.0.1:1/postgres')).rejects.toThrow(
+            /Could not connect to the database/
+        );
+    });
+});

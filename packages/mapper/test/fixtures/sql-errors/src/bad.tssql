@@ -1,0 +1,9 @@
+import { sql } from "tssql";
+
+export const typo = (id: number) => sql`select id, nmae from users where id = ${id}`;
+
+export function search(byTitle: boolean, q: string) {
+  return sql`select id from posts where ${byTitle ? sql`title = ${q}` : sql`bdy = ${q}`}`;
+}
+
+export const untyped = (flag: boolean) => sql`select ${flag} is null as x`;
