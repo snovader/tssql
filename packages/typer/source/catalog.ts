@@ -41,7 +41,11 @@ export const OID = {
     timestamptz: 1184,
     interval: 1186,
     timetz: 1266,
+    inet: 869,
+    cidr: 650,
+    macaddr: 829,
     bit: 1560,
+    varbit: 1562,
     numeric: 1700,
     record: 2249,
     cstring: 2275,
@@ -126,6 +130,8 @@ export interface Operator {
     right: number;
     result: number;
     code: string;
+    /** An operator of the schema's own: what its function returns is not followed. */
+    user?: boolean;
 }
 
 export interface Column {
@@ -137,12 +143,18 @@ export interface Column {
     identity?: boolean;
     /** GENERATED ALWAYS AS IDENTITY: INSERT takes no value for it but with OVERRIDING SYSTEM VALUE. */
     identityAlways?: boolean;
+    /** NOT NULL only because its generation expression never is: no constraint says so. */
+    derivedNotNull?: boolean;
+    /** The name of the column's NOT NULL constraint, which DROP CONSTRAINT may name. */
+    notNullName?: string;
 }
 
 export interface Key {
     name: string;
     columns: string[];
     primary: boolean;
+    /** A unique index that is no constraint: ON CONFLICT ON CONSTRAINT cannot name it. */
+    index?: boolean;
 }
 
 export interface ForeignKey {
@@ -167,6 +179,10 @@ export interface Relation {
      * for Postgres to answer.
      */
     untyped?: string;
+    /** Tables that inherit from this one, or are its partitions: its ALTERs reach them. */
+    children?: Relation[];
+    /** A view's query, and the search_path it was created under, to see what it depends on. */
+    definition?: { query: unknown; aliases: string[]; searchPath: string[] };
 }
 
 export interface Warning {
@@ -321,12 +337,19 @@ function loadBuiltins(): Builtins {
 
 export class StaticCatalog {
     readonly postgresVersion: string;
-    readonly casts: Map<number, Map<number, string>>;
-    readonly operators: Map<string, Operator[]>;
+    /** pg_cast: source type, target type, context. Replaced, never changed, when the schema adds one. */
+    casts: Map<number, Map<number, string>>;
+    /** pg_operator by name. Replaced, never changed, when the schema adds one. */
+    operators: Map<string, Operator[]>;
     readonly relations = new Map<string, Relation>();
     readonly schemas = new Set(['public', 'pg_catalog']);
     readonly extensions = new Set<string>();
     readonly warnings: Warning[] = [];
+    /**
+     * Why the schema files cannot be followed to the end (a DO block that runs DDL): statements
+     * are then not typed statically, because the catalog may be wrong.
+     */
+    unfollowed: string | undefined;
     searchPath = ['public'];
     /** The session's search_path while a SET LOCAL holds; restored at the transaction's end. */
     sessionPath: string[] | undefined;
@@ -475,21 +498,131 @@ export class StaticCatalog {
         return true;
     }
 
-    renameType(schema: string, name: string, to: string): void {
+    /** Renames a type, or moves it to another schema; its OID, and so its columns, stay. */
+    renameType(
+        schema: string,
+        name: string,
+        to: string,
+        toSchema = schema
+    ): boolean {
         const oid = this.#typeNames.get(`${schema}.${name}`);
         const t = oid === undefined ? undefined : this.#types.get(oid);
         if (oid === undefined || t === undefined) {
-            return;
+            return false;
         }
         const arr = this.#types.get(t.array);
         t.name = to;
+        t.schema = toSchema;
         if (arr !== undefined) {
             arr.name = `_${to}`;
+            arr.schema = toSchema;
         }
         this.#typeNames.delete(`${schema}.${name}`);
         this.#typeNames.delete(`${schema}._${name}`);
-        this.#typeNames.set(`${schema}.${to}`, oid);
-        this.#typeNames.set(`${schema}._${to}`, t.array);
+        this.#typeNames.set(`${toSchema}.${to}`, oid);
+        this.#typeNames.set(`${toSchema}._${to}`, t.array);
+        return true;
+    }
+
+    /** The types the schema files made, array types left out. */
+    userTypes(): PgType[] {
+        return [...this.#types.values()].filter(
+            t => !(t.category === 'A' && t.elem !== 0)
+        );
+    }
+
+    /** The functions the schema files made. */
+    userProcs(): Proc[] {
+        return [...this.#procs.values()].flat();
+    }
+
+    /** Drops the schema files' functions that match. */
+    removeProcs(match: (p: Proc) => boolean): void {
+        for (const [name, list] of this.#procs) {
+            this.#procs.set(
+                name,
+                list.filter(p => !match(p))
+            );
+        }
+    }
+
+    /** CREATE OPERATOR: the built-in operators are shared, so the map is copied. */
+    addOperator(op: Operator): void {
+        const operators = new Map(this.operators);
+        operators.set(op.name, [op, ...(operators.get(op.name) ?? [])]);
+        this.operators = operators;
+    }
+
+    /** CREATE CAST. */
+    addCast(source: number, target: number, context: string): void {
+        const casts = new Map(this.casts);
+        casts.set(source, new Map(casts.get(source)).set(target, context));
+        this.casts = casts;
+    }
+
+    /** The schema files' function of exactly these argument types. */
+    findProc(schema: string, name: string, args: number[]): Proc | undefined {
+        return (this.#procs.get(name) ?? []).find(
+            p => p.schema === schema && sameArgs(p.args, args)
+        );
+    }
+
+    /**
+     * The catalog as it stands, to come back to: what a ROLLBACK in a schema file undoes. The
+     * returned function restores it, and may be called more than once.
+     */
+    snapshot(): () => void {
+        const take = (): {
+            relations: Map<string, Relation>;
+            schemas: Set<string>;
+            extensions: Set<string>;
+            types: Map<number, PgType>;
+            typeNames: Map<string, number>;
+            procs: Map<string, Proc[]>;
+            nextOid: number;
+            searchPath: string[];
+            sessionPath: string[] | undefined;
+        } =>
+            // One clone of everything, so that what relations and types share stays shared.
+            structuredClone({
+                relations: this.relations,
+                schemas: this.schemas,
+                extensions: this.extensions,
+                types: this.#types,
+                typeNames: this.#typeNames,
+                procs: this.#procs,
+                nextOid: this.#nextOid,
+                searchPath: this.searchPath,
+                sessionPath: this.sessionPath
+            });
+        const refill = <K, V>(into: Map<K, V>, from: Map<K, V>): void => {
+            into.clear();
+            for (const [k, v] of from) {
+                into.set(k, v);
+            }
+        };
+        const saved = take();
+        const { operators, casts } = this;
+        return () => {
+            this.operators = operators;
+            this.casts = casts;
+            const state = structuredClone(saved);
+            refill(this.relations, state.relations);
+            refill(this.#types, state.types);
+            refill(this.#typeNames, state.typeNames);
+            refill(this.#procs, state.procs);
+            this.schemas.clear();
+            for (const name of state.schemas) {
+                this.schemas.add(name);
+            }
+            this.extensions.clear();
+            for (const name of state.extensions) {
+                this.extensions.add(name);
+            }
+            this.#nextOid = state.nextOid;
+            this.searchPath = state.searchPath;
+            this.sessionPath = state.sessionPath;
+        };
     }
 
     /** The functions a call may mean: the schema's own on the search path, then pg_catalog's. */
@@ -531,7 +664,8 @@ export class StaticCatalog {
         if (schema !== undefined) {
             return this.relations.get(`${schema}.${name}`);
         }
-        for (const s of this.searchPath) {
+        // Temporary tables come first, as pg_temp does on every search path.
+        for (const s of ['pg_temp', ...this.searchPath]) {
             const r = this.relations.get(`${s}.${name}`);
             if (r !== undefined) {
                 return r;

@@ -220,7 +220,8 @@ export function expandArgs(
 ): number[] | undefined {
     if (variadic !== 0) {
         const fixed = args.slice(0, -1);
-        if (n < fixed.length) {
+        if (n < args.length) {
+            // A VARIADIC parameter takes at least one argument.
             return undefined;
         }
         // VARIADIC "any" takes anything; otherwise each extra argument is the element type.
@@ -267,6 +268,20 @@ export function selectCandidate<S>(
     );
     if (exact.length === 1 && exact[0] !== undefined) {
         return exact[0];
+    }
+    if (binaryOperator) {
+        // binary_oper_exact: a domain is looked through to its base type.
+        const based = probe.map(t => cat.baseType(t));
+        const viaBase = candidates.filter(c =>
+            c.args.every((a, i) => a === based[i])
+        );
+        if (
+            based.some((t, i) => t !== probe[i]) &&
+            viaBase.length === 1 &&
+            viaBase[0] !== undefined
+        ) {
+            return viaBase[0];
+        }
     }
 
     let list = candidates.filter(

@@ -20,10 +20,11 @@ import {
 import {
     OID,
     type Column,
+    type PgType,
     type Relation,
     type StaticCatalog
 } from './catalog.ts';
-import { resolveTypeName, Inferrer } from './infer.ts';
+import { displayType, resolveTypeName, Inferrer } from './infer.ts';
 
 /** A schema file Postgres would refuse, or one the static catalog cannot follow. */
 export class SchemaError extends Error {
@@ -56,9 +57,38 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
             at === undefined ? undefined : at + 1
         );
     }
+    // What a ROLLBACK undoes: everything since the file began or last committed, because a file
+    // is run as one implicit transaction. Snapshots are only taken in a file that rolls back.
+    const transaction = (stmt: Node | undefined): string | undefined =>
+        get(stmt, 'TransactionStmt')?.kind;
+    const rollsBack = stmts.some(s =>
+        ['TRANS_STMT_ROLLBACK', 'TRANS_STMT_ROLLBACK_TO'].includes(
+            transaction(s.stmt) ?? ''
+        )
+    );
+    let base = rollsBack ? cat.snapshot() : undefined;
+    let savepoints: Array<[string, () => void]> = [];
     for (const s of stmts) {
         try {
             apply(cat, s.stmt);
+            const kind = rollsBack ? transaction(s.stmt) : undefined;
+            const name = get(s.stmt, 'TransactionStmt')?.savepoint_name ?? '';
+            if (kind === 'TRANS_STMT_COMMIT') {
+                base = cat.snapshot();
+                savepoints = [];
+            } else if (kind === 'TRANS_STMT_ROLLBACK') {
+                base?.();
+                savepoints = [];
+            } else if (kind === 'TRANS_STMT_SAVEPOINT') {
+                savepoints.push([name, cat.snapshot()]);
+            } else if (kind === 'TRANS_STMT_ROLLBACK_TO') {
+                const at = savepoints.findLastIndex(([n]) => n === name);
+                if (at === -1) {
+                    throw new SqlError(`savepoint "${name}" does not exist`);
+                }
+                savepoints[at]?.[1]();
+                savepoints = savepoints.slice(0, at + 1);
+            }
         } catch (e) {
             if (e instanceof GiveUp) {
                 cat.warnings.push({
@@ -88,7 +118,10 @@ function qualified(
     rv: Body<'RangeVar'> | undefined
 ): { schema: string; name: string } {
     return {
-        schema: rv?.schemaname ?? cat.creationSchema,
+        schema:
+            rv?.schemaname ??
+            // A temporary table or view lives in the session's temporary schema.
+            (rv?.relpersistence === 't' ? 'pg_temp' : cat.creationSchema),
         name: rv?.relname ?? ''
     };
 }
@@ -151,8 +184,7 @@ const ignored = new Set([
     'ClusterStmt',
     'VacuumStmt',
     'RefreshMatViewStmt',
-    'CreatePublicationStmt',
-    'AlterDomainStmt'
+    'CreatePublicationStmt'
 ]);
 
 /** SET search_path: a session's for good, a SET LOCAL's until the transaction ends. */
@@ -206,6 +238,12 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         setSearchPath(cat, set[0], set[1]);
         return;
     }
+    if (config?.intoClause !== undefined) {
+        // SELECT ... INTO makes a table, as CREATE TABLE AS does.
+        const { intoClause, ...query } = config;
+        createTableAs(cat, { into: intoClause, query: { SelectStmt: query } });
+        return;
+    }
     const kind = kindOf(stmt);
     if (kind !== undefined && ignored.has(kind)) {
         return;
@@ -215,10 +253,28 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         return;
     }
     if ('CreateSchemaStmt' in b) {
-        cat.schemas.add(b.CreateSchemaStmt.schemaname ?? '');
-        for (const e of b.CreateSchemaStmt.schemaElts ?? []) {
-            apply(cat, e);
+        const name = b.CreateSchemaStmt.schemaname ?? '';
+        if (cat.schemas.has(name)) {
+            if (b.CreateSchemaStmt.if_not_exists === true) {
+                return;
+            }
+            throw new SqlError(`schema "${name}" already exists`);
         }
+        cat.schemas.add(name);
+        // The statement's elements are created in the new schema.
+        const path = cat.searchPath;
+        cat.searchPath = [name, ...path];
+        try {
+            for (const e of b.CreateSchemaStmt.schemaElts ?? []) {
+                apply(cat, e);
+            }
+        } finally {
+            cat.searchPath = path;
+        }
+    } else if ('AlterDomainStmt' in b) {
+        alterDomain(cat, b.AlterDomainStmt);
+    } else if ('AlterObjectSchemaStmt' in b) {
+        setSchema(cat, b.AlterObjectSchemaStmt);
     } else if ('VariableSetStmt' in b) {
         const v = b.VariableSetStmt;
         if (v.name === 'search_path' && v.kind === 'VAR_SET_VALUE') {
@@ -259,6 +315,7 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         });
     } else if ('CreateEnumStmt' in b) {
         const { schema, name } = namesOf(cat, b.CreateEnumStmt.typeName);
+        newTypeName(cat, schema, name);
         cat.addType({
             name,
             schema,
@@ -277,6 +334,7 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         const notNull = (d.constraints ?? []).some(
             c => get(c, 'Constraint')?.contype === 'CONSTR_NOTNULL'
         );
+        newTypeName(cat, schema, name);
         const category = cat.type(cat.baseType(base))?.category ?? 'U';
         cat.addType({
             name,
@@ -292,6 +350,7 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         const columns = (b.CompositeTypeStmt.coldeflist ?? []).map(
             d => columnDef(cat, get(d, 'ColumnDef') ?? {}).column
         );
+        newTypeName(cat, schema, name);
         cat.addType({
             name,
             schema,
@@ -316,22 +375,59 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     } else if ('ViewStmt' in b) {
         const v = b.ViewStmt;
         const { schema, name } = qualified(cat, v.view);
-        if (cat.relations.has(`${schema}.${name}`) && v.replace !== true) {
+        const existing = cat.relations.get(`${schema}.${name}`);
+        if (existing !== undefined && v.replace !== true) {
             throw new SqlError(`relation "${name}" already exists`);
+        }
+        if (existing !== undefined && existing.kind !== 'view') {
+            throw new SqlError(`"${name}" is not a view`);
         }
         if (kindOf(v.query) !== 'SelectStmt') {
             throw new GiveUp(`view ${name}: not a SELECT`);
         }
-        defineView(cat, schema, name, 'view', v.query, strs(v.aliases));
+        defineView(
+            cat,
+            schema,
+            name,
+            'view',
+            v.query,
+            strs(v.aliases),
+            existing
+        );
     } else if ('CreateTableAsStmt' in b) {
         createTableAs(cat, b.CreateTableAsStmt);
     } else if ('CreateFunctionStmt' in b) {
         createFunction(cat, b.CreateFunctionStmt);
+    } else if ('DefineStmt' in b) {
+        define(cat, b.DefineStmt);
+    } else if ('CreateCastStmt' in b) {
+        const c = b.CreateCastStmt;
+        const context = {
+            COERCION_IMPLICIT: 'i',
+            COERCION_ASSIGNMENT: 'a',
+            COERCION_PLPGSQL: 'a',
+            COERCION_EXPLICIT: 'e'
+        }[c.context ?? 'COERCION_EXPLICIT'];
+        cat.addCast(
+            resolveTypeName(cat, c.sourcetype),
+            resolveTypeName(cat, c.targettype),
+            context ?? 'e'
+        );
     } else if ('DoStmt' in b) {
-        cat.warnings.push({
-            message:
-                'a DO block: whatever DDL it runs is invisible to the static catalog'
-        });
+        const body = (b.DoStmt.args ?? [])
+            .map(a => get(a, 'DefElem'))
+            .find(d => d?.defname === 'as');
+        const code = get(body?.arg, 'String')?.sval ?? '';
+        // A block that only reads or writes rows changes nothing the typer reads. One that may
+        // run DDL leaves the catalog in a state the static typer cannot know.
+        if (/\b(?:create|alter|drop|execute|rename)\b/iu.test(code)) {
+            const message =
+                'a DO block runs DDL that the static catalog cannot follow';
+            cat.unfollowed ??= message;
+            cat.warnings.push({
+                message: `${message}; statements are not typed statically`
+            });
+        }
     } else {
         cat.warnings.push({ message: `${kind} is not modelled` });
     }
@@ -376,6 +472,7 @@ function createRange(cat: StaticCatalog, r: Body<'CreateRangeStmt'>): void {
     if (subtype === undefined) {
         throw new SqlError('type attribute "subtype" is required');
     }
+    newTypeName(cat, schema, name);
     const range = cat.addType({
         name,
         schema,
@@ -435,12 +532,202 @@ function uniqueIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
         rel.keys.push({
             name: ix.idxname ?? `${rel.name}_${cols.join('_')}_idx`,
             columns: cols,
-            primary: false
+            primary: false,
+            index: true
         });
     }
 }
 
-function createTableAs(cat: StaticCatalog, c: Body<'CreateTableAsStmt'>): void {
+/** CREATE AGGREGATE and CREATE OPERATOR, as far as a statement's types need them. */
+function define(cat: StaticCatalog, d: Body<'DefineStmt'>): void {
+    const { schema, name } = namesOf(cat, d.defnames);
+    const options = new Map(
+        (d.definition ?? []).map(o => {
+            const def = get(o, 'DefElem');
+            return [def?.defname ?? '', get(def?.arg, 'TypeName')] as const;
+        })
+    );
+    const procNamed = (
+        option: string,
+        args: number[]
+    ): { ret: number } | undefined => {
+        const names = strs(options.get(option)?.names);
+        return cat
+            .procs(names)
+            .find(
+                p =>
+                    p.args.length === args.length &&
+                    p.args.every((a, i) => a === args[i])
+            );
+    };
+    if (d.kind === 'OBJECT_AGGREGATE') {
+        const params = get(d.args?.[0], 'List')?.items;
+        const ordered = get(d.args?.[1], 'Integer')?.ival;
+        const stype = options.get('stype');
+        if (
+            params === undefined ||
+            stype === undefined ||
+            (ordered !== undefined && ordered !== -1)
+        ) {
+            throw new GiveUp(`aggregate ${name}: its form is not modelled`);
+        }
+        const args = params.map(p =>
+            resolveTypeName(cat, get(p, 'FunctionParameter')?.argType)
+        );
+        const state = resolveTypeName(cat, stype);
+        let ret = state;
+        if (options.has('finalfunc')) {
+            const final = procNamed('finalfunc', [state]);
+            if (final === undefined) {
+                throw new GiveUp(
+                    `aggregate ${name}: its final function is not followed`
+                );
+            }
+            ret = final.ret;
+        }
+        cat.addProc(
+            {
+                name,
+                schema,
+                args,
+                ret,
+                retset: false,
+                strict: false,
+                kind: 'a',
+                variadic: 0,
+                ndefaults: 0,
+                ndirect: 0
+            },
+            true
+        );
+    } else if (d.kind === 'OBJECT_OPERATOR') {
+        const side = (option: string): number | undefined => {
+            const tn = options.get(option);
+            return tn === undefined ? undefined : resolveTypeName(cat, tn);
+        };
+        const left = side('leftarg');
+        const right = side('rightarg');
+        const option = options.has('function') ? 'function' : 'procedure';
+        const fn =
+            right === undefined
+                ? undefined
+                : procNamed(
+                      option,
+                      left === undefined ? [right] : [left, right]
+                  );
+        if (right === undefined || fn === undefined) {
+            throw new GiveUp(`operator ${name}: its function is not followed`);
+        }
+        cat.addOperator({
+            name,
+            kind: left === undefined ? 'l' : 'b',
+            left: left ?? 0,
+            right,
+            result: fn.ret,
+            code: strs(options.get(option)?.names).at(-1) ?? '',
+            user: true
+        });
+    } else {
+        cat.warnings.push({ message: `CREATE ${d.kind} is not modelled` });
+    }
+}
+
+/** ALTER DOMAIN: what changes whether a value of the domain can be NULL. */
+function alterDomain(cat: StaticCatalog, a: Body<'AlterDomainStmt'>): void {
+    const names = strs(a.typeName);
+    const oid = cat.lookupType(names);
+    const t = oid === undefined ? undefined : cat.type(oid);
+    if (t === undefined || t.kind !== 'd') {
+        if (a.missing_ok === true) {
+            return;
+        }
+        throw new SqlError(`type "${names.join('.')}" does not exist`);
+    }
+    const constraint = get(a.def, 'Constraint');
+    if (a.subtype === 'N') {
+        // DROP NOT NULL; 'O' is SET NOT NULL.
+        t.notNull = false;
+    } else if (a.subtype === 'O') {
+        t.notNull = true;
+    } else if (a.subtype === 'C' && constraint?.contype === 'CONSTR_NOTNULL') {
+        t.notNull = true;
+    } else if (a.subtype === 'X') {
+        // The dropped constraint may be the NOT NULL one: its name is not followed.
+        t.notNull = false;
+    }
+}
+
+/** ALTER ... SET SCHEMA for tables, views and types. */
+function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
+    const to = a.newschema ?? '';
+    if (!cat.schemas.has(to)) {
+        throw new SqlError(`schema "${to}" does not exist`);
+    }
+    switch (a.objectType) {
+        case 'OBJECT_TABLE':
+        case 'OBJECT_VIEW':
+        case 'OBJECT_MATVIEW': {
+            const rel =
+                a.missing_ok === true
+                    ? findRelationIfAny(cat, a.relation)
+                    : findRelation(cat, a.relation);
+            if (rel === undefined) {
+                return;
+            }
+            if (cat.relations.has(`${to}.${rel.name}`)) {
+                throw new SqlError(
+                    `relation "${rel.name}" already exists in schema "${to}"`
+                );
+            }
+            const old = `${rel.schema}.${rel.name}`;
+            cat.relations.delete(old);
+            for (const v of cat.relations.values()) {
+                v.dependsOn = v.dependsOn.map(d =>
+                    d === old ? `${to}.${rel.name}` : d
+                );
+            }
+            cat.renameType(rel.schema, rel.name, rel.name, to);
+            rel.schema = to;
+            cat.relations.set(`${to}.${rel.name}`, rel);
+            return;
+        }
+        case 'OBJECT_TYPE':
+        case 'OBJECT_DOMAIN': {
+            const names = strs(
+                get(a.object, 'List')?.items ?? get(a.object, 'TypeName')?.names
+            );
+            const oid = cat.lookupType(names);
+            const t = oid === undefined ? undefined : cat.type(oid);
+            if (t === undefined) {
+                if (a.missing_ok === true) {
+                    return;
+                }
+                throw new SqlError(`type "${names.join('.')}" does not exist`);
+            }
+            cat.renameType(t.schema, t.name, t.name, to);
+            return;
+        }
+        default:
+            cat.warnings.push({
+                message: `ALTER ${a.objectType} SET SCHEMA is not modelled`
+            });
+    }
+}
+
+/** A new type's name must be free: a table's row type takes its name too. */
+function newTypeName(cat: StaticCatalog, schema: string, name: string): void {
+    if (cat.lookupType([schema, name]) !== undefined) {
+        throw new SqlError(`type "${name}" already exists`);
+    }
+}
+
+function createTableAs(
+    cat: StaticCatalog,
+    c: Pick<
+        Body<'CreateTableAsStmt'>,
+        'into' | 'query' | 'if_not_exists' | 'objtype'
+    >
+): void {
     const { schema, name } = qualified(cat, c.into?.rel);
     if (cat.relations.has(`${schema}.${name}`)) {
         if (c.if_not_exists === true) {
@@ -481,6 +768,7 @@ function inferGenerated(cat: StaticCatalog, rel: Relation): void {
         try {
             if (!new Inferrer(cat).rowExpression(rel, expr).nullable) {
                 c.notNull = true;
+                c.derivedNotNull = true;
             }
         } catch {
             // Not followed: the column stays nullable.
@@ -492,32 +780,50 @@ interface ColumnDefinition {
     column: Column;
     primary: boolean;
     unique: boolean;
-    fk?: { table: string; refColumns: string[] };
+    fk?: { table: string; refColumns: string[]; target?: Body<'RangeVar'> };
+    /** CHECK expressions, to be checked once the table's columns are known. */
+    checks: Node[];
 }
 
-function columnDef(cat: StaticCatalog, d: Body<'ColumnDef'>): ColumnDefinition {
-    const type = resolveTypeName(cat, d.typeName);
+/**
+ * A column definition. With `existing`, the entry of a partition or a typed table, which has no
+ * type of its own and only adds constraints to a column the table already has.
+ */
+function columnDef(
+    cat: StaticCatalog,
+    d: Body<'ColumnDef'>,
+    existing?: Column
+): ColumnDefinition {
     const typeNames = strs(d.typeName?.names);
     const isSerial =
         typeNames.length === 1 &&
         /^(small|big)?serial[248]?$/u.test(typeNames[0] ?? '');
-    const column: Column = {
+    const column: Column = existing ?? {
         name: d.colname ?? '',
-        type,
+        type: resolveTypeName(cat, d.typeName),
         notNull: d.is_not_null === true || isSerial,
         hasDefault: isSerial || d.raw_default !== undefined
     };
     let primary = false;
     let unique = false;
-    let fk: { table: string; refColumns: string[] } | undefined;
+    let fk: ColumnDefinition['fk'];
+    const checks: Node[] = [];
     for (const c of d.constraints ?? []) {
         const con = get(c, 'Constraint');
         switch (con?.contype) {
             case 'CONSTR_NOTNULL':
                 column.notNull = true;
+                if (con.conname !== undefined) {
+                    column.notNullName = con.conname;
+                }
                 break;
             case 'CONSTR_NULL':
                 column.notNull = false;
+                break;
+            case 'CONSTR_CHECK':
+                if (con.raw_expr !== undefined) {
+                    checks.push(con.raw_expr);
+                }
                 break;
             case 'CONSTR_PRIMARY':
                 primary = true;
@@ -546,14 +852,122 @@ function columnDef(cat: StaticCatalog, d: Body<'ColumnDef'>): ColumnDefinition {
             case 'CONSTR_FOREIGN':
                 fk = {
                     table: con.pktable?.relname ?? '',
-                    refColumns: strs(con.pk_attrs)
+                    refColumns: strs(con.pk_attrs),
+                    ...(con.pktable && { target: con.pktable })
                 };
                 break;
             default:
                 break;
         }
     }
-    return { column, primary, unique, ...(fk && { fk }) };
+    return { column, primary, unique, checks, ...(fk && { fk }) };
+}
+
+/** Every node of a parse tree, depth first. */
+function* walk(n: unknown): Iterable<Record<string, unknown>> {
+    if (Array.isArray(n)) {
+        for (const x of n) {
+            yield* walk(x);
+        }
+    } else if (typeof n === 'object' && n !== null) {
+        yield n as Record<string, unknown>;
+        for (const v of Object.values(n)) {
+            yield* walk(v);
+        }
+    }
+}
+
+/** What Postgres checks of a table's CHECK and generation expressions when it is created. */
+function checkExpressions(
+    cat: StaticCatalog,
+    rel: Relation,
+    checks: Node[]
+): void {
+    for (const expr of checks) {
+        let type;
+        try {
+            type = new Inferrer(cat).rowExpression(rel, expr).type;
+        } catch {
+            // Not followed, or an error of the typer's own: only the type is checked here.
+            continue;
+        }
+        if (type !== OID.bool && type !== OID.unknown) {
+            throw new SqlError(
+                `argument of CHECK must be type boolean, not type ${displayType(cat, type)}`
+            );
+        }
+    }
+    const generated = new Set(
+        rel.columns.filter(c => c.generated !== undefined).map(c => c.name)
+    );
+    for (const c of rel.columns) {
+        for (const node of walk(generatedExprs.get(c))) {
+            const ref = (node as Node as { ColumnRef?: Body<'ColumnRef'> })
+                .ColumnRef;
+            const name = strs(ref?.fields).at(-1);
+            if (name !== undefined && generated.has(name)) {
+                throw new SqlError(
+                    `cannot use generated column "${name}" in column generation expression`,
+                    ref?.location
+                );
+            }
+        }
+    }
+}
+
+/** The names of the NOT NULL constraints Postgres makes, for DROP CONSTRAINT to find. */
+function nameNotNulls(rel: Relation): void {
+    for (const c of rel.columns) {
+        if (c.notNull) {
+            c.notNullName ??= `${rel.name}_${c.name}_not_null`;
+        } else {
+            delete c.notNullName;
+        }
+    }
+}
+
+/** A foreign key needs its table, and a primary key or unique constraint on the columns named. */
+function checkForeignKey(
+    cat: StaticCatalog,
+    rel: Relation,
+    target: Body<'RangeVar'> | undefined,
+    refColumns: string[]
+): void {
+    if (target === undefined) {
+        return;
+    }
+    const self =
+        target.relname === rel.name &&
+        (target.schemaname === undefined || target.schemaname === rel.schema);
+    const to = self ? rel : findRelation(cat, target);
+    if (refColumns.length === 0) {
+        if (!to.keys.some(k => k.primary)) {
+            throw new SqlError(
+                `there is no primary key for referenced table "${to.name}"`
+            );
+        }
+        return;
+    }
+    for (const n of refColumns) {
+        if (!to.columns.some(c => c.name === n)) {
+            throw new SqlError(
+                `column "${n}" referenced in foreign key constraint does not exist`
+            );
+        }
+    }
+    const wanted = new Set(refColumns);
+    if (
+        to.kind === 'table' &&
+        !to.keys.some(
+            k =>
+                k.columns.length === wanted.size &&
+                k.columns.every(c => wanted.has(c))
+        )
+    ) {
+        throw new SqlError(
+            `there is no unique constraint matching given keys for referenced table "${to.name}"`
+        );
+    }
 }
 
 function addColumnKeys(rel: Relation, def: ColumnDefinition): void {
@@ -576,7 +990,8 @@ function addColumnKeys(rel: Relation, def: ColumnDefinition): void {
         rel.foreignKeys.push({
             name: `${rel.name}_${column.name}_fkey`,
             columns: [column.name],
-            ...fk
+            table: fk.table,
+            refColumns: fk.refColumns
         });
     }
 }
@@ -590,6 +1005,7 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         }
         throw new SqlError(`relation "${name}" already exists`);
     }
+    newTypeName(cat, schema, name);
     const rel: Relation = {
         schema,
         name,
@@ -600,10 +1016,17 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         dependsOn: []
     };
     // INHERITS and PARTITION OF start from the parent's columns; OF from a composite type's.
+    const parents: Relation[] = [];
     for (const parent of b.inhRelations ?? []) {
         const p = findRelation(cat, get(parent, 'RangeVar'));
+        parents.push(p);
         for (const c of p.columns) {
-            rel.columns.push({ ...c });
+            const merged = rel.columns.find(x => x.name === c.name);
+            if (merged === undefined) {
+                rel.columns.push({ ...c });
+            } else {
+                merged.notNull ||= c.notNull;
+            }
         }
         if (b.partbound !== undefined) {
             rel.keys.push(...structuredClone(p.keys));
@@ -615,38 +1038,124 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             rel.columns.push({ ...c, notNull: false });
         }
     }
+    const inherited = new Set(rel.columns.map(c => c.name));
+    const checks: Node[] = [];
+    const foreign: Array<[Body<'RangeVar'> | undefined, string[]]> = [];
     for (const elt of b.tableElts ?? []) {
         if ('ColumnDef' in elt) {
-            const def = columnDef(cat, elt.ColumnDef);
-            const existing = rel.columns.find(c => c.name === def.column.name);
+            const colname = elt.ColumnDef.colname ?? '';
+            const existing = rel.columns.find(c => c.name === colname);
+            if (existing !== undefined && !inherited.has(colname)) {
+                throw new SqlError(
+                    `column "${colname}" specified more than once`,
+                    elt.ColumnDef.location
+                );
+            }
+            if (
+                existing === undefined &&
+                elt.ColumnDef.typeName === undefined
+            ) {
+                throw new SqlError(`column "${colname}" does not exist`);
+            }
+            // In a partition or a typed table, and over an inherited column, an entry only adds
+            // constraints.
+            const def = columnDef(
+                cat,
+                elt.ColumnDef,
+                existing !== undefined && elt.ColumnDef.typeName === undefined
+                    ? existing
+                    : undefined
+            );
             if (existing === undefined) {
                 rel.columns.push(def.column);
-            } else if (def.column.notNull) {
-                // In a partition, a column entry only adds constraints.
+            } else if (def.column !== existing && def.column.notNull) {
                 existing.notNull = true;
             }
             addColumnKeys(rel, def);
+            checks.push(...def.checks);
+            if (def.fk !== undefined) {
+                foreign.push([def.fk.target, def.fk.refColumns]);
+            }
         } else if ('Constraint' in elt) {
-            tableConstraint(rel, elt.Constraint);
+            const c = elt.Constraint;
+            tableConstraint(rel, c);
+            if (c.contype === 'CONSTR_CHECK' && c.raw_expr !== undefined) {
+                checks.push(c.raw_expr);
+            } else if (c.contype === 'CONSTR_FOREIGN') {
+                foreign.push([c.pktable, strs(c.pk_attrs)]);
+            }
         } else if ('TableLikeClause' in elt) {
             const src = findRelation(cat, elt.TableLikeClause.relation);
+            const options = elt.TableLikeClause.options ?? 0;
+            // CREATE_TABLE_LIKE_DEFAULTS, _GENERATED, _IDENTITY and _INDEXES.
+            const [defaults, generated, identity, indexes] = [
+                8, 16, 32, 64
+            ].map(bit => (options & bit) !== 0);
             for (const c of src.columns) {
-                const copy: Column = { ...c, identity: false };
-                delete copy.generated;
+                if (rel.columns.some(x => x.name === c.name)) {
+                    throw new SqlError(
+                        `column "${c.name}" specified more than once`
+                    );
+                }
+                const copy: Column = { ...c };
+                delete copy.notNullName;
+                if (!identity) {
+                    delete copy.identity;
+                    delete copy.identityAlways;
+                }
+                const expr = generatedExprs.get(c);
+                if (generated && expr !== undefined) {
+                    generatedExprs.set(copy, expr);
+                }
+                if (!generated) {
+                    delete copy.generated;
+                    if (copy.derivedNotNull === true) {
+                        // It was never NULL only for being generated.
+                        copy.notNull = false;
+                        delete copy.derivedNotNull;
+                    }
+                }
+                copy.hasDefault =
+                    (defaults && c.hasDefault && c.generated === undefined) ||
+                    copy.identity === true ||
+                    copy.generated !== undefined;
                 rel.columns.push(copy);
+            }
+            if (indexes) {
+                for (const k of src.keys) {
+                    const key = structuredClone(k);
+                    key.name = k.primary ? `${name}_pkey` : `${name}_${k.name}`;
+                    rel.keys.push(key);
+                }
             }
         } else {
             throw new GiveUp(`table element ${kindOf(elt)}`);
         }
     }
+    for (const [target, refColumns] of foreign) {
+        checkForeignKey(cat, rel, target, refColumns);
+    }
+    checkExpressions(cat, rel, checks);
     inferGenerated(cat, rel);
+    nameNotNulls(rel);
+    for (const p of parents) {
+        (p.children ??= []).push(rel);
+    }
     cat.relations.set(key, rel);
     rowType(cat, rel);
 }
 
-/** Every table, view and materialized view is also a composite type of its row. */
+/**
+ * Every table, view and materialized view is also a composite type of its row. The type keeps
+ * its OID through the relation's changes: columns of that type elsewhere go on naming it.
+ */
 function rowType(cat: StaticCatalog, rel: Relation): void {
-    cat.dropType(rel.schema, rel.name);
+    const oid = cat.lookupType([rel.schema, rel.name]);
+    const existing = oid === undefined ? undefined : cat.type(oid);
+    if (existing?.kind === 'c') {
+        existing.columns = rel.columns;
+        return;
+    }
     cat.addType({
         name: rel.name,
         schema: rel.schema,
@@ -699,8 +1208,17 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
             // Postgres 18: ALTER TABLE ... ADD CONSTRAINT name NOT NULL col.
             for (const n of cols) {
                 const col = rel.columns.find(x => x.name === n);
-                if (col !== undefined) {
+                if (col === undefined) {
+                    throw new SqlError(
+                        `column "${n}" of relation "${rel.name}" does not exist`
+                    );
+                }
+                // NOT VALID leaves the rows already there unchecked: they may hold NULLs.
+                if (c.skip_validation !== true) {
                     col.notNull = true;
+                    if (c.conname !== undefined) {
+                        col.notNullName = c.conname;
+                    }
                 }
             }
             break;
@@ -710,6 +1228,25 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
 }
 
 function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
+    if (b.objtype === 'OBJECT_TYPE') {
+        const names = [b.relation?.schemaname, b.relation?.relname].filter(
+            n => n !== undefined
+        );
+        const oid = cat.lookupType(names);
+        const t = oid === undefined ? undefined : cat.type(oid);
+        if (t?.kind !== 'c' || cat.relations.has(`${t.schema}.${t.name}`)) {
+            if (t === undefined && b.missing_ok === true) {
+                return;
+            }
+            throw new SqlError(
+                t === undefined
+                    ? `relation "${names.at(-1)}" does not exist`
+                    : `"${t.name}" is not a composite type`
+            );
+        }
+        alterComposite(cat, t, b);
+        return;
+    }
     const rel =
         b.missing_ok === true
             ? findRelationIfAny(cat, b.relation)
@@ -717,13 +1254,203 @@ function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
     if (rel === undefined) {
         return;
     }
+    const cmds = (b.cmds ?? []).map(cmd => get(cmd, 'AlterTableCmd') ?? {});
+    // All of an ALTER TABLE's changes happen, or none.
+    const undo = cmds.length > 1 ? cat.snapshot() : undefined;
     try {
-        for (const cmd of b.cmds ?? []) {
-            alterCommand(cat, rel, get(cmd, 'AlterTableCmd') ?? {});
+        alterRelation(cat, rel, cmds, b.relation?.inh !== false);
+    } catch (e) {
+        undo?.();
+        throw e;
+    }
+}
+
+/** ALTER TABLE subcommands that reach the tables inheriting from the one altered. */
+const inheritedAlters = new Set([
+    'AT_AddColumn',
+    'AT_DropColumn',
+    'AT_SetNotNull',
+    'AT_DropNotNull',
+    'AT_AlterColumnType',
+    'AT_ColumnDefault'
+]);
+
+function alterRelation(
+    cat: StaticCatalog,
+    rel: Relation,
+    cmds: Array<Body<'AlterTableCmd'>>,
+    recurse: boolean
+): void {
+    try {
+        for (const cmd of cmds) {
+            alterCommand(cat, rel, cmd);
         }
     } finally {
+        nameNotNulls(rel);
         rowType(cat, rel);
     }
+    if (!recurse) {
+        return;
+    }
+    for (const child of rel.children ?? []) {
+        const inherited = cmds.filter(
+            c =>
+                inheritedAlters.has(c.subtype ?? '') ||
+                (c.subtype === 'AT_AddConstraint' &&
+                    get(c.def, 'Constraint')?.contype === 'CONSTR_NOTNULL')
+        );
+        try {
+            alterRelation(cat, child, inherited, true);
+        } catch (e) {
+            if (!(e instanceof SqlError)) {
+                throw e;
+            }
+            // A child that already has the column, say: Postgres merges the definitions.
+        }
+    }
+}
+
+/** ALTER TYPE on a composite type: its attributes added, dropped and retyped. */
+function alterComposite(
+    cat: StaticCatalog,
+    t: PgType,
+    b: Body<'AlterTableStmt'>
+): void {
+    const columns = [...(t.columns ?? [])];
+    for (const cmd of b.cmds ?? []) {
+        const c = get(cmd, 'AlterTableCmd') ?? {};
+        const at = columns.findIndex(x => x.name === c.name);
+        const missing = (): SqlError =>
+            new SqlError(
+                `column "${c.name}" of relation "${t.name}" does not exist`
+            );
+        if (c.subtype === 'AT_AddColumn') {
+            const def = columnDef(cat, get(c.def, 'ColumnDef') ?? {});
+            if (columns.some(x => x.name === def.column.name)) {
+                throw new SqlError(
+                    `column "${def.column.name}" of relation "${t.name}" already exists`
+                );
+            }
+            columns.push(def.column);
+        } else if (c.subtype === 'AT_DropColumn') {
+            if (at === -1) {
+                if (c.missing_ok === true) {
+                    continue;
+                }
+                throw missing();
+            }
+            columns.splice(at, 1);
+        } else if (c.subtype === 'AT_AlterColumnType') {
+            const column = columns[at];
+            if (column === undefined) {
+                throw missing();
+            }
+            // Postgres refuses while a table holds the type, itself or in an array.
+            for (const rel of cat.relations.values()) {
+                const by = rel.columns.find(
+                    x => x.type === t.oid || x.type === t.array
+                );
+                if (by !== undefined && rel.kind === 'table') {
+                    throw new SqlError(
+                        `cannot alter type "${t.name}" because column "${rel.name}.${by.name}" uses it`
+                    );
+                }
+            }
+            columns[at] = {
+                ...column,
+                type: resolveTypeName(cat, get(c.def, 'ColumnDef')?.typeName)
+            };
+        } else {
+            cat.warnings.push({
+                message: `ALTER TYPE ${t.name}: ${c.subtype} is not modelled`
+            });
+        }
+    }
+    t.columns = columns;
+}
+
+/** A column that may hold NULL from now on, and what was derived from it being NOT NULL. */
+function dropNotNull(cat: StaticCatalog, rel: Relation, x: Column): void {
+    if (rel.keys.some(k => k.primary && k.columns.includes(x.name))) {
+        throw new SqlError(`column "${x.name}" is in a primary key`);
+    }
+    x.notNull = false;
+    delete x.notNullName;
+    // Views and generated columns over it may be NULL now; they are not re-derived.
+    const key = `${rel.schema}.${rel.name}`;
+    for (const v of cat.relations.values()) {
+        if (v.dependsOn.includes(key)) {
+            for (const vc of v.columns) {
+                vc.notNull = false;
+            }
+        }
+    }
+    for (const g of rel.columns) {
+        if (g.generated !== undefined) {
+            g.notNull = false;
+        }
+    }
+}
+
+/**
+ * The views that read a relation and no longer come out as they were recorded: those that use
+ * what has just been changed in it.
+ */
+function affectedViews(cat: StaticCatalog, rel: Relation): Relation[] {
+    const key = `${rel.schema}.${rel.name}`;
+    const out: Relation[] = [];
+    const path = cat.searchPath;
+    for (const v of cat.relations.values()) {
+        if (!v.dependsOn.includes(key) || v.definition === undefined) {
+            continue;
+        }
+        cat.searchPath = v.definition.searchPath;
+        try {
+            const { cols } = new Inferrer(cat).query(
+                v.definition.query as Node
+            );
+            const same =
+                cols.length === v.columns.length &&
+                cols.every((c, i) => c.type === v.columns[i]?.type);
+            if (!same) {
+                out.push(v);
+            }
+        } catch (e) {
+            if (!(e instanceof SqlError) && !(e instanceof GiveUp)) {
+                throw e;
+            }
+            out.push(v);
+        } finally {
+            cat.searchPath = path;
+        }
+    }
+    return out;
+}
+
+/** Drops a column, with the views that use it under CASCADE; refused under RESTRICT if any does. */
+function dropColumn(
+    cat: StaticCatalog,
+    rel: Relation,
+    name: string,
+    cascade: boolean
+): void {
+    const before = rel.columns;
+    rel.columns = before.filter(x => x.name !== name);
+    const affected = affectedViews(cat, rel);
+    if (affected.length > 0 && !cascade) {
+        rel.columns = before;
+        throw new SqlError(
+            `cannot drop column ${name} of table ${rel.name} because other objects depend on it`
+        );
+    }
+    for (const v of affected) {
+        if (cat.relations.get(`${v.schema}.${v.name}`) === v) {
+            dropRelation(cat, v, true);
+        }
+    }
+    rel.keys = rel.keys.filter(k => !k.columns.includes(name));
+    rel.foreignKeys = rel.foreignKeys.filter(k => !k.columns.includes(name));
+    rowType(cat, rel);
 }
 
 /** ALTER TABLE subcommands that change nothing the typer reads. */
@@ -750,7 +1477,6 @@ const ignoredAlters = new Set([
     'AT_DetachPartition',
     'AT_SetLogged',
     'AT_SetUnLogged',
-    'AT_SetIdentity',
     'AT_AlterConstraint'
 ]);
 
@@ -781,6 +1507,20 @@ function alterCommand(
             }
             const definition = columnDef(cat, def);
             rel.columns.push(definition.column);
+            try {
+                if (definition.fk !== undefined) {
+                    checkForeignKey(
+                        cat,
+                        rel,
+                        definition.fk.target,
+                        definition.fk.refColumns
+                    );
+                }
+                checkExpressions(cat, rel, definition.checks);
+            } catch (e) {
+                rel.columns.pop();
+                throw e;
+            }
             inferGenerated(cat, rel);
             addColumnKeys(rel, definition);
             return;
@@ -792,62 +1532,83 @@ function alterCommand(
                 }
                 col();
             }
-            // Postgres refuses only if a view uses this column; the static catalog does not track
-            // columns, so it allows the drop and keeps the views' recorded columns.
-            rel.columns = rel.columns.filter(x => x.name !== c.name);
-            rel.keys = rel.keys.filter(k => !k.columns.includes(c.name ?? ''));
+            dropColumn(cat, rel, c.name ?? '', c.behavior === 'DROP_CASCADE');
             return;
         case 'AT_SetNotNull':
             col().notNull = true;
             return;
-        case 'AT_DropNotNull': {
+        case 'AT_DropNotNull':
+            dropNotNull(cat, rel, col());
+            return;
+        case 'AT_AlterColumnType': {
             const x = col();
-            x.notNull = false;
-            // Views and generated columns over it may be NULL now; they are not re-derived.
-            const key = `${rel.schema}.${rel.name}`;
-            for (const v of cat.relations.values()) {
-                if (v.dependsOn.includes(key)) {
-                    for (const vc of v.columns) {
-                        vc.notNull = false;
-                    }
-                }
-            }
-            for (const g of rel.columns) {
-                if (g.generated !== undefined) {
-                    g.notNull = false;
-                }
+            const old = x.type;
+            x.type = resolveTypeName(cat, get(c.def, 'ColumnDef')?.typeName);
+            if (x.type !== old && affectedViews(cat, rel).length > 0) {
+                x.type = old;
+                throw new SqlError(
+                    'cannot alter type of a column used by a view or rule'
+                );
             }
             return;
         }
-        case 'AT_AlterColumnType':
-            col().type = resolveTypeName(
-                cat,
-                get(c.def, 'ColumnDef')?.typeName
-            );
-            return;
         case 'AT_ColumnDefault':
             col().hasDefault = c.def !== undefined;
             return;
         case 'AT_AddIdentity': {
             const x = col();
             x.identity = true;
+            x.identityAlways = get(c.def, 'Constraint')?.generated_when === 'a';
             x.notNull = true;
+            x.hasDefault = true;
+            return;
+        }
+        case 'AT_SetIdentity': {
+            const x = col();
+            for (const item of get(c.def, 'List')?.items ?? []) {
+                const def = get(item, 'DefElem');
+                if (def?.defname === 'generated') {
+                    // 'a' for ALWAYS, 'd' for BY DEFAULT.
+                    x.identityAlways = get(def.arg, 'Integer')?.ival === 97;
+                }
+            }
             return;
         }
         case 'AT_DropIdentity':
             col().identity = false;
             col().identityAlways = false;
             return;
-        case 'AT_DropExpression':
-            delete col().generated;
+        case 'AT_DropExpression': {
+            const x = col();
+            delete x.generated;
+            if (x.derivedNotNull === true) {
+                x.notNull = false;
+                delete x.derivedNotNull;
+            }
             return;
-        case 'AT_AddConstraint':
-            tableConstraint(rel, get(c.def, 'Constraint') ?? {});
+        }
+        case 'AT_AddConstraint': {
+            const con = get(c.def, 'Constraint') ?? {};
+            if (con.contype === 'CONSTR_FOREIGN') {
+                checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs));
+            }
+            tableConstraint(rel, con);
+            if (con.contype === 'CONSTR_CHECK' && con.raw_expr !== undefined) {
+                checkExpressions(cat, rel, [con.raw_expr]);
+            }
             return;
-        case 'AT_DropConstraint':
+        }
+        case 'AT_DropConstraint': {
             rel.keys = rel.keys.filter(k => k.name !== c.name);
             rel.foreignKeys = rel.foreignKeys.filter(k => k.name !== c.name);
+            const constrained = rel.columns.find(
+                x => x.notNull && x.notNullName === c.name
+            );
+            if (constrained !== undefined) {
+                dropNotNull(cat, rel, constrained);
+            }
             return;
+        }
         default:
             if (!ignoredAlters.has(c.subtype ?? '')) {
                 cat.warnings.push({
@@ -895,11 +1656,42 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
             if (col === undefined) {
                 throw new SqlError(`column "${b.subname}" does not exist`);
             }
-            col.name = newname;
-            for (const k of [...rel.keys, ...rel.foreignKeys]) {
-                k.columns = k.columns.map(n => (n === b.subname ? newname : n));
+            // A view keeps the column name it was created with; inheriting tables follow.
+            const renameIn = (r: Relation): void => {
+                const c = r.columns.find(x => x.name === b.subname);
+                if (c === undefined) {
+                    return;
+                }
+                c.name = newname;
+                for (const k of [...r.keys, ...r.foreignKeys]) {
+                    k.columns = k.columns.map(n =>
+                        n === b.subname ? newname : n
+                    );
+                }
+                for (const child of r.children ?? []) {
+                    renameIn(child);
+                }
+            };
+            renameIn(rel);
+            return;
+        }
+        case 'OBJECT_ATTRIBUTE': {
+            const names = [b.relation?.schemaname, b.relation?.relname].filter(
+                n => n !== undefined
+            );
+            const oid = cat.lookupType(names);
+            const t = oid === undefined ? undefined : cat.type(oid);
+            const attribute = t?.columns?.find(c => c.name === b.subname);
+            if (t === undefined || attribute === undefined) {
+                throw new SqlError(
+                    t === undefined
+                        ? `relation "${names.at(-1)}" does not exist`
+                        : `column "${b.subname}" does not exist`
+                );
             }
-            // A view keeps the column name it was created with.
+            // A new object: a table's columns may be copies that share the old one.
+            const renamed = Object.assign({}, attribute, { name: newname });
+            t.columns = t.columns?.map(c => (c === attribute ? renamed : c));
             return;
         }
         case 'OBJECT_TABCONSTRAINT': {
@@ -963,11 +1755,17 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                         : (cat.searchPath.find(
                               s => cat.lookupType([s, last]) !== undefined
                           ) ?? cat.creationSchema);
-                if (!cat.dropType(schema, last) && b.missing_ok !== true) {
+                const oid = cat.lookupType([schema, last]);
+                const t = oid === undefined ? undefined : cat.type(oid);
+                if (t === undefined || schema === 'pg_catalog') {
+                    if (b.missing_ok === true) {
+                        continue;
+                    }
                     throw new SqlError(
                         `type "${names.join('.')}" does not exist`
                     );
                 }
+                dropType(cat, t, cascade);
                 break;
             }
             case 'OBJECT_FUNCTION':
@@ -985,12 +1783,40 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
             }
             case 'OBJECT_SCHEMA': {
                 const name = str(obj);
-                for (const rel of cat.relations.values()) {
-                    if (rel.schema === name) {
-                        cat.relations.delete(`${rel.schema}.${rel.name}`);
+                if (!cat.schemas.has(name)) {
+                    if (b.missing_ok === true) {
+                        continue;
+                    }
+                    throw new SqlError(`schema "${name}" does not exist`);
+                }
+                const relations = [...cat.relations.values()].filter(
+                    rel => rel.schema === name
+                );
+                const types = cat.userTypes().filter(t => t.schema === name);
+                const procs = cat.userProcs().filter(p => p.schema === name);
+                if (
+                    !cascade &&
+                    relations.length + types.length + procs.length > 0
+                ) {
+                    throw new SqlError(
+                        `cannot drop schema ${name} because other objects depend on it`
+                    );
+                }
+                for (const rel of relations) {
+                    if (
+                        cat.relations.get(`${rel.schema}.${rel.name}`) === rel
+                    ) {
+                        dropRelation(cat, rel, true);
                     }
                 }
+                for (const t of types) {
+                    if (cat.type(t.oid) === t) {
+                        dropType(cat, t, true);
+                    }
+                }
+                cat.removeProcs(p => p.schema === name);
                 cat.schemas.delete(name);
+                cat.searchPath = cat.searchPath.filter(n => n !== name);
                 break;
             }
             case 'OBJECT_EXTENSION':
@@ -1014,25 +1840,124 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
     }
 }
 
+/**
+ * Drops a type and, under CASCADE, what is made of it: the columns of that type, the views that
+ * show them, the domains over it, and the functions that take or return it. Under RESTRICT any
+ * of those refuses the drop.
+ */
+function dropType(
+    cat: StaticCatalog,
+    t: PgType,
+    cascade: boolean,
+    what = `type ${t.name}`
+): void {
+    const oids = new Set([t.oid, t.array]);
+    const multirange =
+        t.kind === 'r' && t.multirange !== undefined
+            ? cat.type(t.multirange)
+            : undefined;
+    if (multirange !== undefined) {
+        // A range's multirange, and the constructors of both, go with it.
+        cat.removeProcs(
+            p =>
+                (p.name === t.name && p.ret === t.oid) ||
+                (p.name === multirange.name && p.ret === multirange.oid)
+        );
+        oids.add(multirange.oid).add(multirange.array);
+    }
+    const uses = (c: { type: number }): boolean => oids.has(c.type);
+    const own = (r: { schema: string; name: string }): boolean =>
+        r.schema === t.schema && r.name === t.name;
+    const relations = [...cat.relations.values()].filter(
+        r => !own(r) && r.columns.some(uses)
+    );
+    const types = cat
+        .userTypes()
+        .filter(
+            u =>
+                u !== t &&
+                u !== multirange &&
+                !cat.relations.has(`${u.schema}.${u.name}`) &&
+                ((u.kind === 'd' && oids.has(u.base)) ||
+                    (u.kind === 'c' && (u.columns ?? []).some(uses)) ||
+                    (u.kind === 'r' && oids.has(u.subtype ?? 0)))
+        );
+    const usesInProc = (p: {
+        args: number[];
+        ret: number;
+        out?: Array<{ type: number }>;
+    }): boolean =>
+        p.args.some(a => oids.has(a)) ||
+        oids.has(p.ret) ||
+        (p.out ?? []).some(uses);
+    const procs = cat.userProcs().filter(usesInProc);
+    if (!cascade && relations.length + types.length + procs.length > 0) {
+        throw new SqlError(
+            `cannot drop ${what} because other objects depend on it`
+        );
+    }
+    for (const rel of relations) {
+        if (cat.relations.get(`${rel.schema}.${rel.name}`) !== rel) {
+            continue;
+        }
+        if (rel.kind !== 'table') {
+            dropRelation(cat, rel, true);
+            continue;
+        }
+        for (const c of rel.columns.filter(uses)) {
+            dropColumn(cat, rel, c.name, true);
+        }
+    }
+    for (const u of types) {
+        if (cat.type(u.oid) !== u) {
+            continue;
+        }
+        if (u.kind === 'c') {
+            u.columns = (u.columns ?? []).filter(c => !uses(c));
+        } else {
+            dropType(cat, u, true);
+        }
+    }
+    cat.removeProcs(usesInProc);
+    if (multirange !== undefined) {
+        cat.dropType(multirange.schema, multirange.name);
+    }
+    cat.dropType(t.schema, t.name);
+}
+
 function dropRelation(
     cat: StaticCatalog,
     rel: Relation,
     cascade: boolean
 ): void {
     const key = `${rel.schema}.${rel.name}`;
-    const dependents = [...cat.relations.values()].filter(v =>
-        v.dependsOn.includes(key)
-    );
+    const what = `${rel.kind === 'table' ? 'table' : rel.kind === 'matview' ? 'materialized view' : 'view'} ${rel.name}`;
+    const dependents = [
+        ...[...cat.relations.values()].filter(v => v.dependsOn.includes(key)),
+        ...(rel.children ?? [])
+    ];
     if (dependents.length > 0 && !cascade) {
         throw new SqlError(
-            `cannot drop ${rel.kind === 'table' ? 'table' : 'view'} ${rel.name} because other objects depend on it`
+            `cannot drop ${what} because other objects depend on it`
         );
     }
     for (const d of dependents) {
-        dropRelation(cat, d, true);
+        if (cat.relations.get(`${d.schema}.${d.name}`) === d) {
+            dropRelation(cat, d, true);
+        }
     }
     cat.relations.delete(key);
-    cat.dropType(rel.schema, rel.name);
+    for (const parent of cat.relations.values()) {
+        if (parent.children?.includes(rel) === true) {
+            parent.children = parent.children.filter(c => c !== rel);
+        }
+    }
+    // The row type, and whatever is declared with it.
+    const oid = cat.lookupType([rel.schema, rel.name]);
+    const type = oid === undefined ? undefined : cat.type(oid);
+    if (type !== undefined) {
+        dropType(cat, type, cascade, what);
+    }
 }
 
 /** A view, materialized view or CREATE TABLE AS: columns from the query, typed now. */
@@ -1042,17 +1967,15 @@ function defineView(
     name: string,
     kind: Relation['kind'],
     query: Node | undefined,
-    aliases: string[]
+    aliases: string[],
+    replacing?: Relation
 ): Relation {
     let typed;
     try {
         typed = new Inferrer(cat).query(query);
     } catch (e) {
-        if (e instanceof SqlError) {
-            // Postgres refuses the view as well (or this is a false error, to fix).
-            throw new SqlError(`${kind} ${name}: ${e.message}`, e.location);
-        }
         if (!(e instanceof GiveUp)) {
+            // An SqlError: Postgres refuses the view as well (or this is a false error, to fix).
             throw e;
         }
         // Postgres may well accept what the static typer cannot follow: the statements that read
@@ -1088,6 +2011,30 @@ function defineView(
             hasDefault: false
         };
     });
+    if (replacing !== undefined && replacing.untyped === undefined) {
+        // CREATE OR REPLACE VIEW keeps the columns there are, and may add more after them.
+        if (columns.length < replacing.columns.length) {
+            throw new SqlError('cannot drop columns from view');
+        }
+        for (const [i, old] of replacing.columns.entries()) {
+            const now = columns[i];
+            if (now === undefined) {
+                continue;
+            }
+            if (now.name !== old.name) {
+                throw new SqlError(
+                    `cannot change name of view column "${old.name}" to "${now.name}"`
+                );
+            }
+            if (now.type !== old.type) {
+                throw new SqlError(
+                    `cannot change data type of view column "${old.name}" from ${displayType(cat, old.type)} to ${displayType(cat, now.type)}`
+                );
+            }
+        }
+    } else if (replacing === undefined) {
+        newTypeName(cat, schema, name);
+    }
     const rel: Relation = {
         schema,
         name,
@@ -1095,7 +2042,11 @@ function defineView(
         columns,
         keys: [],
         foreignKeys: [],
-        dependsOn: [...typed.reads].map(r => `${r.schema}.${r.name}`)
+        dependsOn: [...typed.reads].map(r => `${r.schema}.${r.name}`),
+        ...(kind !== 'table' &&
+            query !== undefined && {
+                definition: { query, aliases, searchPath: [...cat.searchPath] }
+            })
     };
     cat.relations.set(`${schema}.${name}`, rel);
     rowType(cat, rel);
@@ -1155,13 +2106,27 @@ function createFunction(
     if (out.length === 1 && !returnsTable) {
         ret = out[0]?.type ?? ret;
     }
+    const retset = b.returnType?.setof === true || returnsTable;
+    const existing = cat.findProc(schema, name, args);
+    if (existing !== undefined) {
+        if (b.replace !== true) {
+            throw new SqlError(
+                `function "${name}" already exists with same argument types`
+            );
+        }
+        if (existing.ret !== ret || existing.retset !== retset) {
+            throw new SqlError(
+                'cannot change return type of existing function'
+            );
+        }
+    }
     cat.addProc(
         {
             name,
             schema,
             args,
             ret,
-            retset: b.returnType?.setof === true || returnsTable,
+            retset,
             strict,
             kind: window ? 'w' : 'f',
             variadic,
