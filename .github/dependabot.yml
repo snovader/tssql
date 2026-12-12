@@ -1,0 +1,30 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/.github/actions/*"
+      - "/.github/workflows"
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    groups:
+      # oxfmt and oxc-parser are released with oxlint, and tsrs, which runs
+      # oxlint's type-aware rules, comes from oxc's maintainers
+      # @snovader/oxc-config names oxfmt's, oxlint's and tsrs' versions as
+      # peers
+      "oxc":
+        patterns:
+          - "oxc-parser"
+          - "oxfmt"
+          - "oxlint"
+          - "tsrs"
+          - "@snovader/*"
+      # The packages pin one version of PGlite between them, and
+      # pglite-socket is released with it
+      "pglite":
+        patterns:
+          - "@electric-sql/*"
