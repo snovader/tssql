@@ -315,8 +315,8 @@ describe('with the content mapper and the typer, packed and installed beside it'
                 '    id: number;',
                 '    name: string;',
                 '    email: string | null;',
-                '}>;',
-                'export declare const misspelled: () => import("tssql").Query<unknown>;',
+                '}, "zero-or-one">;',
+                'export declare const misspelled: () => import("tssql").Query<unknown, "many">;',
                 ''
             ].join('\n')
         );
