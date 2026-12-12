@@ -30,7 +30,7 @@
     "@electric-sql/pglite": "0.6.3",
     "@tssql/typer": "workspace:*",
     "libpg-query": "18.3.0",
-    "oxc-parser": "0.155.0",
+    "oxc-parser": "0.162.0",
     "postgres": "4.3.0"
   },
   "devDependencies": {
