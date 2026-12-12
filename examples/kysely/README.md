@@ -166,7 +166,22 @@ src/posts.tssql(14,6): error tssql1004: Postgres refuses the schema files, so ts
 src/users.tssql(6,47): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:5:1: relation "accounts" does not exist
 ```
 
-### 5. Running
+### 5. Lint and format
+
+The repository's `yarn lint:check` and `yarn format:check` cover the example.
+oxfmt formats the `.tssql` files as TypeScript, and leaves the SQL in each
+template as it is. The type-aware lint rules see the types that the mapper gives
+the queries, since the lint scripts set `TSRS_LINT_RUN_EXTERNAL_CODE=1` for
+`tsrs-lint`. Write `ada.name + ada.created_at` as the report's author, and `tsc`
+accepts it, but oxlint knows that `created_at` is a `Date`:
+
+```text
+examples/kysely/src/app.ts:62:28: error typescript(restrict-plus-operands): Invalid operand of type 'Date' for a '+' operation.
+```
+
+The mapper's README has the settings for a project of your own.
+
+### 6. Running
 
 ```sh
 yarn start
@@ -210,7 +225,7 @@ may return many rows, such as `searchPosts`, runs with `execute`.
 The app's `Kysely` is a `Kysely<unknown>`. The queries are typed in `.tssql`
 files, so Kysely's own query builder has no tables to know.
 
-### 6. The editor
+### 7. The editor
 
 The language server of TypeScript 7.1 runs the mapper when the editor starts it
 with `runExternalCode`. It then shows the row on hover, completes inside `${}`,
@@ -226,6 +241,5 @@ example works opened on its own as well as with the repository.
 
 - The app runs its migrations itself, each once, on a new database. A real app
   keeps track of those it ran, with a migration tool.
-- The type check only runs in `tsc`. Type-aware lint rules can't run content
-  mappers, so the repository leaves the example out of `oxlint`.
-- oxfmt doesn't format `.tssql` files.
+- oxlint doesn't lint the `.tssql` files themselves. Their type errors and SQL
+  errors show only in `tsc`.

@@ -1,7 +1,8 @@
-import { sql } from "tssql";
+import { sql } from 'tssql';
 
 export const emails = () => sql`select id, email from users`;
 
 // A note's line breaks stay out of the statement: the directive covers its value
-// @ts-expect-error a string where the id is a number
-export const byId = (id: string) => sql`select id, email from users where id = ${id}`;
+export const byId = (id: string) =>
+    // @ts-expect-error a string where the id is a number
+    sql`select id, email from users where id = ${id}`;
