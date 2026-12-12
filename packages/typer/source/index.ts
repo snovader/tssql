@@ -10,6 +10,7 @@ export {
     outputType,
     paramType
 } from './render.ts';
+export { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 export {
     type Cardinality,
     type ColumnType,

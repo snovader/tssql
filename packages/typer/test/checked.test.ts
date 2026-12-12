@@ -30,7 +30,12 @@ describe('CheckedTyper with a stand-in describer', () => {
                 asked.push(sql);
                 return Promise.resolve(
                     sql.includes('nope')
-                        ? { kind: 'error', message: 'from postgres', position: 8 }
+                        ? {
+                              kind: 'error',
+                              message: 'from postgres',
+                              syntax: false,
+                              position: 8
+                          }
                         : answer
                 );
             },
@@ -52,7 +57,12 @@ describe('CheckedTyper with a stand-in describer', () => {
         asked = [];
         const typer = await CheckedTyper.open(schemaSql, { describer });
         const got = await typer.type('select nope from t');
-        expect(got).toEqual({ kind: 'error', message: 'from postgres', position: 8 });
+        expect(got).toEqual({
+            kind: 'error',
+            message: 'from postgres',
+            syntax: false,
+            position: 8
+        });
         await typer.type('select nope from t');
         await typer.type('select nope, 1 from t');
         expect(starts).toBe(1);
@@ -108,6 +118,7 @@ describe('CheckedTyper over PGlite', () => {
         expect(await typer.type('select nope from orders')).toEqual({
             kind: 'error',
             message: 'column "nope" does not exist',
+            syntax: false,
             position: 8,
             hint: 'Perhaps you meant to reference the column "orders.note".'
         });

@@ -92,12 +92,47 @@ describe('types', () => {
         ]);
     });
 
+    it('how many rows: none where the database says so, any number otherwise', async () => {
+        const typer = new PostgresTyper(db, 'pg');
+        const cardinality = async (text: string): Promise<unknown> => {
+            const result = await typer.statement(text);
+            return result.ok && result.cardinality;
+        };
+        expect(await cardinality('update users set name = $1 where id = $2')).toBe('none');
+        expect(await cardinality('update users set name = $1 where id = $2 returning id')).toBe(
+            'many'
+        );
+        // Rows of no columns are rows
+        expect(await cardinality('select from users')).toBe('many');
+        expect(await cardinality('select count(*) from users')).toBe('many');
+    });
+
     it('an error, where the database places it', async () => {
         expect(await new PostgresTyper(db, 'pg').statement('select nmae from users')).toEqual({
             ok: false,
+            kind: 'semantic',
             message: 'column "nmae" does not exist',
             position: 8,
             hint: 'Perhaps you meant to reference the column "users.name".'
+        });
+    });
+
+    it("a syntax error, which is what Postgres' parser raises, whatever its SQLSTATE", async () => {
+        const typer = new PostgresTyper(db, 'pg');
+        expect(await typer.statement('select id from users where')).toMatchObject({
+            ok: false,
+            kind: 'syntax'
+        });
+        // windowing_error (42P20), from the grammar
+        expect(
+            await typer.statement(
+                'select sum(views) over (order by id rows between 1 following and current row) from posts'
+            )
+        ).toMatchObject({ ok: false, kind: 'syntax' });
+        // syntax_error (42601), from the analyzer
+        expect(await typer.statement('insert into users (name, email) values ($1)')).toMatchObject({
+            ok: false,
+            kind: 'semantic'
         });
     });
 });
@@ -211,11 +246,26 @@ describe('a running Postgres, through postgres.js', () => {
                 { name: 'title', type: 'string | null' },
                 { name: 'moods', type: '("happy" | "sad")[]' }
             ],
-            params: ['number']
+            params: ['number'],
+            cardinality: 'many'
+        });
+        // postgres.js reads no rows as rows of no columns: it can't tell an UPDATE from
+        // `select from users`
+        expect(await typer.statement('update users set name = $1')).toMatchObject({
+            cardinality: 'many'
         });
         expect(await typer.statement('select nmae from users')).toMatchObject({
             ok: false,
+            kind: 'semantic',
             position: 8
+        });
+        expect(await typer.statement('select id from users where')).toMatchObject({
+            ok: false,
+            kind: 'syntax'
+        });
+        expect(await typer.statement('insert into users (name, email) values ($1)')).toMatchObject({
+            ok: false,
+            kind: 'semantic'
         });
     });
 

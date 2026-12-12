@@ -87,6 +87,11 @@ export interface Typed {
 export interface Failed {
     kind: 'error';
     message: string;
+    /**
+     * Whether Postgres' parser refuses the statement (see `isSyntaxError`). Otherwise the parser
+     * takes it and the error is semantic: an unknown column, an operator that doesn't exist.
+     */
+    syntax: boolean;
     /** 1-based, in characters of the statement, as Postgres reports it. */
     position?: number;
     /** Postgres' hint, where it was Postgres that reported the error. */
@@ -194,6 +199,7 @@ export class Schema implements StatementTyper {
             return {
                 kind: 'error',
                 message: err.message,
+                syntax: true,
                 ...(at != null && { position: at + 1 })
             };
         }
@@ -211,7 +217,9 @@ export class Schema implements StatementTyper {
             return {
                 kind: 'error',
                 message:
-                    'cannot insert multiple commands into a prepared statement'
+                    'cannot insert multiple commands into a prepared statement',
+                // Raised by Postgres once the text has parsed, in exec_parse_message
+                syntax: false
             };
         }
         if (this.catalog.unfollowed != null) {
@@ -260,6 +268,7 @@ export class Schema implements StatementTyper {
                 return {
                     kind: 'error',
                     message: e.message,
+                    syntax: false,
                     ...(e.location != null && {
                         position: charPosition(sql, e.location)
                     })
@@ -268,7 +277,8 @@ export class Schema implements StatementTyper {
             if (e instanceof NoArrayType) {
                 return {
                     kind: 'error',
-                    message: `could not find array type for data type ${displayType(this.catalog, e.oid)}`
+                    message: `could not find array type for data type ${displayType(this.catalog, e.oid)}`,
+                    syntax: false
                 };
             }
             if (e instanceof GiveUp) {
