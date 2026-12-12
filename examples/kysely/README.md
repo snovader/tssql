@@ -9,7 +9,6 @@ At run time Kysely runs the statements against PGlite, an in-memory Postgres.
 | `migrations/*.sql`          | The schema: two tables, two enums and a view                  |
 | `src/users.tssql`           | Queries on users: an insert with `returning`, plain selects   |
 | `src/posts.tssql`           | Queries on posts: a shared fragment and a branching statement |
-| `src/rows.ts`               | `one` and `optional`, for statements that return one row      |
 | `src/database.ts`           | PGlite, migrated, behind Kysely's PGlite dialect              |
 | `src/app.ts`, `src/main.ts` | The app, and the script that runs it                          |
 | `test/app.test.ts`          | Runs the app, and checks what the rows hold at run time       |
@@ -182,9 +181,29 @@ typed by the mapper. It takes a `Kysely` or a transaction:
 const ids = await db.transaction().execute(trx => writePosts(trx, ada.id));
 ```
 
-`execute` always returns a list. `src/rows.ts` adds `one`, for a statement that
-returns exactly one row, such as an insert's, and `optional`, for one that
-returns at most one.
+`execute` always returns a list. The mapper also types how many rows each
+statement returns, and `tssql/kysely` has a function for each answer:
+
+| Function    | Takes a statement that returns         | Returns          |
+| ----------- | -------------------------------------- | ---------------- |
+| `one`       | exactly one row, such as an insert's   | the row          |
+| `oneOrNull` | at most one row, such as `userByEmail` | the row, or null |
+
+```ts
+const ada = await one(db, createUser('Ada', 'ada@example.com', 'author'));
+const found = await oneOrNull(db, userByEmail('brian@example.com'));
+```
+
+Passing `one` a statement that may return no row is a type error:
+
+```text
+src/app.ts(55,33): error TS2345: Argument of type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "zero-or-one">' is not assignable to parameter of type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "one">'.
+  Type '"zero-or-one"' is not assignable to type '"one"'.
+```
+
+Each function also checks the rows that came back, and throws a
+`CardinalityError` where their count isn't what the type says. A statement that
+may return many rows, such as `searchPosts`, runs with `execute`.
 
 The app's `Kysely` is a `Kysely<unknown>`. The queries are typed in `.tssql`
 files, so Kysely's own query builder has no tables to know.
