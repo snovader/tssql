@@ -5,7 +5,7 @@ import type { SqlErrors } from './report.ts';
 
 export type Driver = 'pg' | 'postgres' | 'pglite';
 export const drivers: Driver[] = ['pg', 'postgres', 'pglite'];
-export const sqlErrors: SqlErrors[] = ['diagnostics', 'directives'];
+export const sqlErrors: SqlErrors[] = ['directives', 'diagnostics'];
 
 export interface Options {
     /** Schema files (globs, relative to tsconfig.json) loaded into PGlite, in name order */
@@ -110,7 +110,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
         }
     }
 
-    let errors: SqlErrors = 'diagnostics';
+    let errors: SqlErrors = 'directives';
     if (input.sqlErrors !== undefined) {
         if (isOneOf(sqlErrors, input.sqlErrors)) {
             errors = input.sqlErrors;

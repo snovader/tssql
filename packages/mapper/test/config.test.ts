@@ -10,7 +10,7 @@ describe('parseOptions', () => {
                 driver: 'pg',
                 modules: ['tssql'],
                 maxVariants: 64,
-                sqlErrors: 'diagnostics'
+                sqlErrors: 'directives'
             },
             diagnostics: []
         });

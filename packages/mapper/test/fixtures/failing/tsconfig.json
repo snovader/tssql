@@ -1,0 +1,12 @@
+{
+    "extends": "../tsconfig.base.json",
+    "contentMappers": [
+        {
+            "package": "tssql-failing-mapper",
+            "options": {
+                "schema": "../basic/schema.sql"
+            }
+        }
+    ],
+    "include": ["src"]
+}

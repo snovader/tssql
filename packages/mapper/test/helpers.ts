@@ -45,6 +45,20 @@ export function linkMapper(): void {
     symlinkSync('../../../..', link);
 }
 
+/**
+ * Links fixtures/failing/mapper, which is this mapper with a transform that
+ * throws, into fixtures/node_modules, where the failing fixture's tsconfig
+ * finds it as "tssql-failing-mapper"
+ */
+export function linkFailingMapper(): void {
+    const link = join(fixtures, 'node_modules', 'tssql-failing-mapper');
+    if (existsSync(link)) {
+        return;
+    }
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync('../failing/mapper', link);
+}
+
 export interface Tsc {
     code: number;
     output: string;
