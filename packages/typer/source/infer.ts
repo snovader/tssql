@@ -11,8 +11,9 @@
 // on the null side of an outer join unless a strict test in WHERE or an inner join's ON rules
 // those rows out. Expressions follow function strictness: a strict function or operator is NULL
 // only for a NULL input, except for a short list that also return NULL for some inputs (`->`,
-// array subscripts, regexp_match, ...). Aggregates other than count are NULL over an empty input,
-// which a query without GROUP BY can have.
+// array subscripts, regexp_match, ...), which strictness.ts shares with nullability.ts.
+// Aggregates other than count are NULL over an empty input, which a query without GROUP BY can
+// have.
 //
 // JSON: what a json or jsonb value built in the statement holds (json_build_object, to_json,
 // json_agg, ...) rides on each expression as its `json` shape, made by json.ts's rules for how
@@ -66,6 +67,15 @@ import {
     ResolveError,
     type Candidate
 } from './resolve.ts';
+import {
+    castsThatKeepValues,
+    nonStrictButNotNull,
+    rangeBounds,
+    srfMayYieldNull,
+    strictButMayReturnNull,
+    strictTests,
+    windowNotNull
+} from './strictness.ts';
 import { beforeRowTrigger, ruleOn } from './triggers.ts';
 
 export interface Col {
@@ -238,94 +248,6 @@ const noAggregatesIn: Record<string, string | undefined> = {
 /** The columns of a data-modifying CTE with no RETURNING, which no query may read. */
 const withoutReturning = new WeakSet<Col[]>();
 
-const strictButMayReturnNull = new Set([
-    'array_length',
-    'array_lower',
-    'array_upper',
-    'array_ndims',
-    'array_position',
-    'array_dims',
-    'regexp_match',
-    'regexp_substr',
-    'regexp_instr',
-    'jsonb_object_field',
-    'jsonb_object_field_text',
-    'jsonb_array_element',
-    'jsonb_array_element_text',
-    'jsonb_extract_path',
-    'jsonb_extract_path_text',
-    'jsonb_extract_path_op',
-    'jsonb_extract_path_text_op',
-    'json_object_field',
-    'json_object_field_text',
-    'json_array_element',
-    'json_array_element_text',
-    'json_extract_path',
-    'json_extract_path_text',
-    'json_extract_path_op',
-    'json_extract_path_text_op',
-    'jsonb_path_query_first',
-    'jsonb_path_query_first_tz',
-    'to_regclass',
-    'to_regtype',
-    'to_regproc',
-    'to_regnamespace',
-    'current_setting',
-    'nullif',
-    'jsonb_set_lax',
-    // A JSON null converts to SQL NULL.
-    'int2',
-    'int4',
-    'int8',
-    'float4',
-    'float8',
-    'numeric',
-    'bool',
-    'jsonb_path_match',
-    'jsonb_path_match_tz',
-    'jsonb_path_match_opr',
-    'uuid_extract_timestamp',
-    'uuid_extract_version',
-    'to_char',
-    'txid_current_if_assigned',
-    'pg_current_xact_id_if_assigned'
-]);
-/** Conversions that are NULL only from a JSON null: from other types they keep a value. */
-const castsThatKeepValues = new Set([
-    'int2',
-    'int4',
-    'int8',
-    'float4',
-    'float8',
-    'numeric',
-    'bool'
-]);
-const nonStrictButNotNull = new Set([
-    'concat',
-    'concat_ws',
-    'format',
-    'num_nulls',
-    'num_nonnulls',
-    'json_build_object',
-    'jsonb_build_object',
-    'json_build_array',
-    'jsonb_build_array',
-    'now',
-    'statement_timestamp',
-    'clock_timestamp',
-    'transaction_timestamp',
-    'random',
-    'gen_random_uuid',
-    'uuidv4',
-    'uuidv7',
-    'pg_backend_pid',
-    'version',
-    'current_database',
-    'txid_current',
-    'json_object',
-    'jsonb_object'
-]);
-/** Set-returning functions whose rows can be NULL though their input is not. */
 /** JSON_ARRAYAGG's and JSON_OBJECTAGG's ORDER BY, FILTER and OVER. */
 interface JsonAgg {
     agg_filter?: Node;
@@ -387,14 +309,6 @@ const srfNotNullColumns: Record<string, string[] | undefined> = {
     jsonb_each_text: ['key'],
     json_each_text: ['key']
 };
-const srfMayYieldNull = new Set([
-    'unnest',
-    'jsonb_array_elements_text',
-    'json_array_elements_text',
-    'regexp_split_to_table',
-    'jsonb_to_recordset',
-    'json_to_recordset'
-]);
 const aggregateMayBeNull = new Set([
     'stddev',
     'stddev_samp',
@@ -410,25 +324,7 @@ const collectingAggregates = new Set([
     'json_object_agg',
     'jsonb_object_agg'
 ]);
-const windowNotNull = new Set([
-    'row_number',
-    'rank',
-    'dense_rank',
-    'percent_rank',
-    'cume_dist',
-    'ntile'
-]);
 const windowNullable = new Set(['lag', 'lead', 'nth_value']);
-const strictOps = new Set([
-    'AEXPR_OP',
-    'AEXPR_LIKE',
-    'AEXPR_ILIKE',
-    'AEXPR_SIMILAR',
-    'AEXPR_IN',
-    'AEXPR_BETWEEN',
-    'AEXPR_NOT_BETWEEN',
-    'AEXPR_OP_ANY'
-]);
 
 const systemColumns: Record<string, number> = {
     ctid: OID.tid,
@@ -1788,7 +1684,7 @@ export class Inferrer {
             const aExpr = get(c, 'A_Expr');
             if (nullTest?.nulltesttype === 'IS_NOT_NULL') {
                 operands.push(nullTest.arg);
-            } else if (aExpr != null && strictOps.has(aExpr.kind ?? '')) {
+            } else if (aExpr != null && strictTests.has(aExpr.kind ?? '')) {
                 operands.push(aExpr.lexpr);
                 if (!is(aExpr.rexpr, 'List')) {
                     operands.push(aExpr.rexpr);
@@ -3587,7 +3483,7 @@ export class Inferrer {
         }
         // lower() and upper() of an empty or unbounded range are NULL.
         if (
-            (fname === 'lower' || fname === 'upper') &&
+            rangeBounds.has(fname) &&
             args.some(a => {
                 const kind = this.#cat.type(this.#cat.baseType(a.type))?.kind;
                 return kind === 'r' || kind === 'm';

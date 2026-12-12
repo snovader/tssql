@@ -1,5 +1,6 @@
-// What the mapper reads from Postgres' catalog, cached for the life of the project: types (with
-// their elements, domains' base types and enums' labels) and tables' columns.
+// What the mapper reads from Postgres' catalog to render a statement's types, cached for the life
+// of the project: types, with their elements, domains' base types and enums' labels. What it reads
+// for nullability, tables' columns among it, is `@tssql/typer`'s DatabaseCatalog.
 import type { Describer } from '../describe/types.ts';
 
 export interface TypeInfo {
@@ -16,17 +17,6 @@ export interface TypeInfo {
     labels: string[];
 }
 
-export interface ColumnInfo {
-    name: string;
-    attnum: number;
-    notNull: boolean;
-}
-export interface TableInfo {
-    oid: number;
-    name: string;
-    columns: ColumnInfo[];
-}
-
 interface TypeRow {
     oid: number;
     typname: string;
@@ -41,19 +31,9 @@ interface LabelRow {
     enumlabel: string;
 }
 
-interface ColumnRow {
-    oid: number;
-    relname: string;
-    attname: string;
-    attnum: number;
-    attnotnull: boolean;
-}
-
 export class Catalog {
     readonly #db: Describer;
     readonly #types = new Map<number, TypeInfo>();
-    readonly #tables = new Map<number, TableInfo | undefined>();
-    readonly #names = new Map<string, number | undefined>();
 
     constructor(db: Describer) {
         this.#db = db;
@@ -116,64 +96,6 @@ export class Catalog {
                 .flatMap(r => [r.elem, r.base])
                 .filter(oid => oid !== 0 && !this.#types.has(oid));
         }
-    }
-
-    async tables(oids: Iterable<number>): Promise<void> {
-        const wanted = [...new Set(oids)].filter(
-            oid => oid !== 0 && !this.#tables.has(oid)
-        );
-        if (wanted.length === 0) {
-            return;
-        }
-        const rows = (await this.#db.query(
-            'select c.oid::int as oid, c.relname, a.attname, a.attnum::int as attnum, a.attnotnull from pg_class c join pg_attribute a on a.attrelid = c.oid where c.oid = any($1::int[]) and a.attnum > 0 and not a.attisdropped order by c.oid, a.attnum',
-            [oidList(wanted)]
-        )) as ColumnRow[];
-        for (const oid of wanted) {
-            const own = rows.filter(r => r.oid === oid);
-            const first = own.at(0);
-            this.#tables.set(
-                oid,
-                first
-                    ? {
-                          oid,
-                          name: first.relname,
-                          columns: own.map(r => ({
-                              name: r.attname,
-                              attnum: r.attnum,
-                              notNull: r.attnotnull
-                          }))
-                      }
-                    : undefined
-            );
-        }
-    }
-
-    table(oid: number): TableInfo | undefined {
-        return this.#tables.get(oid);
-    }
-
-    /** The table a statement names, as the search path resolves it. */
-    async tableNamed(
-        name: string,
-        schema?: string
-    ): Promise<TableInfo | undefined> {
-        const qualified = (schema ? [schema, name] : [name])
-            .map(p => `"${p.replaceAll('"', '""')}"`)
-            .join('.');
-        if (!this.#names.has(qualified)) {
-            const rows = (await this.#db.query(
-                'select to_regclass($1)::oid::int as oid',
-                [qualified]
-            )) as Array<{ oid: number | null }>;
-            this.#names.set(qualified, rows[0]?.oid ?? undefined);
-        }
-        const oid = this.#names.get(qualified);
-        if (!oid) {
-            return undefined;
-        }
-        await this.tables([oid]);
-        return this.table(oid);
     }
 }
 

@@ -30,6 +30,13 @@ const schema = `
         views int8 not null default 0,
         tags text[] not null default '{}'
     );
+    create table things (
+        id int primary key,
+        meta jsonb not null,
+        done_at timestamptz
+    );
+    create table lefts (x int not null);
+    create table rights (x int not null);
 `;
 
 let db: Describer;
@@ -233,6 +240,42 @@ describe('nullability', () => {
         expect(await params('select id from posts where body is not distinct from $1')).toEqual([
             'string | null'
         ]);
+    });
+});
+
+describe('nullability where a non-null input can give NULL', () => {
+    it('an operator that is NULL for some non-null operands', async () => {
+        // jsonb -> text is NULL where the key is missing
+        expect((await row("select meta -> 'k' as v from things")).v).toMatch(/\| null$/);
+        expect((await row("select meta ->> 'k' as v from things")).v).toBe('string | null');
+    });
+
+    it("UPDATE's RETURNING gives a column the value SET assigns, not the one WHERE tested", async () => {
+        expect(
+            (
+                await row(
+                    'update things set done_at = null where done_at is not null returning done_at'
+                )
+            ).done_at
+        ).toBe('Date | null');
+        expect(
+            (
+                await row(
+                    'update things set done_at = $1 where done_at is not null returning done_at'
+                )
+            ).done_at
+        ).toBe('Date | null');
+    });
+
+    it('a strict test narrows the column it names, not another of the same name', async () => {
+        // `x` is the merged column of USING, which is lefts.x in a LEFT JOIN
+        expect(
+            (await row('select rights.x from lefts left join rights using (x) where x = 1')).x
+        ).toBe('number | null');
+        expect(
+            (await row('select rights.x from lefts left join rights using (x) where rights.x = 1'))
+                .x
+        ).toBe('number');
     });
 });
 

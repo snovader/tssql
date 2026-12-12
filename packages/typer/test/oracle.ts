@@ -1,5 +1,7 @@
 // The static typer and Postgres (PGlite) over a suite of the corpus: each statement typed by
 // both, and their answers compared, with the hand-written nullability truth where there is one.
+// Postgres' answer has the nullability that nullability.ts reads from the described statement,
+// which may call a column nullable that is not, but never the reverse.
 // Postgres describes a json column as json only, so the shape the static typer gives one is
 // checked by running the statement: every value that comes back must fit it.
 import { readFileSync } from 'node:fs';
@@ -20,6 +22,12 @@ export interface Outcome {
     difference: Difference | undefined;
     /** Columns whose nullability differs from the hand-written truth. */
     wrongNulls: string[];
+    /**
+     * Columns that Postgres' answer, the analysis of the described statement, calls NOT NULL,
+     * though they can be NULL: by the hand-written truth, or else by the static typer, where its
+     * types agree with Postgres'.
+     */
+    describedNotNull: string[];
     /**
      * What running the statement against the seed rows showed to be wrong in the static answer:
      * a column called NOT NULL that came back NULL, a row count the cardinality rules out, or a
@@ -63,6 +71,7 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
                 postgres,
                 difference: compare(c.sql, own, postgres),
                 wrongNulls: wrongNulls(c, own),
+                describedNotNull: describedNotNull(c, own, postgres),
                 unsound: run?.unsound ?? [],
                 ran: run != null,
                 jsonChecked: run?.jsonChecked ?? 0
@@ -217,6 +226,24 @@ function wrongNulls(c: Case, own: Typing): string[] {
     const truth = new Set(c.nullable);
     return own.columns
         .filter(col => col.nullable !== truth.has(col.name))
+        .map(col => col.name);
+}
+
+function describedNotNull(c: Case, own: Typing, postgres: Typing): string[] {
+    if (postgres.kind !== 'typed') {
+        return [];
+    }
+    if (c.nullable != null) {
+        const truth = new Set(c.nullable);
+        return postgres.columns
+            .filter(col => truth.has(col.name) && !col.nullable)
+            .map(col => col.name);
+    }
+    if (own.kind !== 'typed' || compare(c.sql, own, postgres) != null) {
+        return [];
+    }
+    return postgres.columns
+        .filter((col, i) => own.columns[i]?.nullable && !col.nullable)
         .map(col => col.name);
 }
 

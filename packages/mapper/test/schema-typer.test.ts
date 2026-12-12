@@ -69,7 +69,8 @@ function split(result: StatementResult): { types: StatementResult; nullable: str
 /**
  * Where the PGlite typer says `| null` and the static typer doesn't, by statement: the whole
  * difference between the two over `statements`, for every driver. In each, the static typer is
- * right, and the PGlite typer errs toward nullable as its nullability.ts says it does.
+ * right, and the PGlite typer errs toward nullable, as `describedNullability()` of
+ * `@tssql/typer` does.
  */
 const narrowed: Record<string, string[]> = {
     // max() of a NOT NULL column over GROUP BY's groups, which are never empty
@@ -85,10 +86,7 @@ const narrowed: Record<string, string[]> = {
         ['$15'],
     // A view's columns: Postgres keeps no NOT NULL for them, the static typer types its query
     'select * from authors': ['id', 'name', 'posts'],
-    'select id, posts from authors where name = $1': ['id', 'posts'],
-    // A strict function of constants
-    "select array_agg(id) as ids, array_agg(mood) as moods, json_agg(name) as names, jsonb_build_object('a', 1) as o from users":
-        ['o']
+    'select id, posts from authors where name = $1': ['id', 'posts']
 };
 
 /** The json columns whose shape the static typer works out, by statement, for every driver. */

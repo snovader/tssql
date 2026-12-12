@@ -21,6 +21,11 @@ typer refuses or gives up on.
 - **DDL scenarios** (`test/corpus/ddl`, 125 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
+- **What can be NULL in a described statement.** PGlite's answer to each
+  statement gets its nullability from `describedNullability()`, described below.
+  It must call nullable every column that can be NULL: by the hand-written truth
+  where a statement has one (94 statements), and otherwise by the static typer's
+  answer, where its types agree with Postgres'.
 
 `test/known.ts` lists every difference that is allowed, with its reason;
 anything else fails the tests. `node scripts/report.ts` prints the differences
@@ -85,8 +90,39 @@ the reasons of the two, not the places.
 
 Where Postgres types a statement in the static typer's place, after an error
 that it doesn't confirm or a give-up, the answer has a note that says so.
-Postgres describes types only, so in that answer every column can be NULL, no
-parameter can, and a statement that returns rows has the cardinality `many`.
+Postgres describes types only, so what can be NULL in that answer is read from
+the statement by `describedNullability()`, and a statement that returns rows has
+the cardinality `many`.
+
+## What can be NULL in a described statement
+
+A database's describe gives a statement's types, but not what can be NULL.
+`describedNullability(text, described, catalog)` reads that from the statement
+next to the database's catalog. `described` is what the describe gave: each
+column's table OID and column number (0 for an expression), and the parameters'
+types. `catalog` is a `DatabaseCatalog`, which reads the database through a
+query function, `(text, values) => rows`, and caches what it read for its life.
+The answer says, for each column, whether it can be NULL, and for each
+parameter, whether it may be. The mapper uses it for a project that a database
+types, and `PgliteDescriber.type()` for its answers.
+
+It follows the static typer's rules of strictness from the same knowledge,
+builtins.json and the exceptions to strictness, but fewer of its rules. It errs
+toward nullable, never toward NOT NULL. A column is nullable where it comes
+from:
+
+- a CTE, a subquery or a function in FROM, a set operation, or a write that a
+  rule may rewrite;
+- a function or an operator that the schema or an extension defines, or one
+  whose overloads it can't tell apart, where one of them may be NULL;
+- an aggregate other than `count()`, or a window function other than
+  `row_number()`, `ntile()` and the ranks;
+- a column that two FROM items have, a USING column among them.
+
+A strict test ANDed into WHERE narrows the column it names, and no other of the
+same name. In an UPDATE's RETURNING it narrows neither what SET assigns nor,
+where a BEFORE UPDATE row trigger may fire, any column. A strict test in an
+inner join's ON narrows nothing.
 
 ## JSON built in a statement
 
@@ -163,6 +199,19 @@ a recursive query with SEARCH or CYCLE, reading a view whose query it gave up
 on, and a write that a rule rewrites: one with RETURNING on a table with a DO
 INSTEAD rule on its event, and an INSERT with ON CONFLICT or a write in WITH on
 a table with any rule on its event.
+
+### Nullable where Postgres' answer isn't
+
+The static typer calls a column nullable where it can't be in two cases that the
+corpus shows. `test/known.ts` lists them, since the analysis of the described
+statement calls the column NOT NULL, and the static typer's answer stands in for
+the truth there.
+
+- Under ROLLUP, CUBE or GROUPING SETS, whatever reads a grouped column is
+  nullable, as `coalesce(status::text, 'all')` and `clinic_id is null` are,
+  though neither is NULL in the subtotal rows.
+- The fields of `(p).*` are a composite type's, which have no NOT NULL, though
+  `p` is a table's row.
 
 ### Errors it does not report (the statement is typed)
 

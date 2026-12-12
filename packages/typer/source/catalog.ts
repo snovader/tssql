@@ -226,7 +226,8 @@ export interface Warning {
     message: string;
 }
 
-interface Builtins {
+/** Postgres' own types, casts, functions and operators, from builtins.json. */
+export interface Builtins {
     version: string;
     types: Map<number, PgType>;
     typeNames: Map<string, number>;
@@ -270,7 +271,8 @@ interface RawBuiltins {
 
 let builtins: Builtins | undefined;
 
-function loadBuiltins(): Builtins {
+/** builtins.json, read once, on first need. */
+export function loadBuiltins(): Builtins {
     if (builtins != null) {
         return builtins;
     }

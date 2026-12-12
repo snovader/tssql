@@ -1,5 +1,6 @@
 // Postgres itself, through PGlite, behind the static typer: a describer that loads the same schema
-// files into an in-process Postgres, a typer that has it confirm every error and give-up of the
+// files into an in-process Postgres, and reads what can be NULL from the statement next to its
+// catalog, a typer that has it confirm every error and give-up of the
 // static typer before showing it, and a verify run that diffs the two over a list of statements.
 // A schema file that Postgres refuses is placed at a line, where Postgres gives no position, by
 // the statements it completed before the error. PGlite is an optional peer dependency: only this
@@ -8,7 +9,9 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { Extension, PGlite } from '@electric-sql/pglite';
 import { parseSync } from 'libpg-query';
+import { DatabaseCatalog } from './database-catalog.ts';
 import { charPosition, utf16Position, SchemaError } from './ddl.ts';
+import { describedNullability, type ColumnOrigin } from './nullability.ts';
 import { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 import {
     Schema,
@@ -26,8 +29,13 @@ import {
 export type Description =
     | {
           kind: 'typed';
+          /** Every column nullable: describe says nothing of NULL. */
           columns: ColumnType[];
+          /** Where each column comes from: a table's column, or an expression. */
+          origins: ColumnOrigin[];
           params: SqlType[];
+          /** The parameters' types, as OIDs. */
+          paramOids: number[];
           returnsRows: boolean;
       }
     | {
@@ -69,10 +77,14 @@ export interface DescriberOptions extends LoadOptions {
 export class PgliteDescriber {
     readonly #pg: PGlite;
     readonly #types = new Map<number, SqlType>();
+    readonly #catalog: DatabaseCatalog;
     #queue: Promise<unknown> = Promise.resolve();
 
     private constructor(pg: PGlite) {
         this.#pg = pg;
+        this.#catalog = new DatabaseCatalog((text, values) =>
+            this.#serial(async () => (await pg.query(text, values)).rows)
+        );
     }
 
     /**
@@ -160,7 +172,14 @@ export class PgliteDescriber {
                         | undefined
                 )?.dataTypeIDs ?? [];
             const rows = messages.find(m => m.name === 'rowDescription') as
-                | { fields?: Array<{ name: string; dataTypeID: number }> }
+                | {
+                      fields?: Array<{
+                          name: string;
+                          dataTypeID: number;
+                          tableID: number;
+                          columnID: number;
+                      }>;
+                  }
                 | undefined;
             const fields = rows?.fields ?? [];
             await this.#loadTypes([
@@ -174,7 +193,12 @@ export class PgliteDescriber {
                     type: this.#type(f.dataTypeID),
                     nullable: true
                 })),
+                origins: fields.map(f => ({
+                    table: f.tableID,
+                    attnum: f.columnID
+                })),
                 params: params.map(oid => this.#type(oid)),
+                paramOids: params,
                 returnsRows: rows != null
             };
         });
@@ -188,18 +212,30 @@ export class PgliteDescriber {
         return this.#serial(() => work(this.#pg));
     }
 
-    /** The statement's types as a Typing: nullability conservative, cardinality unknown. */
+    /**
+     * The statement's types as a Typing, with the nullability that nullability.ts reads from the
+     * statement and the catalog; cardinality unknown.
+     */
     async type(sql: string): Promise<Typing> {
         const d = await this.describe(sql);
         if (d.kind === 'error') {
             return d;
         }
+        const nulls = await describedNullability(
+            sql,
+            { columns: d.origins, params: d.paramOids },
+            this.#catalog
+        );
         return {
             kind: 'typed',
-            columns: d.columns,
-            // A non-null parameter is the safe guess: it never lets NULL through where Postgres
-            // would refuse it.
-            params: d.params.map(type => ({ type, nullable: false })),
+            columns: d.columns.map((c, i) => ({
+                ...c,
+                nullable: nulls.columns[i] ?? true
+            })),
+            params: d.params.map((type, i) => ({
+                type,
+                nullable: nulls.params[i] ?? false
+            })),
             cardinality: d.returnsRows ? 'many' : 'none'
         };
     }
@@ -469,7 +505,7 @@ export interface CheckedOptions extends LoadOptions {
  * The static typer, with Postgres behind it: an error or give-up of the static typer is
  * confirmed by PGlite, started on first need, before it is returned. Where PGlite types the
  * statement after all, its types are returned with a note, and with the describer's nullability:
- * PgliteDescriber's takes every column to be nullable and no parameter.
+ * PgliteDescriber's reads it from the statement and PGlite's catalog (nullability.ts).
  */
 export class CheckedTyper implements StatementTyper {
     readonly schema: Schema;
