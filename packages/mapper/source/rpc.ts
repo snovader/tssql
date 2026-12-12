@@ -53,7 +53,7 @@ export function serve(
     const answer = async (message: Message): Promise<void> => {
         const response = await dispatch(handlers, message);
         // A notification gets no response
-        if (message.id !== undefined) {
+        if (message.id != null) {
             send({ id: message.id, ...response });
         }
     };
@@ -106,7 +106,7 @@ async function dispatch(
     message: Message
 ): Promise<{ result: unknown } | { error: ResponseError }> {
     const handler =
-        message.method === undefined ? undefined : handlers[message.method];
+        message.method == null ? undefined : handlers[message.method];
     if (!handler) {
         return {
             error: {

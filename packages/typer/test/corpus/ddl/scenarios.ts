@@ -996,6 +996,14 @@ export const scenarios: Scenario[] = [
         ]
     },
     {
+        name: 'an aggregate in the old syntax is not followed',
+        ddl: `
+            create function longer(text, text) returns text language sql as 'select case when length($2) > length(coalesce($1, $$$$)) then $2 else $1 end';
+            create aggregate longest (basetype = text, sfunc = longer, stype = text);
+            create table w (id int, word text not null);`,
+        statements: ['select longest(word) from w']
+    },
+    {
         name: 'triggers and rules do not change types',
         ddl: `
             create table t (id int primary key, a text, changed timestamptz);

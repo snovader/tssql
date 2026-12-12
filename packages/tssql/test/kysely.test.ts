@@ -1,3 +1,5 @@
+// tssql/kysely: a query as Kysely's compiled query, and run through Kysely with
+// pg over PGlite
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { Kysely, PostgresDialect } from 'kysely';
 import { Pool } from 'pg';

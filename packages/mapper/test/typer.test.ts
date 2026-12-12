@@ -1,3 +1,5 @@
+// The Postgres typer: the types, the errors and what can be NULL, over PGlite
+// with each driver's profile, and over a served Postgres through postgres.js
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

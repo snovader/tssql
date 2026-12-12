@@ -1,7 +1,7 @@
-import type { SqlType } from '@tssql/typer';
 // The catalog's types as TypeScript types: the catalog's rows become the plain type data that
 // `@tssql/typer/render` renders, so that a statement typed by a database and one typed from the
 // schema files get the same TypeScript.
+import type { SqlType } from '@tssql/typer';
 import {
     inputType as renderInput,
     outputType as renderOutput

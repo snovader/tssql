@@ -25,15 +25,21 @@ for (const suite of suites) {
         for (const c of suite.cases) {
             it(c.sql, () => {
                 const o = outcomes.get(c.sql);
-                if (o === undefined) {
+                if (o == null) {
                     throw new Error('not run');
                 }
                 // Whatever else differs, what the static typer says of a statement must hold when
                 // it is run.
                 expect(o.unsound, `static: ${short(o.static)}`).toEqual([]);
+                // Where the statement's author said whether Postgres refuses it, Postgres agrees.
+                if (c.invalid != null) {
+                    expect(o.postgres.kind === 'error', `postgres: ${short(o.postgres)}`).toBe(
+                        c.invalid
+                    );
+                }
                 const expected = known.get(c.sql);
                 const got = o.difference;
-                if (expected !== undefined) {
+                if (expected != null) {
                     expect(got?.kind, expected.why).toBe(expected.kind);
                     return;
                 }

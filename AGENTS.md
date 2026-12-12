@@ -103,9 +103,10 @@ review does.
 - Decide failure behavior explicitly for each API. Consider possible inputs, who
   calls it, and how its output will be consumed before choosing exceptions,
   missing values, or fallbacks. Document and test that choice. The typer answers
-  a statement with its types, an error, or a give-up, rather than throwing;
-  opening a project in the mapper never throws, since an exception there would
-  leave TypeScript with no project for the file.
+  a statement with its types, an error, or a give-up, rather than throwing, and
+  rejects only for what is not about the statement, such as a typer that is
+  closed; opening a project in the mapper never throws, since an exception there
+  would leave TypeScript with no project for the file.
 - Validate external data at appropriate boundaries and establish internal
   invariants deliberately. The mapper's options, the schema files, and the
   `.tssql` files are the user's, and may be wrong in any way. Avoid silently
@@ -178,10 +179,10 @@ review does.
 
 ## The runtime
 
-- At run time a query is a plain `{ text, values }`. Running a `.tssql` file
-  only needs its types stripped, so use only erasable syntax in what `.tssql`
-  files need, and add nothing that a `.tssql` file would have to be compiled
-  for.
+- At run time a query is its `text` and its `values`, with the template's parts
+  under a symbol, for a query that splices it in. Running a `.tssql` file only
+  needs its types stripped, so use only erasable syntax in what `.tssql` files
+  need, and add nothing that a `.tssql` file would have to be compiled for.
 - `tssql` has no dependencies. The drivers and Vite are optional peer
   dependencies, each behind an entry point of its own, and the bundle imports
   them rather than including them. Adding a dependency needs strong

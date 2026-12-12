@@ -14,10 +14,11 @@ typer refuses or gives up on.
 - **Statements** (`test/corpus`, 1,638 statements in 13 suites). Column names,
   column types, parameter types and errors (message and position) must agree
   with Postgres. Two suites, `review` and `review-extra`, come with seed rows:
-  every statement of theirs that both typers accept is also run, and a column
-  the static typer calls NOT NULL must hold no NULL, and the row count must fit
-  the cardinality.
-- **DDL scenarios** (`test/corpus/ddl`, 92 schema scripts). Postgres and the
+  every statement of theirs that both typers accept, and that takes no
+  parameters or has arguments in the corpus, is also run, and a column the
+  static typer calls NOT NULL must hold no NULL, and the row count must fit the
+  cardinality.
+- **DDL scenarios** (`test/corpus/ddl`, 110 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 
@@ -25,10 +26,10 @@ typer refuses or gives up on.
 anything else fails the tests. `node scripts/report.ts` prints the differences
 and the counts.
 
-|               | checked                | agree      | false error | missed error | wrong type | gave up | message differs | unsound when run |
-| ------------- | ---------------------- | ---------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,638                  | 1,579      | 1           | 30           | 0          | 19      | 9               | 0 of 437 run     |
-| DDL scenarios | 92 scripts, 364 checks | 78 scripts | 1           | 8            | 0          | 7       | 2               | 0                |
+|               | checked                 | agree      | false error | missed error | wrong type | gave up | message differs | unsound when run |
+| ------------- | ----------------------- | ---------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
+| Statements    | 1,638                   | 1,579      | 1           | 30           | 0          | 19      | 9               | 0 of 437 run     |
+| DDL scenarios | 110 scripts, 443 checks | 89 scripts | 1           | 8            | 0          | 21      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -40,6 +41,11 @@ What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The
 cross-check (`CheckedTyper` with `confirm: 'all'`, or `verify`) closes that gap
 where it matters.
+
+Where Postgres types a statement in the static typer's place, after an error
+that it doesn't confirm or a give-up, the answer has a note that says so.
+Postgres describes types only, so in that answer every column can be NULL, no
+parameter can, and a statement that returns rows has the cardinality `many`.
 
 ## Known gaps
 
@@ -121,8 +127,9 @@ it gave up on.
   hold NULLs, though Postgres marks it NOT NULL.
 - **CREATE OPERATOR, CREATE CAST and CREATE AGGREGATE** are followed in their
   plain forms (the result of a user-defined operator or aggregate is always
-  nullable). Ordered-set aggregates, operator classes and the old aggregate
-  syntax are skipped with a warning; statements that use them are false errors.
+  nullable). Ordered-set aggregates, the old aggregate syntax, and an operator
+  whose function isn't found are skipped with a warning, and a statement that
+  uses one by its name gives up. Operator classes are skipped with a warning.
 - **Extensions.** Their types are kept opaque and their functions and operators
   unknown: statements that use them give up. A type that nothing in the schema
   files defines is taken for an extension's where the files create one, with a

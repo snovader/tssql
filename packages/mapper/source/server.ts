@@ -2,7 +2,8 @@
 // `initialize` answers at once: TypeScript waits at most 5 seconds from the
 // process's start (10 from 7.2). Nothing loads PGlite or the SQL parser until
 // a project types its first statement; a project on DATABASE_URL connects to
-// its database when it opens (see project.ts).
+// its database when it opens (see project.ts). `initialize` fails where
+// TypeScript doesn't offer UTF-16 positions, the one encoding the mapper has.
 import { Project } from './project.ts';
 import {
     Code,

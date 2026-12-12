@@ -19,7 +19,7 @@ export class Unfollowed extends Error {}
 
 /** A warning as the user reads it: where, then what */
 export const located = (w: Warning): string =>
-    `${w.file === undefined ? '' : `${w.file}: `}${w.message}`;
+    `${w.file == null ? '' : `${w.file}: `}${w.message}`;
 
 export class SchemaTyper implements Typer {
     readonly #typer: CheckedTyper;
@@ -53,7 +53,7 @@ export class SchemaTyper implements Typer {
         for (const warning of schema.warnings) {
             debug(`schema: ${located(warning)}`);
         }
-        if (schema.unfollowed !== undefined) {
+        if (schema.unfollowed != null) {
             throw new Unfollowed(located(schema.unfollowed));
         }
         const typer = new CheckedTyper(schema, files, {
@@ -82,7 +82,7 @@ export class SchemaTyper implements Typer {
         if (typing.kind === 'typed') {
             // A type of Postgres' answer is never opaque; the static typer's answer is
             // Postgres' too where Postgres checked it and said nothing
-            const confirmed = this.#confirmAll && typing.notes === undefined;
+            const confirmed = this.#confirmAll && typing.notes == null;
             return {
                 ok: true,
                 columns: typing.columns.map(c => {
@@ -90,7 +90,7 @@ export class SchemaTyper implements Typer {
                     return {
                         name: c.name,
                         type: columnType(c, this.#driver),
-                        ...(opaque !== undefined && {
+                        ...(opaque != null && {
                             note: `tssql: type "${opaque}" is defined nowhere in the schema files. The static typer takes it for an extension's, whose values arrive as text. If no extension makes it, the schema files are wrong.`
                         })
                     };
@@ -104,10 +104,10 @@ export class SchemaTyper implements Typer {
             return {
                 ok: false,
                 message: typing.message,
-                ...(typing.position !== undefined && {
+                ...(typing.position != null && {
                     position: typing.position
                 }),
-                ...(hint !== undefined && { hint })
+                ...(hint != null && { hint })
             };
         }
         // Postgres couldn't be asked either: it refuses the schema files that the static typer
@@ -133,10 +133,10 @@ function sentence(notes: string[]): string | undefined {
 
 /** The name of a type that the schema files don't define, in or under the type */
 function opaqueType(t: SqlType | undefined): string | undefined {
-    if (t === undefined) {
+    if (t == null) {
         return undefined;
     }
-    if (t.opaque === true) {
+    if (t.opaque) {
         return t.schema === 'public' ? t.name : `${t.schema}.${t.name}`;
     }
     return opaqueType(t.element) ?? opaqueType(t.base) ?? opaqueType(t.subtype);

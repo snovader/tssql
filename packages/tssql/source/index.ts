@@ -47,7 +47,7 @@ export interface SqlTag {
 }
 
 export function isFragment(value: unknown): value is Fragment {
-    return typeof value === 'object' && value !== null && PARTS in value;
+    return typeof value === 'object' && value != null && PARTS in value;
 }
 
 /**

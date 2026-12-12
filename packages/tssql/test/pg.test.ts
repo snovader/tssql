@@ -1,3 +1,4 @@
+// tssql/pg: a query as a named prepared statement, and run with pg over PGlite
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { Client, Pool } from 'pg';
 import { sql, type Query } from '../source/index.ts';

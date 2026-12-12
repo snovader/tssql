@@ -6,7 +6,8 @@ import { PGlite } from '@electric-sql/pglite';
 import type { StatementError } from '../typer.ts';
 import type { Described, Describer } from './types.ts';
 
-export class SchemaError extends Error {}
+/** A schema file that PGlite refuses, with the file's name in its message */
+export class PgliteSchemaError extends Error {}
 
 export async function openPglite(
     files: string[],
@@ -27,7 +28,7 @@ export async function openPglite(
             await serial(() => pg.exec(readFileSync(file, 'utf8')));
         } catch (e) {
             await pg.close().catch(() => {});
-            throw new SchemaError(
+            throw new PgliteSchemaError(
                 `${relative(root, file)}: ${(e as Error).message}`
             );
         }

@@ -139,7 +139,7 @@ export class Schema implements StatementTyper {
                 message:
                     'the schema files leave search_path empty (as pg_dump does); statements are typed with search_path public'
             });
-            cat.searchPath = ['public'];
+            cat.setSearchPath(['public']);
         }
         return new Schema(cat);
     }
@@ -186,7 +186,7 @@ export class Schema implements StatementTyper {
             return {
                 kind: 'error',
                 message: err.message,
-                ...(at !== undefined && { position: at + 1 })
+                ...(at != null && { position: at + 1 })
             };
         }
         if (stmts.length === 0) {
@@ -199,14 +199,14 @@ export class Schema implements StatementTyper {
             };
         }
         const first = stmts[0];
-        if (stmts.length !== 1 || first === undefined) {
+        if (stmts.length !== 1 || first == null) {
             return {
                 kind: 'error',
                 message:
                     'cannot insert multiple commands into a prepared statement'
             };
         }
-        if (this.catalog.unfollowed !== undefined) {
+        if (this.catalog.unfollowed != null) {
             return { kind: 'gave-up', reason: this.catalog.unfollowed.message };
         }
         try {
@@ -249,7 +249,7 @@ export class Schema implements StatementTyper {
                 return {
                     kind: 'error',
                     message: e.message,
-                    ...(e.location !== undefined && {
+                    ...(e.location != null && {
                         position: charPosition(sql, e.location)
                     })
                 };
@@ -299,7 +299,7 @@ const kinds: Record<TypeKind, SqlType['kind']> = {
 
 function toSqlType(cat: StaticCatalog, oid: number, depth: number): SqlType {
     const t = cat.type(oid);
-    if (t === undefined || depth > 8) {
+    if (t == null || depth > 8) {
         return {
             name: `oid:${oid}`,
             schema: '',
@@ -320,13 +320,13 @@ function toSqlType(cat: StaticCatalog, oid: number, depth: number): SqlType {
     if (t.kind === 'd') {
         out.base = toSqlType(cat, t.base, depth + 1);
     }
-    if ((t.kind === 'r' || t.kind === 'm') && t.subtype !== undefined) {
+    if ((t.kind === 'r' || t.kind === 'm') && t.subtype != null) {
         out.subtype = toSqlType(cat, t.subtype, depth + 1);
     }
     if (t.kind === 'e') {
         out.labels = [...t.labels];
     }
-    if (t.opaque === true) {
+    if (t.opaque) {
         out.opaque = true;
     }
     return out;

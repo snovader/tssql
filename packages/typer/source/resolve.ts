@@ -2,7 +2,7 @@
 // parse_coerce.c: which coercions are implicit, the common type of UNION, CASE and COALESCE
 // branches, and how a function or operator call picks one of its overloads. These run over the
 // catalog's real pg_cast, pg_proc and pg_operator rows, so they give Postgres' answers wherever
-// the simplifications noted below do not matter.
+// the simplifications that the functions below note do not matter.
 import { OID, type StaticCatalog } from './catalog.ts';
 
 const polymorphic = new Set<number>([
@@ -85,12 +85,12 @@ export function canCast(cat: StaticCatalog, from: number, to: number): boolean {
     }
     const f = cat.baseType(from);
     const t = cat.baseType(to);
-    if (cat.casts.get(f)?.get(t) !== undefined) {
+    if (cat.casts.get(f)?.get(t) != null) {
         return true;
     }
     const ft = cat.type(f);
     const tt = cat.type(t);
-    if (ft === undefined || tt === undefined) {
+    if (ft == null || tt == null) {
         return true;
     }
     if (ft.category === 'S' || tt.category === 'S') {
@@ -111,7 +111,7 @@ function fitsPolymorphic(
     to: number
 ): boolean {
     const t = cat.type(cat.baseType(from));
-    if (t === undefined) {
+    if (t == null) {
         return false;
     }
     const isArray = t.category === 'A' && t.elem !== 0;
@@ -161,7 +161,7 @@ export function commonType(cat: StaticCatalog, types: number[]): number {
     const first = types[0];
     // All the same type, domains included, keeps that type; otherwise domains count as their base.
     if (
-        first !== undefined &&
+        first != null &&
         first !== OID.unknown &&
         types.every(t => t === first)
     ) {
@@ -171,7 +171,7 @@ export function commonType(cat: StaticCatalog, types: number[]): number {
         .map((t, index) => ({ base: cat.baseType(t), index }))
         .filter((_, index) => types[index] !== OID.unknown);
     const head = known[0];
-    if (head === undefined) {
+    if (head == null) {
         return OID.text;
     }
     let candidate = head.base;
@@ -256,7 +256,7 @@ export function selectCandidate<S>(
     // An exact match; for a binary operator, an unknown side is taken to be the other side's type.
     let probe = inputs;
     const [l, r] = inputs;
-    if (binaryOperator && l !== undefined && r !== undefined) {
+    if (binaryOperator && l != null && r != null) {
         if (l === OID.unknown && r !== OID.unknown) {
             probe = [r, r];
         } else if (r === OID.unknown && l !== OID.unknown) {
@@ -266,7 +266,7 @@ export function selectCandidate<S>(
     const exact = candidates.filter(c =>
         c.args.every((a, i) => a === probe[i])
     );
-    if (exact.length === 1 && exact[0] !== undefined) {
+    if (exact.length === 1 && exact[0] != null) {
         return exact[0];
     }
     if (binaryOperator) {
@@ -278,7 +278,7 @@ export function selectCandidate<S>(
         if (
             based.some((t, i) => t !== probe[i]) &&
             viaBase.length === 1 &&
-            viaBase[0] !== undefined
+            viaBase[0] != null
         ) {
             return viaBase[0];
         }
@@ -293,7 +293,7 @@ export function selectCandidate<S>(
     if (list.length === 0) {
         throw new ResolveError('none');
     }
-    if (list.length === 1 && list[0] !== undefined) {
+    if (list.length === 1 && list[0] != null) {
         return list[0];
     }
 
@@ -308,7 +308,7 @@ export function selectCandidate<S>(
             c.args.filter((a, i) => base[i] !== OID.unknown && a === base[i])
                 .length
     );
-    if (list.length === 1 && list[0] !== undefined) {
+    if (list.length === 1 && list[0] != null) {
         return list[0];
     }
     keepMax(
@@ -321,7 +321,7 @@ export function selectCandidate<S>(
                 );
             }).length
     );
-    if (list.length === 1 && list[0] !== undefined) {
+    if (list.length === 1 && list[0] != null) {
         return list[0];
     }
 
@@ -330,13 +330,13 @@ export function selectCandidate<S>(
         throw new ResolveError('ambiguous');
     }
     const slots = unknownSlots(cat, list, unknowns);
-    if (slots !== undefined) {
+    if (slots != null) {
         const kept = list.filter(c =>
             unknowns.every(i => {
                 const t = cat.type(c.args[i] ?? OID.unknown);
                 const s = slots.get(i);
                 return (
-                    s !== undefined &&
+                    s != null &&
                     (t?.category ?? 'X') === s.category &&
                     (!s.preferred || (t?.preferred ?? false))
                 );
@@ -345,14 +345,14 @@ export function selectCandidate<S>(
         if (kept.length > 0) {
             list = kept;
         }
-        if (list.length === 1 && list[0] !== undefined) {
+        if (list.length === 1 && list[0] != null) {
             return list[0];
         }
     }
     // Last: if every known input has the same type, take the unknowns to be that type too.
     const knownTypes = [...new Set(base.filter(t => t !== OID.unknown))];
     const known = knownTypes[0];
-    if (knownTypes.length === 1 && known !== undefined) {
+    if (knownTypes.length === 1 && known != null) {
         const assumed = inputs.map(t => (t === OID.unknown ? known : t));
         const kept = list.filter(
             c =>
@@ -360,7 +360,7 @@ export function selectCandidate<S>(
                     canCoerce(cat, known, c.args[i] ?? OID.unknown)
                 ) && polymorphicConsistent(cat, c.args, assumed)
         );
-        if (kept.length === 1 && kept[0] !== undefined) {
+        if (kept.length === 1 && kept[0] != null) {
             return kept[0];
         }
     }
@@ -386,7 +386,7 @@ function unknownSlots<S>(
             const t = cat.type(c.args[i] ?? OID.unknown);
             const cc = t?.category ?? 'X';
             const isPref = t?.preferred ?? false;
-            if (category === undefined) {
+            if (category == null) {
                 category = cc;
                 preferred = isPref;
             } else if (cc === category) {
@@ -398,7 +398,7 @@ function unknownSlots<S>(
                 conflict = true;
             }
         }
-        if (category === undefined || (conflict && category !== 'S')) {
+        if (category == null || (conflict && category !== 'S')) {
             return undefined;
         }
         slots.set(i, { category, preferred });
@@ -412,7 +412,7 @@ function isPreferredIn(
     oid: number
 ): boolean {
     const t = cat.type(oid);
-    return t !== undefined && t.preferred && t.category === category;
+    return t != null && t.preferred && t.category === category;
 }
 
 /** What a call's polymorphic arguments bind each family to. */
@@ -436,7 +436,7 @@ function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
     const compatible: number[] = [];
     const b: Binding = {};
     const same = (have: number | undefined, t: number): number => {
-        if (have !== undefined && have !== t) {
+        if (have != null && have !== t) {
             throw new ResolveError('inconsistent polymorphic arguments');
         }
         return t;
@@ -465,7 +465,7 @@ function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
             case OID.anymultirange: {
                 b.multirange = same(b.multirange, t);
                 const range = cat.rangePartner(t);
-                if (range !== undefined) {
+                if (range != null) {
                     b.range = same(b.range, range);
                 }
                 elements.push(cat.rangeSubtype(t));
@@ -484,7 +484,7 @@ function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
             case OID.anycompatiblemultirange: {
                 b.compatibleMultirange = same(b.compatibleMultirange, t);
                 const range = cat.rangePartner(t);
-                if (range !== undefined) {
+                if (range != null) {
                     b.compatibleRange = same(b.compatibleRange, range);
                 }
                 break;
@@ -499,10 +499,10 @@ function bind(cat: StaticCatalog, args: number[], inputs: number[]): Binding {
         }
         b.element = same(b.element, e);
     }
-    if (b.range !== undefined) {
+    if (b.range != null) {
         b.multirange ??= cat.rangePartner(b.range);
     }
-    if (b.compatibleRange !== undefined) {
+    if (b.compatibleRange != null) {
         b.compatibleMultirange ??= cat.rangePartner(b.compatibleRange);
         // A compatible range fixes the common type to its subtype.
         const subtype = cat.rangeSubtype(b.compatibleRange);
@@ -592,5 +592,5 @@ function rangeOf(
     cat: StaticCatalog,
     element: number | undefined
 ): number | undefined {
-    return element === undefined ? undefined : cat.rangeOver(element);
+    return element == null ? undefined : cat.rangeOver(element);
 }

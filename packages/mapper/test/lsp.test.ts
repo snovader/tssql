@@ -62,11 +62,11 @@ class Client {
                 this.#buffer.subarray(end + 4, end + 4 + length).toString()
             ) as Message;
             this.#buffer = this.#buffer.subarray(end + 4 + length);
-            const pending = message.id === undefined ? undefined : this.#pending.get(message.id);
-            if (pending && message.id !== undefined) {
+            const pending = message.id == null ? undefined : this.#pending.get(message.id);
+            if (pending && message.id != null) {
                 pending(message);
                 this.#pending.delete(message.id);
-            } else if (message.id !== undefined && message.method) {
+            } else if (message.id != null && message.method) {
                 // Requests from the server (configuration, capability
                 // registration) get empty answers
                 this.#write({
@@ -156,7 +156,7 @@ describe('the language server', () => {
             }
         );
         const labels = (result.items ?? []).map(i => i.label.replace(/\?$/, ''));
-        expect(labels.toSorted()).toEqual(['authorId', 'search', 'withBody']);
+        expect(labels.sort()).toEqual(['authorId', 'search', 'withBody']);
     });
 
     it('shows the row the database gave a query on hover', async () => {

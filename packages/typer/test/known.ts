@@ -139,7 +139,7 @@ const groups: Array<{
     },
     {
         kind: 'error-message',
-        why: "recursive queries: the restrictions on a recursive query's form are not checked",
+        why: 'recursive queries: a malformed recursive query is reported as a missing relation',
         statements: [
             'with recursive t as (select n from t) select * from t',
             'with recursive t(n) as (select 1 union all select n + 1 from t union all select n + 2 from t) select * from t',
@@ -242,6 +242,13 @@ export const knownDdl: Record<
         {
             kind: 'schema-missed-error',
             why: 'rows are not followed, so a constraint they break goes unseen'
+        }
+    ],
+    'an aggregate in the old syntax is not followed': [
+        {
+            kind: 'gave-up',
+            sql: 'select longest(word) from w',
+            why: 'the old aggregate syntax is skipped, and a statement that uses the aggregate gives up'
         }
     ],
     sequences: [

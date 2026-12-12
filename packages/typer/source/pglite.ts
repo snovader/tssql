@@ -93,17 +93,16 @@ export class PgliteDescriber {
                 throw new SchemaError(
                     err.message,
                     file,
-                    err.position === undefined
-                        ? undefined
-                        : Number(err.position)
+                    err.position == null ? undefined : Number(err.position)
                 );
             }
         }
-        if (options.searchPath !== undefined) {
+        if (options.searchPath != null) {
             // The static typer's search_path, so that both resolve names alike.
             const path = options.searchPath
                 .map(n => `"${n.replaceAll('"', '""')}"`)
                 .join(', ');
+            // `||`: an empty path is written as '', which is how Postgres takes one
             await pg.exec(`set search_path to ${path || "''"}`);
         }
         return new PgliteDescriber(pg);
@@ -133,14 +132,14 @@ export class PgliteDescriber {
             const error = messages.find(m => m.name === 'error') as
                 | { message: string; position?: string; hint?: string }
                 | undefined;
-            if (error !== undefined) {
+            if (error != null) {
                 return {
                     kind: 'error',
                     message: error.message,
-                    ...(error.position !== undefined && {
+                    ...(error.position != null && {
                         position: Number(error.position)
                     }),
-                    ...(error.hint !== undefined && { hint: error.hint })
+                    ...(error.hint != null && { hint: error.hint })
                 };
             }
             const params =
@@ -165,7 +164,7 @@ export class PgliteDescriber {
                     nullable: true
                 })),
                 params: params.map(oid => this.#type(oid)),
-                returnsRows: rows !== undefined
+                returnsRows: rows != null
             };
         });
     }
@@ -257,11 +256,11 @@ export class PgliteDescriber {
         }
         const build = (oid: number, depth: number): SqlType => {
             const known = this.#types.get(oid);
-            if (known !== undefined) {
+            if (known != null) {
                 return known;
             }
             const row = rows.get(oid);
-            if (row === undefined || depth > 8) {
+            if (row == null || depth > 8) {
                 return {
                     name: `oid:${oid}`,
                     schema: '',
@@ -327,7 +326,7 @@ async function contribExtensions(
                 `@electric-sql/pglite/contrib/${name}`
             )) as Record<string, Extension>;
             const ext = mod[name];
-            if (ext !== undefined) {
+            if (ext != null) {
                 out[name] = ext;
             }
         } catch {
@@ -407,18 +406,18 @@ export class CheckedTyper implements StatementTyper {
 
     /** Whether PGlite has been started. */
     get started(): boolean {
-        return this.#describer !== undefined;
+        return this.#describer != null;
     }
 
     /** Each call gets its own copy of the answer, which it may change. */
     async type(sql: string): Promise<Typing> {
         let cached = this.#cache.get(sql);
-        if (cached === undefined) {
+        if (cached == null) {
             cached = this.#type(sql);
             this.#cache.set(sql, cached);
             if (this.#cache.size > cacheSize) {
                 const oldest = this.#cache.keys().next().value;
-                if (oldest !== undefined) {
+                if (oldest != null) {
                     this.#cache.delete(oldest);
                 }
             }
@@ -436,7 +435,7 @@ export class CheckedTyper implements StatementTyper {
         this.#closed = true;
         const describer = this.#describer;
         this.#describer = undefined;
-        if (describer !== undefined) {
+        if (describer != null) {
             const started = await describer.catch(() => undefined);
             await started?.close();
         }
@@ -472,7 +471,7 @@ export class CheckedTyper implements StatementTyper {
         const pg = await describer.type(sql);
         if (own.kind === 'typed') {
             const d = compare(sql, own, pg);
-            if (d === undefined) {
+            if (d == null) {
                 return own;
             }
             if (pg.kind !== 'typed') {
@@ -546,8 +545,7 @@ export function compare(
         }
         if (postgres.kind === 'error') {
             const samePosition =
-                postgres.position === undefined ||
-                postgres.position === own.position;
+                postgres.position == null || postgres.position === own.position;
             if (own.message !== postgres.message || !samePosition) {
                 return diff(
                     'error-message',
@@ -578,7 +576,7 @@ function typeDifferences(own: Typed, postgres: Typed): string[] {
     }
     for (const [i, c] of own.columns.entries()) {
         const p = postgres.columns[i];
-        if (p === undefined) {
+        if (p == null) {
             continue;
         }
         if (c.name !== p.name) {
@@ -597,7 +595,7 @@ function typeDifferences(own: Typed, postgres: Typed): string[] {
     }
     for (const [i, param] of own.params.entries()) {
         const p = postgres.params[i];
-        if (p !== undefined && typeKey(param.type) !== typeKey(p.type)) {
+        if (p != null && typeKey(param.type) !== typeKey(p.type)) {
             out.push(
                 `$${i + 1} ${typeKey(param.type)}, Postgres ${typeKey(p.type)}`
             );
@@ -630,7 +628,7 @@ export async function verify(
         const differences: Difference[] = [];
         for (const sql of statements) {
             const d = compare(sql, schema.type(sql), await pg.type(sql));
-            if (d !== undefined) {
+            if (d != null) {
                 differences.push(d);
             }
         }

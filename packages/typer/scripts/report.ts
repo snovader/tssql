@@ -31,18 +31,18 @@ for (const suite of suites) {
     console.log(`\n## ${suite.name} (${outcomes.length})\n`);
     for (const w of schema.warnings) {
         console.log(
-            `- schema warning: ${w.file === undefined ? '' : `${w.file}: `}${w.message}`
+            `- schema warning: ${w.file == null ? '' : `${w.file}: `}${w.message}`
         );
     }
     for (const o of outcomes) {
         totals.statements++;
         const d = o.difference;
-        if (d === undefined) {
+        if (d == null) {
             totals.agree++;
         } else {
             totals[d.kind]++;
         }
-        if (o.case.nullable !== undefined && o.static.kind === 'typed') {
+        if (o.case.nullable != null && o.static.kind === 'typed') {
             totals.nullJudged++;
             if (o.wrongNulls.length > 0) {
                 totals.nullWrong++;
@@ -56,7 +56,7 @@ for (const suite of suites) {
         }
         if (
             !all &&
-            d === undefined &&
+            d == null &&
             o.wrongNulls.length === 0 &&
             o.unsound.length === 0
         ) {
@@ -91,7 +91,7 @@ if (only.length === 0 || only.includes('ddl')) {
         for (const d of run.differences) {
             ddl[d.kind] = (ddl[d.kind] ?? 0) + 1;
             console.log(
-                `- ${scenario.name}: **${d.kind}**${d.sql === undefined ? '' : ` \`${d.sql}\``}: ${d.detail}`
+                `- ${scenario.name}: **${d.kind}**${d.sql == null ? '' : ` \`${d.sql}\``}: ${d.detail}`
             );
         }
     }

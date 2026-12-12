@@ -5,23 +5,24 @@ statement, adapters that run it with Kysely, pg or postgres.js, and the ways to
 run and publish `.tssql` files.
 
 A `.tssql` file is a TypeScript module. The content mapper types its `sql`
-templates from the database; at run time a query is a plain `{ text, values }`
-with `$1`, `$2`, … placeholders. Running a `.tssql` file only needs its types
-stripped.
+templates from the database; at run time a query is an object with its `text`,
+which has `$1`, `$2`, … placeholders, and its `values`. It also keeps its
+template's parts, under a symbol, for a query that splices it in. Running a
+`.tssql` file only needs its types stripped.
 
 Requires Node.js 24 or later. Only Node 26 is tested.
 
 ## Exports
 
-| Import            | What it is                                                  | Needs      |
-| ----------------- | ----------------------------------------------------------- | ---------- |
-| `tssql`           | `sql`, `sql.fragment`, `isFragment`, and the `Query` types  |            |
-| `tssql/kysely`    | `compile(query)` and `execute(db, query)`                   | `kysely`   |
-| `tssql/pg`        | `prepared(query)`, `run(client, query)` and `statementName` | `pg`       |
-| `tssql/postgres`  | `run(sql, query)`                                           | `postgres` |
-| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports |            |
-| `tssql/vite`      | `tssql()`, a Vite plugin                                    | `vite` 8   |
-| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries             |            |
+| Import            | What it is                                                        | Needs      |
+| ----------------- | ----------------------------------------------------------------- | ---------- |
+| `tssql`           | `sql`, `sql.fragment`, `isFragment`, `Query`, `Fragment`, `RowOf` |            |
+| `tssql/kysely`    | `compile(query)` and `execute(db, query)`                         | `kysely`   |
+| `tssql/pg`        | `prepared(query)`, `run(client, query)` and `statementName`       | `pg`       |
+| `tssql/postgres`  | `run(sql, query)`                                                 | `postgres` |
+| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports       |            |
+| `tssql/vite`      | `tssql()`, a Vite plugin                                          | `vite` 8   |
+| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries                   |            |
 
 The drivers and Vite are optional peer dependencies. The package has no
 dependencies of its own.
@@ -90,6 +91,8 @@ dev server and in builds.
 No plugin: tell esbuild that `.tssql` files are TypeScript.
 
 ```js
+import * as esbuild from 'esbuild';
+
 await esbuild.build({
     entryPoints: ['src/main.ts'],
     bundle: true,
@@ -102,6 +105,9 @@ await esbuild.build({
 No plugin either:
 
 ```js
+// rolldown.config.js
+import { defineConfig } from 'rolldown';
+
 export default defineConfig({
     input: 'src/main.ts',
     moduleTypes: { '.tssql': 'ts' }
@@ -145,7 +151,8 @@ under `rootDir` to the same path under `outDir`, with `.js` for `.tssql`, as
 - It checks and strips every file before it writes any.
 
 Pass `tsc`'s `rootDir` and `outDir`. It skips `node_modules` and hidden
-directories, and follows symbolic links.
+directories, and follows symbolic links. Where it finds no `.tssql` file, it
+says so and succeeds.
 
 ## Developing
 

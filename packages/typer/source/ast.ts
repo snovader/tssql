@@ -19,7 +19,7 @@ export function is<K extends Kind>(
     n: Node | undefined,
     k: K
 ): n is Extract<Node, Record<K, unknown>> {
-    return n !== undefined && k in n;
+    return n != null && k in n;
 }
 
 /** The body of a node of kind `k`, or undefined for any other node. */
@@ -32,7 +32,7 @@ export function get<K extends Kind>(
 
 /** The node's kind. */
 export function kindOf(n: Node | undefined): Kind | undefined {
-    if (n === undefined) {
+    if (n == null) {
         return undefined;
     }
     return Object.keys(n)[0] as Kind;
@@ -50,7 +50,7 @@ export function strs(list: Node[] | undefined): string[] {
 
 /** Where a node starts in the statement, as a byte offset, when the parser recorded one. */
 export function locationOf(n: Node | undefined): number | undefined {
-    if (n === undefined) {
+    if (n == null) {
         return undefined;
     }
     const body = Object.values(n)[0] as { location?: unknown } | undefined;
@@ -69,8 +69,8 @@ export function exprLocation(n: Node | undefined): number | undefined {
         get(n, 'A_Expr')?.lexpr ??
         get(n, 'A_Indirection')?.arg ??
         get(n, 'CollateClause')?.arg;
-    const inner = first === undefined ? undefined : exprLocation(first);
-    if (own === undefined || inner === undefined) {
+    const inner = first == null ? undefined : exprLocation(first);
+    if (own == null || inner == null) {
         return own ?? inner;
     }
     return Math.min(own, inner);
@@ -78,7 +78,7 @@ export function exprLocation(n: Node | undefined): number | undefined {
 
 /** The conjuncts of an AND tree. */
 export function conjuncts(n: Node | undefined): Node[] {
-    if (n === undefined) {
+    if (n == null) {
         return [];
     }
     const bool = get(n, 'BoolExpr');
@@ -90,7 +90,7 @@ export function conjuncts(n: Node | undefined): Node[] {
 
 /** A List node's items, or a bare array of nodes. */
 export function listItems(n: Node | Node[] | undefined): Node[] {
-    if (n === undefined) {
+    if (n == null) {
         return [];
     }
     if (Array.isArray(n)) {
@@ -107,19 +107,18 @@ export function visit(n: unknown, fn: (kind: Kind, node: Node) => void): void {
         }
         return;
     }
-    if (n === null || typeof n !== 'object') {
+    if (n == null || typeof n !== 'object') {
         return;
     }
     const keys = Object.keys(n);
     const first = keys[0];
-    const isNode =
-        keys.length === 1 && first !== undefined && /^[A-Z]/u.test(first);
+    const isNode = keys.length === 1 && first != null && /^[A-Z]/.test(first);
     if (isNode) {
         fn(first as Kind, n as Node);
     }
     const body: object = isNode ? (Object.values(n)[0] as object) : n;
     for (const value of Object.values(body)) {
-        if (value !== null && typeof value === 'object') {
+        if (value != null && typeof value === 'object') {
             visit(value, fn);
         }
     }
