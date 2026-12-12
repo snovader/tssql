@@ -197,8 +197,31 @@ export class Schema implements StatementTyper {
                     'cannot insert multiple commands into a prepared statement'
             };
         }
+        if (this.catalog.unfollowed !== undefined) {
+            return { kind: 'gave-up', reason: this.catalog.unfollowed };
+        }
         try {
-            const inferred = new Inferrer(this.catalog).statement(first.stmt);
+            let inferred = new Inferrer(this.catalog).statement(first.stmt);
+            // A parameter that may be NULL (`coalesce($1, x)`, `$1 is null`) makes what is
+            // computed from it nullable, wherever in the statement that is: read it again
+            // knowing which those are, until no more turn up.
+            // Each pass but the last finds at least one more, so there are no more passes than
+            // parameters.
+            let nullable = new Set<number>();
+            for (let pass = 0; pass <= inferred.params.length; pass++) {
+                const found = new Set(
+                    inferred.params.flatMap((p, i) =>
+                        p.nullable ? [i + 1] : []
+                    )
+                );
+                if (found.size === nullable.size) {
+                    break;
+                }
+                nullable = found;
+                inferred = new Inferrer(this.catalog, nullable).statement(
+                    first.stmt
+                );
+            }
             return {
                 kind: 'typed',
                 columns: inferred.columns.map(c => ({

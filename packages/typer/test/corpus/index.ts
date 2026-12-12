@@ -16,6 +16,12 @@ export interface Suite {
     name: string;
     files: string[];
     cases: Case[];
+    /**
+     * Rows for the schema, loaded into Postgres only. With it, every statement both typers accept
+     * is run (and rolled back), to hold the static answer against what really comes back: a
+     * column called NOT NULL must hold no NULL, and the row count must fit the cardinality.
+     */
+    seed?: string;
 }
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -30,17 +36,26 @@ function sqlFiles(dir: string): string[] {
 
 const shopFiles = sqlFiles(join(here, 'shop', 'migrations'));
 
-/** Statements from a JSON file of `{ sql, category?, note? }`. */
+/** Statements from a JSON file of `{ sql, category?, note?, args? }`. */
 function jsonCases(file: string): Case[] {
     return (
         JSON.parse(readFileSync(file, 'utf8')) as Array<{
             sql: string;
             category?: string;
             note?: string;
+            args?: unknown[];
         }>
-    ).map(c =>
-        q(c.sql, undefined, [c.category, c.note].filter(Boolean).join(': '))
-    );
+    ).map(c => {
+        const made = q(
+            c.sql,
+            undefined,
+            [c.category, c.note].filter(Boolean).join(': ')
+        );
+        if (c.args !== undefined) {
+            made.args = c.args;
+        }
+        return made;
+    });
 }
 
 const heldout = (
@@ -92,7 +107,22 @@ export const suites: Suite[] = [
         cases: jsonCases(join(here, 'parcels', 'cases.json'))
     },
     // GROUP BY validity: valid grouped shapes and the errors.
-    { name: 'grouping', files: shopFiles, cases: grouping }
+    { name: 'grouping', files: shopFiles, cases: grouping },
+    // The probe written after the review of the typer's first pull request, blind to the typer:
+    // a clinic schema with seed rows, so that its statements are also run. The review's own
+    // statements were not kept, so this stands in for them.
+    {
+        name: 'review',
+        files: [join(here, 'review', 'schema.sql')],
+        cases: jsonCases(join(here, 'review', 'cases.json')),
+        seed: join(here, 'review', 'seed.sql')
+    },
+    {
+        name: 'review-extra',
+        files: [join(here, 'review', 'schema.sql')],
+        cases: jsonCases(join(here, 'review', 'cases-extra.json')),
+        seed: join(here, 'review', 'seed.sql')
+    }
 ];
 
 /** The shop schema's files, for tests of their own. */

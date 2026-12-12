@@ -9,6 +9,8 @@ export interface Case {
     nullableParams?: number[];
     /** Where the case comes from, or what it checks. */
     note?: string;
+    /** Values for the statement's parameters, to run it against the suite's seed data. */
+    args?: unknown[];
 }
 
 /** A case, its whitespace collapsed as the mapper sends statements. */

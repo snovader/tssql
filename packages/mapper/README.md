@@ -46,30 +46,38 @@ workspace folder. Installed elsewhere, it reports TS18124.
 | `driver`         | `"pg"`           | The client that decodes rows: `"pg"`, `"postgres"` or `"pglite"`, which decides some types      |
 | `modules`        | `["tssql"]`      | The modules whose `sql` export is the tag                                                       |
 | `maxVariants`    | `64`             | How many combinations of optional fragments one statement may have                              |
-| `sqlErrors`      | `"diagnostics"`  | How a statement's errors reach TypeScript: `"diagnostics"` or `"directives"`, described below   |
+| `sqlErrors`      | `"directives"`   | How a statement's errors reach TypeScript: `"directives"` or `"diagnostics"`, described below   |
 
 ## SQL errors and type errors
 
-TypeScript treats a content mapper's diagnostics as syntax errors, and `tsc`
-reports no type errors for a project that has any (microsoft/TypeScript#65462,
-closed as intended). The language server shows both. With one SQL error and one
-type error, `tsc` prints:
-
-```text
-src/queries.tssql(3,55): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
-```
-
-With `"sqlErrors": "directives"`, the mapper reports each error as an unused
-`Expect` diagnostic directive instead, which TypeScript counts among the type
-errors, and `tsc` prints both:
+TypeScript treats a content mapper's transform diagnostics as parse errors, and
+`tsc` reports no type errors for a project that has any
+(microsoft/TypeScript#65462, closed as intended). Its documentation says not to
+use them for semantic errors, which most SQL errors are. So by default,
+`"sqlErrors": "directives"`, the mapper reports each error as an unused `Expect`
+diagnostic directive, which TypeScript counts among the type errors. With one
+SQL error and one type error, `tsc` prints both:
 
 ```text
 src/main.ts(5,14): error TS2322: Type 'string' is not assignable to type 'number'.
 src/queries.tssql(3,55): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
 ```
 
-The TypeScript team calls this use of directives a misuse, so it isn't the
-default.
+Since they are reported by the checker, a run that skips checking skips them:
+`tsc --noCheck` prints no SQL errors, and neither does a `.tssql` file with
+`// @ts-nocheck`.
+
+With `"sqlErrors": "diagnostics"`, the mapper reports them as transform
+diagnostics instead. They show whether or not TypeScript checks, but while there
+is one, `tsc` prints nothing else:
+
+```text
+src/queries.tssql(3,55): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+```
+
+The language server shows the same in both modes: every SQL error and every type
+error, each at its place. `docs/research/sql-error-reporting.md` in the
+repository has the measurements behind the default.
 
 ## Typers
 

@@ -327,7 +327,8 @@ describe("the mapper's messages", () => {
             return mapper.transform(params);
         };
 
-        const basic = await open('basic', { schema: 'schema.sql' });
+        // Transform diagnostics for this project; the default, directives, for mixed-errors
+        const basic = await open('basic', { schema: 'schema.sql', sqlErrors: 'diagnostics' });
         expectValid(basic, 'OpenProjectResult');
         // With a schema, so that no DATABASE_URL of the machine's is used
         const bad = await open('bad-options', {
@@ -336,10 +337,7 @@ describe("the mapper's messages", () => {
         });
         expectValid(bad, 'OpenProjectResult');
         expect(bad.optionDiagnostics).toHaveLength(1);
-        const directives = await open('mixed-errors', {
-            schema: '../basic/schema.sql',
-            sqlErrors: 'directives'
-        });
+        const directives = await open('mixed-errors', { schema: '../basic/schema.sql' });
         expectValid(directives, 'OpenProjectResult');
 
         const typed = await transform('basic', 'basic', 'src/queries.tssql');

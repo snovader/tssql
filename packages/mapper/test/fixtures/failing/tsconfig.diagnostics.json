@@ -2,10 +2,10 @@
     "extends": "../tsconfig.base.json",
     "contentMappers": [
         {
-            "package": "@tssql/mapper",
+            "package": "tssql-failing-mapper",
             "options": {
                 "schema": "../basic/schema.sql",
-                "sqlErrors": "directives"
+                "sqlErrors": "diagnostics"
             }
         }
     ],

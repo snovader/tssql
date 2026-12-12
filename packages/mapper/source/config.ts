@@ -5,7 +5,7 @@ import type { SqlErrors } from './report.ts';
 
 export type Driver = 'pg' | 'postgres' | 'pglite';
 export const drivers: Driver[] = ['pg', 'postgres', 'pglite'];
-export const sqlErrors: SqlErrors[] = ['diagnostics', 'directives'];
+export const sqlErrors: SqlErrors[] = ['directives', 'diagnostics'];
 /** What types the statements of a project with schema files */
 export type SchemaTyping = 'static' | 'checked' | 'pglite';
 export const schemaTypings: SchemaTyping[] = ['static', 'checked', 'pglite'];
@@ -129,7 +129,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
         }
     }
 
-    let errors: SqlErrors = 'diagnostics';
+    let errors: SqlErrors = 'directives';
     if (input.sqlErrors !== undefined) {
         if (isOneOf(sqlErrors, input.sqlErrors)) {
             errors = input.sqlErrors;

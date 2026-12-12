@@ -33,7 +33,7 @@ export function handlers(): Handlers {
     const failed = (
         content: string,
         messageText: string,
-        how: SqlErrors = 'diagnostics'
+        how: SqlErrors
     ): TransformResult => {
         const { text, mappings = [] } = identity(content);
         return report(
@@ -80,9 +80,12 @@ export function handlers(): Handlers {
             // after five, stop asking
             const project = await projects.get(params.projectHandle);
             if (!project) {
+                // No project, so no "sqlErrors" option to go by: a transform
+                // diagnostic, which shows whether or not TypeScript checks
                 return failed(
                     params.content,
-                    'tssql has no project for this file; restart the TypeScript server.'
+                    'tssql has no project for this file; restart the TypeScript server.',
+                    'diagnostics'
                 );
             }
             try {

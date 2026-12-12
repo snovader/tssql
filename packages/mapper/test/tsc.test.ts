@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { at, fixtures, tsc, tsrsBin } from './helpers.ts';
+import { at, fixtures, linkFailingMapper, tsc, tsrsBin } from './helpers.ts';
 
 const noDatabase = { DATABASE_URL: undefined };
 
@@ -99,7 +99,7 @@ describe('tsc', () => {
             "error tssql1100: No file matches 'missing/*.sql'.",
             `error tssql1100: 'typer' must be one of "static", "checked", "pglite".`,
             `error tssql1100: 'driver' must be one of "pg", "postgres", "pglite".`,
-            `error tssql1100: 'sqlErrors' must be one of "diagnostics", "directives".`,
+            `error tssql1100: 'sqlErrors' must be one of "directives", "diagnostics".`,
             "error tssql1100: Unknown tssql option 'colour'. Known options: schema, typer, databaseUrlEnv, driver, modules, maxVariants, sqlErrors."
         ]);
     });
@@ -113,30 +113,90 @@ describe('tsc', () => {
 });
 
 describe('tsrs', () => {
-    it.each(['basic', 'sql-errors', 'ts-errors', 'mixed-errors/tsconfig.directives.json'])(
-        'runs the mapper as tsc does, for %s',
-        async project => {
-            const [byTsc, byTsrs] = await Promise.all([
-                tsc(project, [], noDatabase),
-                tsc(project, ['--fast'], noDatabase, tsrsBin)
-            ]);
-            expect(byTsrs).toEqual(byTsc);
-        }
-    );
+    it.each([
+        'basic',
+        'sql-errors',
+        'ts-errors',
+        'mixed-errors',
+        'mixed-errors/tsconfig.diagnostics.json'
+    ])('runs the mapper as tsc does, for %s', async project => {
+        const [byTsc, byTsrs] = await Promise.all([
+            tsc(project, [], noDatabase),
+            tsc(project, ['--fast'], noDatabase, tsrsBin)
+        ]);
+        expect(byTsrs).toEqual(byTsc);
+    });
 });
 
 describe('tsc, with one SQL error and one type error', () => {
     const sqlError = `${at('mixed-errors', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
     const typeError = `${at('mixed-errors', 'src/main.ts', 'views')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
 
-    it('prints only the SQL error with transform diagnostics, the default', async () => {
+    it('prints both by default, with the SQL error as a directive', async () => {
         const result = await tsc('mixed-errors', [], noDatabase);
+        expect(result).toEqual({ code: 2, output: [typeError, sqlError].join('\n') });
+    });
+
+    it('prints only the SQL error with sqlErrors: "diagnostics"', async () => {
+        const result = await tsc('mixed-errors/tsconfig.diagnostics.json', [], noDatabase);
         expect(result).toEqual({ code: 2, output: sqlError });
     });
 
-    it('prints both with sqlErrors: "directives"', async () => {
-        const result = await tsc('mixed-errors/tsconfig.directives.json', [], noDatabase);
-        expect(result).toEqual({ code: 2, output: [typeError, sqlError].join('\n') });
+    // What the default costs: a directive is part of checking, so a run that
+    // skips checking skips the SQL error too
+    it('prints nothing by default under --noCheck, and the SQL error with "diagnostics"', async () => {
+        expect(await tsc('mixed-errors', ['--noCheck'], noDatabase)).toEqual({
+            code: 0,
+            output: ''
+        });
+        expect(
+            await tsc('mixed-errors/tsconfig.diagnostics.json', ['--noCheck'], noDatabase)
+        ).toEqual({ code: 2, output: sqlError });
+    });
+
+    // The mapper's own errors take the same path as a statement's
+    it('prints nothing by default under --noCheck for a project with nothing to type against', async () => {
+        expect(await tsc('no-db', ['--noCheck'], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+});
+
+describe('tsc, with a SQL error in a file that starts with // @ts-nocheck', () => {
+    const sqlError = `${at('nocheck', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
+    // What follows from the statement failing, in the file that reads its row
+    const unknownRow = `${at('nocheck', 'src/main.ts', 'user.id')}: error TS18046: 'user' is of type 'unknown'.`;
+
+    it('drops the SQL error by default: TypeScript reports no directive of such a file', async () => {
+        expect(await tsc('nocheck', [], noDatabase)).toEqual({ code: 2, output: unknownRow });
+    });
+
+    it('prints the SQL error, and nothing else, with sqlErrors: "diagnostics"', async () => {
+        expect(await tsc('nocheck/tsconfig.diagnostics.json', [], noDatabase)).toEqual({
+            code: 2,
+            output: sqlError
+        });
+    });
+});
+
+// "tssql failed on this file" is an error at offset 0 with no length. As a
+// directive, it has an empty range for TypeScript to report it at
+describe('tsc, with a mapper whose transform throws', () => {
+    const failure = 'src/q.tssql(1,1): error tssql1005: tssql failed on this file: boom';
+    const typeError = `${at('failing', 'src/main.ts', 'n:')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
+
+    beforeAll(linkFailingMapper);
+
+    it('prints the failure by default, as a directive, with the type error', async () => {
+        expect(await tsc('failing', [], noDatabase)).toEqual({
+            code: 2,
+            output: [typeError, failure].join('\n')
+        });
+    });
+
+    it('prints only the failure with sqlErrors: "diagnostics"', async () => {
+        expect(await tsc('failing/tsconfig.diagnostics.json', [], noDatabase)).toEqual({
+            code: 2,
+            output: failure
+        });
     });
 });
 

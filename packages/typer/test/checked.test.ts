@@ -139,17 +139,14 @@ describe('verify', () => {
     it('lists only the statements where the static typer and Postgres differ', async () => {
         const report = await verify(shopSchema, [
             'select id, status from orders',
-            'select count(*) over (order by sku range between 1 preceding and current row) from products',
+            'select 1::text(5)',
             'select json_array(select id from orders)',
             'select nope from orders'
         ]);
         expect(report.statements).toBe(4);
         expect(report.agree).toBe(2);
         expect(report.differences.map(d => [d.kind, d.sql])).toEqual([
-            [
-                'missed-error',
-                'select count(*) over (order by sku range between 1 preceding and current row) from products'
-            ],
+            ['missed-error', 'select 1::text(5)'],
             ['gave-up', 'select json_array(select id from orders)']
         ]);
     });

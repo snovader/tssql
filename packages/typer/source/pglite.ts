@@ -194,6 +194,29 @@ export class PgliteDescriber {
         };
     }
 
+    /**
+     * Runs a statement and returns its rows as arrays, for checks against what Postgres really
+     * returns. json and jsonb values come back as their text, so that a JSON null is not taken
+     * for an SQL NULL.
+     */
+    query(sql: string, params: unknown[] = []): Promise<unknown[][]> {
+        return this.#serial(async () => {
+            const text = (value: string): string => value;
+            const result = await this.#pg.query<unknown[]>(sql, params, {
+                rowMode: 'array',
+                parsers: { 114: text, 3802: text }
+            });
+            return result.rows;
+        });
+    }
+
+    /** Runs statements with no result, such as BEGIN and ROLLBACK. */
+    exec(sql: string): Promise<void> {
+        return this.#serial(async () => {
+            await this.#pg.exec(sql);
+        });
+    }
+
     close(): Promise<void> {
         return this.#serial(() => this.#pg.close());
     }
