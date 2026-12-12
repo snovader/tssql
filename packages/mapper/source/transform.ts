@@ -1,4 +1,3 @@
-import { drivers } from './drivers.ts';
 // A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag:
 // the row, the parameters, how many rows there are, and, where the row's types depend on the
 // driver, the drivers that decode it so.
@@ -15,6 +14,8 @@ import { drivers } from './drivers.ts';
 // the database gave its parameter. A statement's errors go through `report` (report.ts), each at its
 // place in the file and with its kind: a statement that can't be typed at all (no database, too
 // many variants) is a failure, which no run of TypeScript should drop.
+
+import { drivers } from './drivers.ts';
 import {
     Code,
     SpanMapKind,

@@ -9,6 +9,7 @@ At run time Kysely runs the statements against PGlite, an in-memory Postgres.
 | `migrations/*.sql`          | The schema: two tables, two enums and a view                  |
 | `src/users.tssql`           | Queries on users: an insert with `returning`, plain selects   |
 | `src/posts.tssql`           | Queries on posts: a shared fragment and a branching statement |
+| `src/schema.tssql`          | The two enums, named in TypeScript                            |
 | `src/database.ts`           | PGlite, migrated, behind Kysely's PGlite dialect              |
 | `src/app.ts`, `src/main.ts` | The app, and the script that runs it                          |
 | `test/app.test.ts`          | Runs the app, and checks what the rows hold at run time       |
@@ -78,7 +79,8 @@ columns, but the mapper works it out from the view's query, so `name` is a
 - `driver` says which client decodes the rows, which decides some types.
   Kysely's `PGliteDialect` hands over PGlite's rows, so it's `"pglite"`. With
   it, a `bigint` column such as `count(*)` is a `number`; with `"pg"`, it would
-  be a `string`.
+  be a `string`. Running such a query with a driver that decodes it otherwise is
+  a type error, as [Running](#5-running) shows.
 - `rewriteRelativeImportExtensions` is required by the mapper's manifest
   (TS18120), even though this project emits nothing.
 
@@ -122,14 +124,30 @@ The mapper sees only the file's syntax. A `${}` is a fragment only where the
 file shows it: an inline `sql` or `sql.fragment`, a `const` declared with one,
 or a `? :` between two of those. Anything else is a value, sent as a parameter.
 
-An enum's labels have no TypeScript name of their own. `src/users.tssql` takes
-them from a column of that type:
+### 4. The schema's types
+
+`src/schema.tssql` names the enums of the migrations in TypeScript:
 
 ```ts
-export type Role = RowOf<ReturnType<typeof userByEmail>>['role'];
+import type { SqlType } from 'tssql';
+
+export type Role = SqlType<'user_role'>;
+export type PostStatus = SqlType<'post_status'>;
 ```
 
-### 4. Type checking
+The mapper fills in each `SqlType` from the migrations, as it types the
+statements: `Role` is `"reader" | "author" | "editor"`. A migration that adds a
+label changes it, with nothing to generate. `src/users.tssql` imports `Role` for
+`createUser`'s parameter.
+
+A name is written as in SQL, and one that the migrations don't define is an
+error at its place:
+
+```text
+src/schema.tssql(8,29): error tssql1001: type "user_rol" does not exist
+```
+
+### 5. Type checking
 
 ```sh
 yarn typecheck
@@ -143,28 +161,31 @@ A mistake in a statement is reported at its place in the `.tssql` file. Write
 `nmae` for `name` in `userByEmail`, and `tsc` prints:
 
 ```text
-src/app.ts(64,23): error TS2339: Property 'name' does not exist on type '{}'.
-src/users.tssql(7,16): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
-src/users.tssql(15,58): error TS2339: Property 'role' does not exist on type 'unknown'.
+src/app.ts(55,39): error TS2345: Argument of type 'Query<unknown, "many">' is not assignable to parameter of type 'Query<unknown, "one" | "zero-or-one"> & RunsOn<"pglite">'.
+  Type 'Query<unknown, "many">' is not assignable to type 'Query<unknown, "one" | "zero-or-one">'.
+    Type '"many"' is not assignable to type '"one" | "zero-or-one"'.
+src/app.ts(63,23): error TS2339: Property 'name' does not exist on type '{}'.
+src/users.tssql(8,16): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
 ```
 
-A statement with an error has the row `unknown`, so what uses its row fails too:
-here `Role`, and the app's `found?.name`.
+A statement with an error has the row `unknown`, and may return any number of
+rows, so what uses it fails too: here the app's `oneOrNull`, and its
+`found?.name`.
 
 A value of the wrong type is TypeScript's own error. Pass `'admin'` as a role:
 
 ```text
-src/app.ts(53,60): error TS2345: Argument of type '"admin"' is not assignable to parameter of type '"author" | "editor" | "reader"'.
+src/app.ts(52,60): error TS2345: Argument of type '"admin"' is not assignable to parameter of type '"author" | "editor" | "reader"'.
 ```
 
-A mistake in a migration is reported on each statement in the project, with the
-migration's name, since no statement can be typed without the schema:
+A mistake in a migration is reported on each statement and each `SqlType` in the
+project, with the migration's name, since none can be typed without the schema:
 
 ```text
 src/posts.tssql(14,6): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
 ```
 
-### 5. Running
+### 6. Running
 
 ```sh
 yarn start
@@ -197,18 +218,39 @@ const found = await oneOrNull(db, userByEmail('brian@example.com'));
 Passing `one` a statement that may return no row is a type error:
 
 ```text
-src/app.ts(55,33): error TS2345: Argument of type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "zero-or-one">' is not assignable to parameter of type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "one">'.
-  Type '"zero-or-one"' is not assignable to type '"one"'.
+src/app.ts(55,33): error TS2345: Argument of type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "zero-or-one">' is not assignable to parameter of type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "one"> & RunsOn<"pglite">'.
+  Type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "zero-or-one">' is not assignable to type 'Query<{ id: number; name: string; email: string; role: "author" | "editor" | "reader"; }, "one">'.
+    Type '"zero-or-one"' is not assignable to type '"one"'.
 ```
 
 Each function also checks the rows that came back, and throws a
 `CardinalityError` where their count isn't what the type says. A statement that
 may return many rows, such as `searchPosts`, runs with `execute`.
 
-The app's `Kysely` is a `Kysely<unknown>`. The queries are typed in `.tssql`
-files, so Kysely's own query builder has no tables to know.
+Kysely's dialect decides which driver decodes the rows, and a `Kysely` doesn't
+say which dialect it has. So `src/database.ts` names the driver in its type:
 
-### 6. The editor
+```ts
+export type Database = Kysely<WithDriver<'pglite'>>;
+```
+
+`tssql/kysely` then runs only the queries that the mapper typed for PGlite's
+rows. The mapper marks a query whose row another driver would decode otherwise:
+`authorStats` is a
+`Query<{ …; published: number; … }, "many"> & TypedFor<"pglite">`, since pg
+would make its `count(*)` a string. Name `'pg'` instead, and `tsc` refuses it:
+
+```text
+src/app.ts(59,37): error TS2345: Argument of type 'Query<{ author_id: number; name: string; published: number; last_published_at: Date | null; }, "many"> & TypedFor<"pglite">' is not assignable to parameter of type 'Query<{ author_id: number; name: string; published: number; last_published_at: Date | null; }, Cardinality> & RunsOn<"pg">'.
+```
+
+A query that every driver decodes alike, such as `userByEmail`, has no mark, and
+runs with any. A `Kysely` that doesn't name its driver runs only those.
+
+The database type has no tables: the queries are typed in `.tssql` files, so
+Kysely's own query builder has none to know.
+
+### 7. The editor
 
 The language server of TypeScript 7.1 runs the mapper when the editor starts it
 with `runExternalCode`. It then shows the row on hover, completes inside `${}`,

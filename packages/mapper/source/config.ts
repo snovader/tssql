@@ -1,11 +1,13 @@
-import { drivers } from './drivers.ts';
 // The content mapper's options: the `options` object of its `contentMappers`
 // entry in tsconfig.json
+
+import { drivers } from './drivers.ts';
 import { Code, type OptionDiagnosticResult } from './protocol.ts';
 import type { SqlErrors } from './report.ts';
 import type { Driver } from './typer.ts';
 
 export type { Driver } from './typer.ts';
+
 export const sqlErrors: SqlErrors[] = ['by-kind', 'diagnostics'];
 /** What types the statements of a project with schema files */
 export type SchemaTyping = 'static' | 'checked' | 'pglite';

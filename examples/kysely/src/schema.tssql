@@ -1,0 +1,11 @@
+// The schema's own types, named in TypeScript. The mapper fills in each
+// `SqlType` from the migrations, as it types the statements, so they change
+// with the migrations and need no step to generate them.
+
+import type { SqlType } from 'tssql';
+
+/** The labels of the enum user_role */
+export type Role = SqlType<'user_role'>;
+
+/** The labels of the enum post_status */
+export type PostStatus = SqlType<'post_status'>;
