@@ -1,0 +1,208 @@
+[
+    {
+        "sql": "insert into items (name) values ($1) returning id",
+        "category": "cardinality/trigger",
+        "note": "a BEFORE INSERT trigger may skip the row",
+        "args": ["skip"]
+    },
+    {
+        "sql": "insert into items (name, note) values ($1, $2) returning id, note",
+        "category": "cardinality/trigger",
+        "note": "the row the trigger keeps",
+        "args": ["keep", "x"]
+    },
+    {
+        "sql": "update items set note = $1 where id = $2 returning id",
+        "category": "cardinality/trigger",
+        "note": "a BEFORE UPDATE trigger may skip the row",
+        "args": ["x", 2]
+    },
+    {
+        "sql": "delete from items where id = $1 returning name",
+        "category": "cardinality/trigger",
+        "note": "a BEFORE DELETE trigger may skip the row",
+        "args": [2]
+    },
+    {
+        "sql": "with i as (insert into items (name) values ('skip') returning id) select count(*) from i",
+        "category": "cardinality/trigger",
+        "note": "a count of the rows the trigger left is one row"
+    },
+    {
+        "sql": "insert into items (name) values ('keep'), ('skip') returning id",
+        "category": "cardinality/trigger",
+        "note": "two rows, of which the trigger skips one"
+    },
+    {
+        "sql": "update notes set name = $1 where id = $2 and note is not null returning note",
+        "category": "cardinality/trigger",
+        "note": "a BEFORE UPDATE trigger may set what WHERE tested to NULL",
+        "args": ["clear", 2]
+    },
+    {
+        "sql": "update only notes set name = $1 where note is not null returning id, note",
+        "category": "cardinality/trigger",
+        "note": "ONLY still reaches the table's own trigger",
+        "args": ["clear"]
+    },
+    {
+        "sql": "delete from notes where note is not null returning note",
+        "category": "cardinality/trigger",
+        "note": "DELETE returns the old row, which a trigger cannot change"
+    },
+    {
+        "sql": "insert into notes (name, note) values ($1, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "a trigger on UPDATE only leaves an INSERT its row",
+        "args": ["clear", "x"]
+    },
+    {
+        "sql": "insert into counters values ($1, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "a trigger on UPDATE only leaves an INSERT its row",
+        "args": [3, "skip"]
+    },
+    {
+        "sql": "insert into counters values ($1, $2) on conflict (id) do update set note = excluded.name returning id",
+        "category": "cardinality/trigger",
+        "note": "the BEFORE UPDATE trigger may skip the row of the conflict",
+        "args": [2, "x"]
+    },
+    {
+        "sql": "insert into counters values ($1, $2) on conflict (id) do nothing returning id",
+        "category": "cardinality/trigger",
+        "args": [2, "x"]
+    },
+    {
+        "sql": "insert into quiet (name) values ($1) returning id",
+        "category": "cardinality/trigger",
+        "note": "AFTER, statement-level, disabled and dropped triggers skip no row",
+        "args": ["skip"]
+    },
+    {
+        "sql": "update quiet set name = $1 where note is not null returning note",
+        "category": "cardinality/trigger",
+        "note": "a trigger disabled with ALL changes no row",
+        "args": ["skip"]
+    },
+    {
+        "sql": "insert into replicated (name) values ($1) returning id",
+        "category": "cardinality/trigger",
+        "note": "a trigger enabled for REPLICA may fire, in a session that is one",
+        "args": ["skip"]
+    },
+    {
+        "sql": "insert into parts values ($1, $2, $3) returning id",
+        "category": "cardinality/trigger",
+        "note": "the trigger of the partition the row is routed to",
+        "args": [1, 2, "skip"]
+    },
+    {
+        "sql": "insert into parts_two values ($1, 2, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "a partition keeps its own trigger when attached",
+        "args": [1, "skip"]
+    },
+    {
+        "sql": "insert into parts_one values ($1, 1, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "another partition has no trigger",
+        "args": [1, "skip"]
+    },
+    {
+        "sql": "insert into cloned_one values ($1, 1, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "a partition attached later gets the clone",
+        "args": [1, "skip"]
+    },
+    {
+        "sql": "insert into cloned_gone values ($1, 2, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "a partition detached loses the clone",
+        "args": [1, "skip"]
+    },
+    {
+        "sql": "insert into cloned_only_one values ($1, 1, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "ALTER TABLE ONLY disables the trigger of the partitioned table, not its clones",
+        "args": [1, "skip"]
+    },
+    {
+        "sql": "insert into cloned_only values ($1, 1, $2) returning id",
+        "category": "cardinality/trigger",
+        "note": "the clone fires for a row routed to the partition",
+        "args": [1, "skip"]
+    },
+    {
+        "sql": "insert into animals (name) values ($1) returning id",
+        "category": "cardinality/trigger",
+        "note": "an INSERT into a parent fires no trigger of the tables that inherit from it",
+        "args": ["skip"]
+    },
+    {
+        "sql": "insert into birds (name, wings) values ($1, 2) returning id",
+        "category": "cardinality/trigger",
+        "args": ["skip"]
+    },
+    {
+        "sql": "update only animals set name = $1 where note is not null returning note",
+        "category": "cardinality/trigger",
+        "note": "ONLY leaves out the trigger of the table that inherits",
+        "args": ["x"]
+    },
+    {
+        "sql": "insert into logged (name) values ($1) returning id",
+        "category": "cardinality/rule",
+        "note": "a DO ALSO rule leaves RETURNING to the INSERT",
+        "args": ["x"]
+    },
+    {
+        "sql": "insert into redirected (name) values ($1) returning id, name",
+        "category": "cardinality/rule",
+        "note": "a DO INSTEAD rule returns what its action does",
+        "args": ["x"]
+    },
+    {
+        "sql": "insert into redirected (name) values ($1)",
+        "category": "cardinality/rule",
+        "args": ["x"]
+    },
+    {
+        "sql": "delete from muted where id = $1 returning id",
+        "category": "cardinality/rule",
+        "note": "DO INSTEAD NOTHING refuses RETURNING",
+        "args": [1],
+        "invalid": true
+    },
+    {
+        "sql": "delete from muted where id = $1",
+        "category": "cardinality/rule",
+        "args": [1]
+    },
+    {
+        "sql": "update muted set name = $1 where id = $2 returning id",
+        "category": "cardinality/rule",
+        "note": "a disabled rule does nothing",
+        "args": ["x", 1]
+    },
+    {
+        "sql": "insert into logged (id, name) values ($1, $2) on conflict (id) do nothing returning id",
+        "category": "cardinality/rule",
+        "note": "no ON CONFLICT on a table with INSERT rules",
+        "args": [1, "x"],
+        "invalid": true
+    },
+    {
+        "sql": "with l as (insert into logged (name) values ($1) returning id) select id from l",
+        "category": "cardinality/rule",
+        "note": "no DO ALSO rule in WITH",
+        "args": ["x"],
+        "invalid": true
+    },
+    {
+        "sql": "insert into secured (name) values ($1) returning id",
+        "category": "cardinality/rls",
+        "note": "row-level security refuses a row rather than skipping it",
+        "args": ["x"]
+    }
+]

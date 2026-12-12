@@ -22,9 +22,22 @@ import {
     type Column,
     type PgType,
     type Relation,
-    type StaticCatalog
+    type StaticCatalog,
+    type WriteEvent
 } from './catalog.ts';
 import { displayType, resolveTypeName, Inferrer } from './infer.ts';
+import {
+    cloneTriggers,
+    createRule,
+    createTrigger,
+    dropRule,
+    dropTrigger,
+    enableRule,
+    enableTriggers,
+    removeClonedTriggers,
+    renameRule,
+    renameTrigger
+} from './triggers.ts';
 
 /** A schema file Postgres would refuse, or one the static catalog cannot follow. */
 export class SchemaError extends Error {
@@ -185,9 +198,9 @@ const ignored = new Set([
     'GrantStmt',
     'GrantRoleStmt',
     'AlterOwnerStmt',
+    // Row-level security makes a write fail rather than skip a row: see triggers.ts.
     'CreatePolicyStmt',
     'AlterPolicyStmt',
-    'CreateTrigStmt',
     'CreateEventTrigStmt',
     'CreateSeqStmt',
     'AlterSeqStmt',
@@ -400,6 +413,10 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         createTableAs(cat, b.CreateTableAsStmt);
     } else if ('CreateFunctionStmt' in b) {
         createFunction(cat, b.CreateFunctionStmt);
+    } else if ('CreateTrigStmt' in b) {
+        createTriggerOf(cat, b.CreateTrigStmt);
+    } else if ('RuleStmt' in b) {
+        createRuleOf(cat, b.RuleStmt);
     } else if ('DefineStmt' in b) {
         define(cat, b.DefineStmt);
     } else if ('CreateCastStmt' in b) {
@@ -441,6 +458,60 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     } else {
         cat.warnings.push({ message: `${kind} is not modelled` });
     }
+}
+
+/** The bits of CreateTrigStmt's timing and events, as Postgres' trigger.h has them. */
+const TRIGGER_TYPE = { before: 2, insert: 4, delete: 8, update: 16 };
+
+/**
+ * CREATE TRIGGER: which writes it runs before, row by row. Its function isn't read, so a BEFORE
+ * ROW trigger is taken to skip or change rows, whatever its WHEN or UPDATE OF columns.
+ */
+function createTriggerOf(cat: StaticCatalog, b: Body<'CreateTrigStmt'>): void {
+    const rel = findRelation(cat, b.relation);
+    const row = b.row === true;
+    const events = b.events ?? 0;
+    const before =
+        row && b.timing === TRIGGER_TYPE.before
+            ? (['insert', 'delete', 'update'] as const).filter(
+                  e => (events & TRIGGER_TYPE[e]) !== 0
+              )
+            : [];
+    createTrigger(
+        rel,
+        { name: b.trigname ?? '', row, before, enabled: true },
+        b.replace === true
+    );
+}
+
+const ruleEvents = new Map<string, WriteEvent>([
+    ['CMD_INSERT', 'insert'],
+    ['CMD_UPDATE', 'update'],
+    ['CMD_DELETE', 'delete']
+]);
+
+/** CREATE RULE on INSERT, UPDATE or DELETE. A table can't have one ON SELECT. */
+function createRuleOf(cat: StaticCatalog, b: Body<'RuleStmt'>): void {
+    const rel = findRelation(cat, b.relation);
+    const event = ruleEvents.get(b.event ?? '');
+    if (event == null) {
+        if (rel.kind === 'table') {
+            throw new SqlError(
+                `relation "${rel.name}" cannot have ON SELECT rules`
+            );
+        }
+        throw new GiveUp(`a rule ON SELECT of ${rel.name}`);
+    }
+    createRule(
+        rel,
+        {
+            name: b.rulename ?? '',
+            event,
+            instead: b.instead === true,
+            enabled: true
+        },
+        b.replace === true
+    );
 }
 
 /** What follows a name in SQL that is no call of a function: `in (`, `exists (`, `cast(` */
@@ -1084,6 +1155,7 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         if (b.partbound != null) {
             rel.keys.push(...structuredClone(p.keys));
             rel.partition = true;
+            cloneTriggers(p, rel);
         }
     }
     if (b.ofTypename != null) {
@@ -1313,7 +1385,7 @@ function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
     // All of an ALTER TABLE's changes happen, or none.
     const undo = cmds.length > 1 ? cat.snapshot() : undefined;
     try {
-        alterRelation(cat, rel, cmds, b.relation?.inh !== false);
+        alterRelation(cat, rel, cmds, b.relation?.inh === true);
     } catch (e) {
         undo?.();
         throw e;
@@ -1338,7 +1410,7 @@ function alterRelation(
 ): void {
     try {
         for (const cmd of cmds) {
-            alterCommand(cat, rel, cmd);
+            alterCommand(cat, rel, cmd, recurse);
         }
     } finally {
         nameNotNulls(rel);
@@ -1532,6 +1604,7 @@ const ignoredAlters = new Set([
     'AT_AddIndex',
     'AT_ValidateConstraint',
     'AT_ChangeOwner',
+    // Row-level security makes a write fail rather than skip a row: see triggers.ts.
     'AT_EnableRowSecurity',
     'AT_DisableRowSecurity',
     'AT_ForceRowSecurity',
@@ -1539,10 +1612,6 @@ const ignoredAlters = new Set([
     'AT_SetStatistics',
     'AT_SetStorage',
     'AT_SetCompression',
-    'AT_EnableTrig',
-    'AT_DisableTrig',
-    'AT_EnableTrigAll',
-    'AT_DisableTrigAll',
     'AT_ReplicaIdentity',
     'AT_ClusterOn',
     'AT_SetRelOptions',
@@ -1555,7 +1624,8 @@ const ignoredAlters = new Set([
 function alterCommand(
     cat: StaticCatalog,
     rel: Relation,
-    c: Body<'AlterTableCmd'>
+    c: Body<'AlterTableCmd'>,
+    recurse: boolean
 ): void {
     const col = (): Column => {
         const found = rel.columns.find(x => x.name === c.name);
@@ -1683,6 +1753,7 @@ function alterCommand(
         }
         case 'AT_AttachPartition': {
             const child = findRelation(cat, get(c.def, 'PartitionCmd')?.name);
+            cloneTriggers(rel, child);
             adopt(rel, child);
             child.partition = true;
             // A partition's columns are all its parent's.
@@ -1706,8 +1777,40 @@ function alterCommand(
             const child = findRelation(cat, get(c.def, 'PartitionCmd')?.name);
             disown(rel, child);
             delete child.partition;
+            removeClonedTriggers(child);
             return;
         }
+        // A trigger enabled ALWAYS or REPLICA may fire, as one enabled for ORIGIN does.
+        case 'AT_EnableTrig':
+        case 'AT_EnableAlwaysTrig':
+        case 'AT_EnableReplicaTrig':
+        case 'AT_DisableTrig':
+            enableTriggers(
+                rel,
+                c.name ?? '',
+                c.subtype !== 'AT_DisableTrig',
+                recurse
+            );
+            return;
+        // The triggers that ALL names and USER doesn't are Postgres' own, which skip no row.
+        case 'AT_EnableTrigAll':
+        case 'AT_EnableTrigUser':
+        case 'AT_DisableTrigAll':
+        case 'AT_DisableTrigUser':
+            enableTriggers(
+                rel,
+                undefined,
+                c.subtype === 'AT_EnableTrigAll' ||
+                    c.subtype === 'AT_EnableTrigUser',
+                recurse
+            );
+            return;
+        case 'AT_EnableRule':
+        case 'AT_EnableAlwaysRule':
+        case 'AT_EnableReplicaRule':
+        case 'AT_DisableRule':
+            enableRule(rel, c.name ?? '', c.subtype !== 'AT_DisableRule');
+            return;
         case 'AT_AddInherit':
             // ALTER TABLE child INHERIT parent: the table altered is the child.
             adopt(findRelation(cat, get(c.def, 'RangeVar')), rel);
@@ -1842,6 +1945,16 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
             cat.renameType(schema, name, newname);
             return;
         }
+        case 'OBJECT_TRIGGER':
+            renameTrigger(
+                findRelation(cat, b.relation),
+                b.subname ?? '',
+                newname
+            );
+            return;
+        case 'OBJECT_RULE':
+            renameRule(findRelation(cat, b.relation), b.subname ?? '', newname);
+            return;
         default:
             cat.warnings.push({
                 message: `RENAME ${b.renameType} is not modelled`
@@ -1949,6 +2062,31 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
             case 'OBJECT_EXTENSION':
                 cat.extensions.delete(str(obj));
                 break;
+            case 'OBJECT_TRIGGER':
+            case 'OBJECT_RULE': {
+                // [schema,] table, name
+                const names = strs(get(obj, 'List')?.items);
+                const table = names.slice(0, -1);
+                const rel = cat.relation(
+                    table.at(-1) ?? '',
+                    table.length > 1 ? table.at(-2) : undefined
+                );
+                if (rel == null) {
+                    if (b.missing_ok) {
+                        continue;
+                    }
+                    throw new SqlError(
+                        `relation "${table.join('.')}" does not exist`
+                    );
+                }
+                const name = names.at(-1) ?? '';
+                if (b.removeType === 'OBJECT_TRIGGER') {
+                    dropTrigger(cat, rel, name, b.missing_ok === true);
+                } else {
+                    dropRule(rel, name, b.missing_ok === true);
+                }
+                break;
+            }
             case 'OBJECT_INDEX': {
                 // A dropped unique index no longer makes a key.
                 const names = strs(get(obj, 'List')?.items);

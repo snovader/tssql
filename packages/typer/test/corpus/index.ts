@@ -115,6 +115,14 @@ export const suites: Suite[] = [
         cases: jsonCases(join(here, 'review', 'cases.json')),
         seed: join(here, 'review', 'seed.sql')
     },
+    // Triggers and rules that skip or change the rows a write returns, with seed rows that they
+    // skip, so that each cardinality is held against the rows that come back.
+    {
+        name: 'triggers',
+        files: [join(here, 'triggers', 'schema.sql')],
+        cases: jsonCases(join(here, 'triggers', 'cases.json')),
+        seed: join(here, 'triggers', 'seed.sql')
+    },
     {
         name: 'review-extra',
         files: [join(here, 'review', 'schema.sql')],
