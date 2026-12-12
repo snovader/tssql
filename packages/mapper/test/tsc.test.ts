@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { at, fixtures, tsc, tsrsBin } from './helpers.ts';
+import { at, fixtures, linkFailingMapper, tsc, tsrsBin } from './helpers.ts';
 
 const noDatabase = { DATABASE_URL: undefined };
 
@@ -151,6 +151,51 @@ describe('tsc, with one SQL error and one type error', () => {
         expect(
             await tsc('mixed-errors/tsconfig.diagnostics.json', ['--noCheck'], noDatabase)
         ).toEqual({ code: 2, output: sqlError });
+    });
+
+    // The mapper's own errors take the same path as a statement's
+    it('prints nothing by default under --noCheck for a project with nothing to type against', async () => {
+        expect(await tsc('no-db', ['--noCheck'], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+});
+
+describe('tsc, with a SQL error in a file that starts with // @ts-nocheck', () => {
+    const sqlError = `${at('nocheck', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
+    // What follows from the statement failing, in the file that reads its row
+    const unknownRow = `${at('nocheck', 'src/main.ts', 'user.id')}: error TS18046: 'user' is of type 'unknown'.`;
+
+    it('drops the SQL error by default: TypeScript reports no directive of such a file', async () => {
+        expect(await tsc('nocheck', [], noDatabase)).toEqual({ code: 2, output: unknownRow });
+    });
+
+    it('prints the SQL error, and nothing else, with sqlErrors: "diagnostics"', async () => {
+        expect(await tsc('nocheck/tsconfig.diagnostics.json', [], noDatabase)).toEqual({
+            code: 2,
+            output: sqlError
+        });
+    });
+});
+
+// "tssql failed on this file" is an error at offset 0 with no length. As a
+// directive, it has an empty range for TypeScript to report it at
+describe('tsc, with a mapper whose transform throws', () => {
+    const failure = 'src/q.tssql(1,1): error tssql1005: tssql failed on this file: boom';
+    const typeError = `${at('failing', 'src/main.ts', 'n:')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
+
+    beforeAll(linkFailingMapper);
+
+    it('prints the failure by default, as a directive, with the type error', async () => {
+        expect(await tsc('failing', [], noDatabase)).toEqual({
+            code: 2,
+            output: [typeError, failure].join('\n')
+        });
+    });
+
+    it('prints only the failure with sqlErrors: "diagnostics"', async () => {
+        expect(await tsc('failing/tsconfig.diagnostics.json', [], noDatabase)).toEqual({
+            code: 2,
+            output: failure
+        });
     });
 });
 

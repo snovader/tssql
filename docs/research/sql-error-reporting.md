@@ -47,8 +47,8 @@ where the statement needs a `number`, plus a plain bad assignment.
 
 ### `tsc` and `tsrs`
 
-`tsc`, `tsrs` and `tsrs --fast` printed the same lines and exit codes in all ten
-cases. `tsc` 7.2 dev printed the same as 7.1.1-rc.
+`tsc`, `tsrs` and `tsrs --fast` printed the same lines and exit codes in all
+nine cases. `tsc` 7.2 dev printed the same as 7.1.1-rc.
 
 | Fixture                                  | `"diagnostics"`            | `"directives"`                       |
 | ---------------------------------------- | -------------------------- | ------------------------------------ |
