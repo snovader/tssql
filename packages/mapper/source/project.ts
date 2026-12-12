@@ -7,6 +7,10 @@
 // DATABASE_URL connects when it opens, since its configIdentity is a fingerprint of the
 // database's tables.
 //
+// Schema files that the static typer can't follow to the end (a DO block that may run DDL) or
+// refuses are typed as with "pglite", and the columns that may be NULL say why when hovered: the
+// protocol's diagnostics are all errors, and nothing is wrong with the project's types.
+//
 // Opening a project never throws: what goes wrong makes it Unavailable, which each statement
 // reports, and an exception here would leave TypeScript with no project for the file.
 import { createHash } from 'node:crypto';
@@ -134,10 +138,11 @@ export class Project {
                 if (options.typer === 'pglite') {
                     return pglite();
                 }
-                const [{ SchemaTyper }, { SchemaError }] = await Promise.all([
-                    import('./schema/schema-typer.ts'),
-                    import('@tssql/typer')
-                ]);
+                const [{ SchemaTyper, Unfollowed }, { SchemaError }] =
+                    await Promise.all([
+                        import('./schema/schema-typer.ts'),
+                        import('@tssql/typer')
+                    ]);
                 try {
                     return await open(() =>
                         SchemaTyper.open(
@@ -148,14 +153,24 @@ export class Project {
                         )
                     );
                 } catch (e) {
-                    if (!(e instanceof SchemaError)) {
+                    let why: string;
+                    if (e instanceof Unfollowed) {
+                        // The static typer would give up on every statement: the Postgres typer
+                        // types them all, as it does with "typer": "pglite"
+                        why = `the static typer can't follow the schema files: ${e.message}`;
+                    } else if (e instanceof SchemaError) {
+                        // Like a statement's error, a schema file's is Postgres' to confirm: it
+                        // reports the error in its own words, or types the statements itself
+                        // where it takes the files after all
+                        why = `the static typer refused the schema files, which Postgres takes: ${e.message}`;
+                    } else {
                         throw e;
                     }
-                    // Like a statement's error, a schema file's is Postgres' to confirm: it
-                    // reports the error in its own words, or types the statements itself where
-                    // it takes the files after all
-                    debug(`schema: the static typer refused it: ${e.message}`);
-                    return pglite();
+                    debug(`schema: typed by Postgres (PGlite): ${why}`);
+                    return noted(
+                        await pglite(),
+                        `tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn't, since ${why}.`
+                    );
                 }
             };
             let loading: Promise<Typer> | undefined;
@@ -270,6 +285,26 @@ export class Project {
                 .catch(e => debug(`close: ${(e as Error).message}`));
         }
     }
+}
+
+/**
+ * The typer, with a note on each column it takes to be nullable: why the project is typed with
+ * less precise nullability than the static typer's, where the user hovers a `| null`
+ */
+function noted(typer: Typer, note: string): Typer {
+    return {
+        async statement(text) {
+            const result = await typer.statement(text);
+            return result.ok
+                ? {
+                      ...result,
+                      columns: result.columns.map(c =>
+                          c.type.endsWith(' | null') ? { ...c, note } : c
+                      )
+                  }
+                : result;
+        }
+    };
 }
 
 /**

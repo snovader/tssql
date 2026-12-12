@@ -61,6 +61,21 @@ export async function transform(
     const insertions: Array<{ at: number; text: string }> = [];
     const assigned = new Set<Template>();
     const roots = new Set(scanned.roots);
+    // Row types with notes, declared after the file's last line: see `rowType`
+    const noted = new Map<string, string>();
+    const alias = (body: string): string => {
+        let name = noted.get(body);
+        if (name === undefined) {
+            let n = noted.size;
+            do {
+                name = `__tssql_row_${n++}`;
+            } while (source.includes(name));
+            noted.set(body, name);
+        }
+        // Mapped over its own keys, the type reads as its columns wherever TypeScript prints
+        // it, not as the alias, and each column keeps its documentation
+        return `{ [K in keyof ${name}]: ${name}[K] }`;
+    };
 
     const tagRange = (t: Template): { start: number; length: number } => ({
         start: t.node.start,
@@ -98,7 +113,7 @@ export async function transform(
                 failures.push({ failure: result, variant });
                 continue;
             }
-            const row = rowType(result, root, diagnostics);
+            const row = rowType(result, root, diagnostics, alias);
             if (!rows.includes(row)) {
                 rows.push(row);
             }
@@ -170,17 +185,29 @@ export async function transform(
         SpanMapKind.Verbatim
     ]);
     text += source.slice(from);
+    for (const [body, name] of noted) {
+        text += `\ntype ${name} = ${body};`;
+    }
     return report({ text, mappings }, diagnostics, options.sqlErrors);
 }
 
 const ident = (name: string): string =>
     /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
 
+/**
+ * A JSDoc comment on one line, which nothing in the text can end early or turn into a tag: an
+ * `@` after a space would start one (`../node_modules/@acme/db/schema.sql` in a note), and
+ * doesn't after a word joiner, which shows as nothing
+ */
+const doc = (text: string): string =>
+    `/** ${text.replaceAll('*/', '*\\/').replaceAll(/\s+/g, ' ').replaceAll('@', '\u2060@')} */`;
+
 /** `{ id: number; name: string }`, or `never` for a statement that returns no rows. */
 function rowType(
     result: StatementTypes,
     root: Template,
-    diagnostics: Diagnostic[]
+    diagnostics: Diagnostic[],
+    alias: (body: string) => string
 ): string {
     if (result.columns.length === 0) {
         return 'never';
@@ -202,11 +229,21 @@ function rowType(
                 code: Code.Database
             });
         }
-        // Delete first, so the last one also takes the last place, as in the row object.
+        // Delete first, so the last one also takes the last place, as in the row object. A note
+        // is the column's documentation, which hovering it shows, and which declarations that
+        // print the row type leave out. It starts a line: after `{` or `;` on the same line, it
+        // would be their trailing comment, not the column's. So a row type with a note is
+        // declared after the file's last line, where its line breaks move nothing: in the
+        // statement, they would put the template below the line that a `// @ts-expect-error`
+        // above the statement covers.
         byName.delete(c.name);
-        byName.set(c.name, c.type);
+        byName.set(
+            c.name,
+            `${c.note === undefined ? '' : `\n${doc(c.note)}\n`}${ident(c.name)}: ${c.type}`
+        );
     }
-    return `{ ${[...byName].map(([name, type]) => `${ident(name)}: ${type}`).join('; ')} }`;
+    const body = `{ ${[...byName.values()].join('; ')} }`;
+    return result.columns.some(c => c.note !== undefined) ? alias(body) : body;
 }
 
 /** One diagnostic per distinct error; one that only some variants hit says which. */

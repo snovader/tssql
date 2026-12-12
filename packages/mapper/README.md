@@ -111,6 +111,31 @@ in two modes:
 All three render types with `@tssql/typer/render`, so a statement gets the same
 TypeScript from each, NULL apart.
 
+Schema files that the static typer can't follow to the end, because a DO block
+in them may run DDL (the idempotent
+`DO $$ BEGIN CREATE TYPE ... EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
+say), are typed as with `"typer": "pglite"`, as are schema files that the static
+typer refuses and Postgres takes.
+
+### Notes on hover
+
+Some things the user should know leave the types right, or may: the content
+mapper protocol has no warnings, only errors, and an error would fail a build
+that has nothing wrong with it. So the mapper writes them as a column's
+documentation, which the language server shows when the column is hovered
+(`row.email`, or the column in the row type) and declarations leave out:
+
+- On each column that may be NULL, in a project typed as with `"pglite"` for the
+  reasons above: that Postgres typed it, which may take a column to be nullable
+  that isn't, and why the static typer didn't.
+- On a column of a type that the schema files don't define, where they create an
+  extension: that the static typer takes it for the extension's, whose values
+  arrive as text, and that the schema files are wrong if no extension makes it.
+  Where Postgres checks the statement (`"checked"`) and agrees, or types it
+  itself, there is no note.
+
+Other warnings about the schema files go to the debug log (`TSSQL_DEBUG=1`).
+
 The mapper answers `initialize` at once: the schema files are read and the SQL
 parser loads with the first statement. A project on `DATABASE_URL` connects when
 it opens, to fingerprint the database's tables for TypeScript's incremental

@@ -69,6 +69,8 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
     let base = rollsBack ? cat.snapshot() : undefined;
     let savepoints: Array<[string, () => void]> = [];
     for (const s of stmts) {
+        const warned = cat.warnings.length;
+        const followed = cat.unfollowed === undefined;
         try {
             apply(cat, s.stmt);
             const kind = rollsBack ? transaction(s.stmt) : undefined;
@@ -95,12 +97,28 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
                     ...(file !== undefined && { file }),
                     message: e.message
                 });
+            } else if (e instanceof SqlError && !followed) {
+                // After a DO block that ran DDL, the catalog may lack what the block made (the
+                // type of `DO $$ BEGIN CREATE TYPE ... EXCEPTION WHEN duplicate_object ...`):
+                // the error may be the catalog's, not the file's.
+                cat.warnings.push({
+                    message: `${e.message}, as far as the static catalog can tell after the DO block`
+                });
             } else if (e instanceof SqlError) {
                 // The parser's locations are offsets in the whole file.
                 const at = e.location ?? s.stmt_location ?? 0;
                 throw new SchemaError(e.message, file, charPosition(sql, at));
             } else {
                 throw e;
+            }
+        }
+        if (file !== undefined) {
+            // What this statement left unfollowed is this file's
+            for (const w of cat.warnings.slice(warned)) {
+                w.file ??= file;
+            }
+            if (followed && cat.unfollowed !== undefined) {
+                cat.unfollowed.file ??= file;
             }
         }
     }
@@ -419,11 +437,19 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
             .find(d => d?.defname === 'as');
         const code = get(body?.arg, 'String')?.sval ?? '';
         // A block that only reads or writes rows changes nothing the typer reads. One that may
-        // run DDL leaves the catalog in a state the static typer cannot know.
-        if (/\b(?:create|alter|drop|execute|rename)\b/iu.test(code)) {
-            const message =
-                'a DO block runs DDL that the static catalog cannot follow';
-            cat.unfollowed ??= message;
+        // run DDL leaves the catalog in a state the static typer cannot know: DDL of its own, or
+        // a procedure, or a function that is not pg_catalog's, which may run some. No procedure
+        // is pg_catalog's, and the catalog records none, so a CALL is never followed.
+        const { procedures, functions } = calls(code);
+        const called =
+            procedures[0] ?? functions.find(names => !cat.isBuiltinProc(names));
+        const message = /\b(?:create|alter|drop|execute|rename)\b/iu.test(code)
+            ? 'a DO block runs DDL that the static catalog cannot follow'
+            : called === undefined
+              ? undefined
+              : `a DO block calls ${called.join('.')}(), which may run DDL that the static catalog cannot follow`;
+        if (message !== undefined) {
+            cat.unfollowed ??= { message };
             cat.warnings.push({
                 message: `${message}; statements are not typed statically`
             });
@@ -431,6 +457,51 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     } else {
         cat.warnings.push({ message: `${kind} is not modelled` });
     }
+}
+
+/** What follows a name in SQL that is no call of a function: `in (`, `exists (`, `cast(` */
+const notCalls = new Set(
+    `all and any array as by case cast coalesce distinct else except exists extract filter from
+    greatest group having in intersect join lateral least limit not nullif offset on or over
+    overlay partition position row select some substring then treat trim union using values when
+    where with within`.split(/\s+/u)
+);
+
+/**
+ * What a PL/pgSQL block calls: the procedures of its CALLs (`call app.migrate(1)`), and every
+ * function in its PERFORM statements, wherever in the statement
+ * (`perform set_config('x', app.migrate()::text, false)`, `perform 1 from app.migrate()`). A
+ * name in a string is none, and a keyword before a parenthesis is none.
+ */
+function calls(code: string): {
+    procedures: string[][];
+    functions: string[][];
+} {
+    const part = String.raw`(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)`;
+    const name = String.raw`(?<![\p{L}\p{N}_$"])(${part}(?:\s*\.\s*${part})*)\s*\(`;
+    const names = (text: string, before: string): string[][] =>
+        [...text.matchAll(new RegExp(before + name, 'giu'))]
+            .map(m =>
+                [...(m[1] ?? '').matchAll(new RegExp(part, 'gu'))].map(([p]) =>
+                    p.startsWith('"')
+                        ? p.slice(1, -1).replaceAll('""', '"')
+                        : p.toLowerCase()
+                )
+            )
+            .filter(
+                parts =>
+                    before !== '' ||
+                    parts.length > 1 ||
+                    !notCalls.has(parts[0] ?? '')
+            );
+    // A string's text is no code, and may hold the semicolon that would end the statement early
+    const bare = code.replaceAll(/'(?:[^']|'')*'/gu, "''");
+    return {
+        procedures: names(bare, String.raw`\bcall\s+`),
+        functions: [...bare.matchAll(/\bperform\b([^;]*)/giu)].flatMap(m =>
+            names(m[1] ?? '', '')
+        )
+    };
 }
 
 function alterEnum(cat: StaticCatalog, a: Body<'AlterEnumStmt'>): void {

@@ -154,6 +154,15 @@ export class Schema implements StatementTyper {
         return this.catalog.warnings;
     }
 
+    /**
+     * Why the schema files cannot be followed to the end, if they cannot: a DO block that may run
+     * DDL. The static typer then gives up on every statement, since its catalog may be wrong, and
+     * the statements are Postgres' to type.
+     */
+    get unfollowed(): Warning | undefined {
+        return this.catalog.unfollowed;
+    }
+
     /** One statement's types, or the error Postgres would report, or a give-up. */
     type(sql: string): Typing {
         let stmts;
@@ -198,7 +207,7 @@ export class Schema implements StatementTyper {
             };
         }
         if (this.catalog.unfollowed !== undefined) {
-            return { kind: 'gave-up', reason: this.catalog.unfollowed };
+            return { kind: 'gave-up', reason: this.catalog.unfollowed.message };
         }
         try {
             let inferred = new Inferrer(this.catalog).statement(first.stmt);

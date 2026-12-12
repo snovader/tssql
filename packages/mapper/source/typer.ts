@@ -9,6 +9,11 @@ export interface Column {
     name: string;
     /** A TypeScript type, as source text: `string | null` */
     type: string;
+    /**
+     * Why the type may not be what it seems, shown when the user hovers the column: the
+     * protocol's diagnostics are all errors, which would fail a build whose types are right.
+     */
+    note?: string;
 }
 
 /** A statement that types */

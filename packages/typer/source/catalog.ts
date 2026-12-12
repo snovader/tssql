@@ -353,10 +353,10 @@ export class StaticCatalog {
     readonly extensions = new Set<string>();
     readonly warnings: Warning[] = [];
     /**
-     * Why the schema files cannot be followed to the end (a DO block that runs DDL): statements
-     * are then not typed statically, because the catalog may be wrong.
+     * Why the schema files cannot be followed to the end (a DO block that runs DDL), and where:
+     * statements are then not typed statically, because the catalog may be wrong.
      */
-    unfollowed: string | undefined;
+    unfollowed: Warning | undefined;
     searchPath = ['public'];
     /** The session's search_path while a SET LOCAL holds; restored at the transaction's end. */
     sessionPath: string[] | undefined;
@@ -646,6 +646,20 @@ export class StaticCatalog {
                 : p.schema === schema
         );
         return [...user, ...builtin];
+    }
+
+    /**
+     * Whether a call of a function by the name can only mean one of pg_catalog's: the schema
+     * files made no function of that name. Not for a CALL: the catalog records no procedures.
+     */
+    isBuiltinProc(names: string[]): boolean {
+        const name = names.at(-1) ?? '';
+        const schema = names.length >= 2 ? names.at(-2) : 'pg_catalog';
+        return (
+            schema === 'pg_catalog' &&
+            this.#builtinProcs.has(name) &&
+            !this.#procs.has(name)
+        );
     }
 
     addProc(p: Proc, replace: boolean): void {

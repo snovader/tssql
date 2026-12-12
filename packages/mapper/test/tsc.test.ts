@@ -41,6 +41,15 @@ describe('tsc', () => {
         expect(await tsc('basic', [], noDatabase)).toEqual({ code: 0, output: '' });
     });
 
+    it("keeps a column's note out of the statement's lines and out of the declarations", async () => {
+        // queries.tssql has a `// @ts-expect-error` over a statement whose row type has notes
+        const out = outDir('module');
+        expect(await tsc('extension-type', emit(out), noDatabase)).toEqual({ code: 0, output: '' });
+        expect(readFileSync(join(out, 'queries.d.ts'), 'utf8')).toMatch(
+            /^export declare const emails: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*email: string;\s*\}>;$/m
+        );
+    });
+
     it("writes the database's types into the declarations, as queries.d.ts", async () => {
         const out = outDir('module');
         expect((await tsc('basic', emit(out), noDatabase)).output).toBe('');
