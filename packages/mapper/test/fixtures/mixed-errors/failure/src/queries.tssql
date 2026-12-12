@@ -1,0 +1,3 @@
+import { sql } from "tssql";
+
+export const getPost = (id: number) => sql`select id, title from posts where id = ${id}`;

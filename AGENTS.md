@@ -139,8 +139,9 @@ review does.
   hover, or into the debug log of `TSSQL_DEBUG=1`. Don't report it as an error,
   which would fail a build that has nothing wrong with it.
 - SQL errors reach TypeScript through `report.ts` alone, as directives or as
-  transform diagnostics. `docs/research/sql-error-reporting.md` has the
-  measurements behind the default.
+  transform diagnostics, by the kind that the typer gives each error.
+  `docs/research/sql-error-reporting.md` has the measurements behind the
+  default.
 - The mapper types statements only through the `Typer` interface in `typer.ts`,
   which imports nothing. Every typer renders types with `@tssql/typer/render`,
   so that a statement gets the same TypeScript from each, NULL apart.

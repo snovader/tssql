@@ -13,7 +13,7 @@ describe('parseOptions', () => {
                 driver: 'pg',
                 modules: ['tssql'],
                 maxVariants: 64,
-                sqlErrors: 'directives'
+                sqlErrors: 'by-kind'
             },
             diagnostics: []
         });

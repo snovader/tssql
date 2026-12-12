@@ -15,7 +15,7 @@ import {
     type TransformParams,
     type TransformResult
 } from './protocol.ts';
-import { report, type SqlErrors } from './report.ts';
+import { report } from './report.ts';
 import { debug } from './rpc.ts';
 import { identity } from './transform.ts';
 
@@ -31,16 +31,22 @@ export function handlers(): Handlers {
     // rejects without a handler, which would end the process
     const projects = new Map<string, Promise<Project | undefined>>();
 
-    const failed = (
-        content: string,
-        messageText: string,
-        how: SqlErrors
-    ): TransformResult => {
+    // A failure is a transform diagnostic, whatever "sqlErrors" says, so
+    // that it shows whether or not TypeScript checks
+    const failed = (content: string, messageText: string): TransformResult => {
         const { text, mappings = [] } = identity(content);
         return report(
             { text, mappings },
-            [{ messageText, start: 0, length: 0, code: Code.Internal }],
-            how
+            [
+                {
+                    messageText,
+                    start: 0,
+                    length: 0,
+                    code: Code.Internal,
+                    kind: 'failure'
+                }
+            ],
+            'diagnostics'
         );
     };
 
@@ -81,12 +87,9 @@ export function handlers(): Handlers {
             // after five, stop asking
             const project = await projects.get(params.projectHandle);
             if (!project) {
-                // No project, so no "sqlErrors" option to go by: a transform
-                // diagnostic, which shows whether or not TypeScript checks
                 return failed(
                     params.content,
-                    'tssql has no project for this file; restart the TypeScript server.',
-                    'diagnostics'
+                    'tssql has no project for this file; restart the TypeScript server.'
                 );
             }
             try {
@@ -100,8 +103,7 @@ export function handlers(): Handlers {
                 debug(`${params.fileName}: ${(error as Error).stack}`);
                 return failed(
                     params.content,
-                    `tssql failed on this file: ${(error as Error).message}`,
-                    project.options.sqlErrors
+                    `tssql failed on this file: ${(error as Error).message}`
                 );
             }
         },

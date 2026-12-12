@@ -30,5 +30,30 @@ export const cases: Case[] = [
     // What the README lists among the statements that the static typer gives up on
     q('select json_array(select id from users) as ids'),
     q("select (row(1, 'a')).f1"),
-    q("select (pair).f1 from (select row(1, 'a') as pair) pairs")
+    q("select (pair).f1 from (select row(1, 'a') as pair) pairs"),
+    // Syntax errors are what Postgres' parser raises, whatever their SQLSTATE: the lexer's, the
+    // grammar's and parser.c's. The analyzer's syntax_error (42601) is a semantic error.
+    syntaxError('select id from users where', true),
+    syntaxError("select 'abc", true),
+    syntaxError('select id from users /* unterminated', true),
+    syntaxError("select U&'\\00'", true),
+    // invalid_escape_sequence (22025), from scan.l
+    syntaxError("select e'\\u00'", true),
+    // windowing_error (42P20), from gram.y
+    syntaxError(
+        'select sum(views) over (order by id rows between 1 following and current row) from posts',
+        true
+    ),
+    // syntax_error (42601), from the analyzer and from exec_parse_message
+    syntaxError('insert into users (name, email) values ($1)', false),
+    syntaxError(
+        'select id from posts where (id, author_id) in (select id from users)',
+        false
+    ),
+    syntaxError('select id from users; select id from posts', false)
 ];
+
+/** A statement that Postgres refuses, and whether its parser does */
+function syntaxError(sql: string, syntax: boolean): Case {
+    return { ...q(sql), invalid: true, syntax };
+}

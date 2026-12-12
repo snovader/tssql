@@ -14,6 +14,11 @@ export interface Case {
      * before it was run, and held against what Postgres says.
      */
     invalid?: boolean;
+    /**
+     * Whether its author expected Postgres' parser to refuse it, a syntax error, rather than the
+     * analyzer: held against Postgres, as `invalid` is.
+     */
+    syntax?: boolean;
     /** Values for the statement's parameters, to run it against the suite's seed data. */
     args?: unknown[];
 }
