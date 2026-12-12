@@ -129,8 +129,18 @@ class Scope {
     aggregateCalls = 0;
     /** The clause being read, where aggregate and window calls are refused: WHERE, say. */
     noAggregates: string | undefined;
+    /** The clause being read, where window calls alone are refused: HAVING. */
+    noWindows: string | undefined;
+    /** Window calls read so far at this level, and where the latest is, to find one nested. */
+    windowCalls = 0;
+    lastWindow: number | undefined;
     /** A set-returning function in this level's expressions: each input row may give many. */
     setReturning = false;
+    /** How many set-returning calls the select list holds, and the columns they are in. */
+    setReturningCalls = 0;
+    readonly setReturningColumns = new Set<number>();
+    /** The select-list column being read. */
+    column: number | undefined;
     /** The WINDOW clause's definitions, by name. */
     windows = new Map<string, Body<'WindowDef'>>();
     readonly parent: Scope | undefined;
@@ -427,8 +437,15 @@ export class Inferrer {
     #nextEntry = 1;
     #reads: Set<Relation> | undefined;
 
-    constructor(cat: StaticCatalog) {
+    readonly #nullableParams: Set<number>;
+
+    /**
+     * `nullableParams` are the parameters (1-based) a first reading found may be NULL: read again
+     * with them, every expression over such a parameter is nullable from the start.
+     */
+    constructor(cat: StaticCatalog, nullableParams?: Set<number>) {
         this.#cat = cat;
+        this.#nullableParams = nullableParams ?? new Set();
     }
 
     /** A whole statement: a SELECT, VALUES, or INSERT/UPDATE/DELETE. */
@@ -500,6 +517,19 @@ export class Inferrer {
         opts: SelectOptions
     ): Selected {
         const scope = new Scope(outer, new Map());
+        const locking =
+            lockStrength[
+                get(s.lockingClause?.[0], 'LockingClause')?.strength ?? ''
+            ];
+        if (
+            locking !== undefined &&
+            s.op !== undefined &&
+            s.op !== 'SETOP_NONE'
+        ) {
+            throw new SqlError(
+                `${locking} is not allowed with UNION/INTERSECT/EXCEPT`
+            );
+        }
         if (s.withClause) {
             this.#with(s.withClause, scope);
         }
@@ -525,6 +555,13 @@ export class Inferrer {
         for (const w of s.windowClause ?? []) {
             const def = get(w, 'WindowDef');
             if (def?.name !== undefined) {
+                if (scope.windows.has(def.name)) {
+                    throw new SqlError(
+                        `window "${def.name}" is already defined`,
+                        def.location
+                    );
+                }
+                this.#window(def, scope);
                 scope.windows.set(def.name, def);
             }
         }
@@ -564,7 +601,9 @@ export class Inferrer {
                 continue;
             }
             const hint = opts.hints?.[cols.length];
+            scope.column = cols.length;
             const e = this.#expr(res.val, scope);
+            scope.column = undefined;
             if (hint !== undefined && e.param !== undefined) {
                 this.#coerce(e, hint, true);
             }
@@ -586,16 +625,56 @@ export class Inferrer {
             });
             exprs.push(e);
         }
+        if (scope.setReturningCalls > 1) {
+            // Set-returning functions side by side run in step, and the shorter ones are padded
+            // with NULLs.
+            for (const i of scope.setReturningColumns) {
+                const col = cols[i];
+                if (col !== undefined) {
+                    col.nullable = true;
+                }
+            }
+        }
 
         if (s.whereClause) {
             this.#boolean(s.whereClause, scope, 'WHERE');
         }
         const outputNames = new Set(cols.map(c => c.name));
+        const starred = (s.targetList ?? []).some(
+            t => starOf(get(t, 'ResTarget')?.val) !== undefined
+        );
+        /** `GROUP BY 2`, `ORDER BY 2`: the select-list entry meant, which must exist. */
+        const byPosition = (
+            n: Node | undefined,
+            clause: string
+        ): Node | undefined => {
+            const c = get(n, 'A_Const');
+            if (c?.ival === undefined) {
+                return undefined;
+            }
+            const position = c.ival.ival ?? 0;
+            if (position < 1 || position > cols.length) {
+                throw new SqlError(
+                    `${clause} position ${position} is not in select list`,
+                    c.location
+                );
+            }
+            return starred
+                ? undefined
+                : get(s.targetList?.[position - 1], 'ResTarget')?.val;
+        };
         for (const g of groups) {
+            const target = byPosition(g, 'GROUP BY');
+            if (target !== undefined) {
+                // Read again as a grouping expression, which takes no aggregate.
+                this.#refusing(scope, 'GROUP BY', () =>
+                    this.#expr(target, scope)
+                );
+            }
             if (is(g, 'GroupingSet') || isOutputRef(g, outputNames)) {
                 continue;
             }
-            this.#expr(g, scope);
+            this.#refusing(scope, 'GROUP BY', () => this.#expr(g, scope));
         }
         if (s.havingClause) {
             this.#boolean(s.havingClause, scope, 'HAVING');
@@ -606,6 +685,7 @@ export class Inferrer {
             s.distinctClause.every(d => Object.keys(d).length === 0);
         for (const sort of s.sortClause ?? []) {
             const e = get(sort, 'SortBy')?.node;
+            byPosition(e, 'ORDER BY');
             if (isOutputRef(e, outputNames)) {
                 continue;
             }
@@ -623,6 +703,25 @@ export class Inferrer {
             }
         }
         this.#lockedRels(s, scope);
+        if (locking !== undefined) {
+            const refusals: Array<[boolean, string]> = [
+                [s.distinctClause !== undefined, 'DISTINCT clause'],
+                [groups.length > 0, 'GROUP BY clause'],
+                [s.havingClause !== undefined, 'HAVING clause'],
+                [scope.aggregates, 'aggregate functions'],
+                [scope.windowCalls > 0, 'window functions'],
+                [
+                    scope.setReturningCalls > 0,
+                    'set-returning functions in the target list'
+                ]
+            ];
+            const refusedBy = refusals.find(([holds]) => holds)?.[1];
+            if (refusedBy !== undefined) {
+                throw new SqlError(
+                    `${locking} is not allowed with ${refusedBy}`
+                );
+            }
+        }
         for (const d of s.distinctClause ?? []) {
             if (Object.keys(d).length > 0) {
                 this.#expr(d, scope);
@@ -712,6 +811,13 @@ export class Inferrer {
             listItems(row).map(item => this.#expr(item, scope))
         );
         const width = rows[0]?.length ?? 0;
+        const uneven = rows.findIndex(row => row.length !== width);
+        if (uneven !== -1) {
+            throw new SqlError(
+                'VALUES lists must all be the same length',
+                exprLocation(listItems(s.valuesLists?.[uneven])[0])
+            );
+        }
         const cols: Col[] = [];
         for (let i = 0; i < width; i++) {
             const exprs = rows.map(r => r[i]).filter(e => e !== undefined);
@@ -1007,7 +1113,8 @@ export class Inferrer {
             if (n === undefined) {
                 continue;
             }
-            const e = this.#expr(n, scope);
+            const e = this.#refusing(scope, clause, () => this.#expr(n, scope));
+            this.#variableFree(n, scope, clause);
             if (
                 e.param === undefined &&
                 e.type !== OID.unknown &&
@@ -1028,6 +1135,18 @@ export class Inferrer {
             const name = cte.ctename ?? '';
             const aliases = strs(cte.aliascolnames);
             const q = cte.ctequery;
+            if (scope.ctes.has(name)) {
+                throw new SqlError(
+                    `WITH query name "${name}" specified more than once`,
+                    cte.location
+                );
+            }
+            if (
+                cte.search_clause !== undefined ||
+                cte.cycle_clause !== undefined
+            ) {
+                throw new GiveUp('a recursive query with SEARCH or CYCLE');
+            }
             let cols: Col[];
             const select = get(q, 'SelectStmt');
             if (
@@ -1804,14 +1923,34 @@ export class Inferrer {
 
     // ------------------------------------------------------------------ expressions
 
+    /** AND, OR, NOT and IS TRUE take booleans, or untyped literals and parameters. */
+    #mustBeBoolean(e: Expr, n: Node | undefined, context: string): void {
+        if (
+            e.param === undefined &&
+            e.type !== OID.unknown &&
+            this.#cat.baseType(e.type) !== OID.bool &&
+            !canCoerce(this.#cat, e.type, OID.bool)
+        ) {
+            throw new SqlError(
+                `argument of ${context} must be type boolean, not type ${this.#display(e.type)}`,
+                exprLocation(n)
+            );
+        }
+    }
+
     #boolean(n: Node, scope: Scope, context: string): void {
         const before = scope.noAggregates;
+        const windowsBefore = scope.noWindows;
         scope.noAggregates = noAggregatesIn[context] ?? before;
+        if (context === 'HAVING') {
+            scope.noWindows = 'HAVING';
+        }
         let e: Expr;
         try {
             e = this.#expr(n, scope);
         } finally {
             scope.noAggregates = before;
+            scope.noWindows = windowsBefore;
         }
         this.#coerce(e, OID.bool);
         if (
@@ -1870,8 +2009,12 @@ export class Inferrer {
             return this.#aExpr(n.A_Expr, scope, n);
         }
         if ('BoolExpr' in n) {
+            const op = { AND_EXPR: 'AND', OR_EXPR: 'OR', NOT_EXPR: 'NOT' }[
+                n.BoolExpr.boolop ?? 'AND_EXPR'
+            ];
             const args = (n.BoolExpr.args ?? []).map(a => {
                 const e = this.#expr(a, scope);
+                this.#mustBeBoolean(e, a, op ?? 'AND');
                 this.#coerce(e, OID.bool);
                 return e;
             });
@@ -1888,6 +2031,11 @@ export class Inferrer {
         }
         if ('BooleanTest' in n) {
             const e = this.#expr(n.BooleanTest.arg, scope);
+            this.#mustBeBoolean(
+                e,
+                n.BooleanTest.arg,
+                (n.BooleanTest.booltesttype ?? 'IS_TRUE').replaceAll('_', ' ')
+            );
             this.#coerce(e, OID.bool);
             return { type: OID.bool, nullable: false, strength: 0 };
         }
@@ -1981,11 +2129,13 @@ export class Inferrer {
     #param(b: Body<'ParamRef'>): Expr {
         const i = b.number ?? 0;
         while (this.#params.length < i) {
-            this.#params.push({ nullable: false });
+            this.#params.push({
+                nullable: this.#nullableParams.has(this.#params.length + 1)
+            });
         }
         const p = this.#params[i - 1];
         if (p === undefined) {
-            throw new GiveUp('parameter $0');
+            throw new SqlError(`there is no parameter $${i}`, b.location);
         }
         p.location ??= b.location;
         return {
@@ -2124,7 +2274,8 @@ export class Inferrer {
                         ? this.#cat.elementOf(e.type)
                         : e.type
                 ),
-                'ARRAY'
+                'ARRAY',
+                (b.elements ?? []).map(e => exprLocation(e))
             );
         for (const e of elems) {
             if (!this.#cat.isArray(e.type)) {
@@ -2151,7 +2302,18 @@ export class Inferrer {
             return this.#arrayExpr(array, scope, target);
         }
         const arg = this.#expr(b.arg, scope);
-        this.#coerce(arg, target);
+        try {
+            this.#coerce(arg, target);
+        } catch (e) {
+            if (
+                e instanceof SqlError &&
+                e.message.startsWith('cannot cast type record')
+            ) {
+                // Postgres points at the cast.
+                throw new SqlError(e.message, b.location);
+            }
+            throw e;
+        }
         if (
             arg.param === undefined &&
             arg.type !== OID.unknown &&
@@ -2212,7 +2374,8 @@ export class Inferrer {
         const otherwise = b.defresult
             ? this.#expr(b.defresult, scope)
             : undefined;
-        const all = otherwise ? [...results, otherwise] : results;
+        // Postgres resolves the common type with the ELSE result first.
+        const all = otherwise ? [otherwise, ...results] : results;
         const type = this.#commonOf(all, 'CASE');
         for (const r of all) {
             this.#coerce(r, type);
@@ -2279,7 +2442,7 @@ export class Inferrer {
                         if (own !== undefined && e instanceof SqlError) {
                             throw new SqlError(
                                 `column "${field}" not found in data type ${this.#display(type)}`,
-                                locationOf(n)
+                                exprLocation(b.arg)
                             );
                         }
                         throw e;
@@ -2566,6 +2729,7 @@ export class Inferrer {
         const nullable =
             (l?.nullable ?? false) ||
             r.nullable ||
+            res.user === true ||
             strictButMayReturnNull.has(res.code);
         return { type: res.ret, nullable, strength: 0 };
     }
@@ -2575,7 +2739,7 @@ export class Inferrer {
         left: number | undefined,
         right: number,
         at: Node | undefined
-    ): { args: number[]; ret: number; code: string } {
+    ): { args: number[]; ret: number; code: string; user?: boolean } {
         const name = names.at(-1) ?? '';
         const ops = (this.#cat.operators.get(name) ?? []).filter(o =>
             left === undefined ? o.kind === 'l' : o.kind === 'b'
@@ -2599,7 +2763,12 @@ export class Inferrer {
                 chosen.ret,
                 inputs
             );
-            return { args, ret, code: chosen.source.code };
+            return {
+                args,
+                ret,
+                code: chosen.source.code,
+                ...(chosen.source.user === true && { user: true })
+            };
         } catch (e) {
             if (!(e instanceof ResolveError)) {
                 throw e;
@@ -2633,6 +2802,7 @@ export class Inferrer {
         const names = strs(b.funcname);
         const fname = names.at(-1) ?? '';
         const callsBefore = scope.aggregateCalls;
+        const windowsBefore = scope.windowCalls;
         const direct = (b.args ?? []).map(a => this.#expr(a, scope));
         const ordered = (b.agg_order ?? []).map(o =>
             this.#expr(get(o, 'SortBy')?.node, scope)
@@ -2641,12 +2811,21 @@ export class Inferrer {
             this.#boolean(b.agg_filter, scope, 'FILTER');
         }
         if (b.over) {
-            this.#frameOptions(b.over, scope);
-            for (const p of b.over.partitionClause ?? []) {
-                this.#expr(p, scope);
+            if (scope.windowCalls > windowsBefore) {
+                throw new SqlError(
+                    'window function calls cannot be nested',
+                    scope.lastWindow
+                );
             }
-            for (const o of b.over.orderClause ?? []) {
-                this.#expr(get(o, 'SortBy')?.node, scope);
+            if (b.agg_distinct === true) {
+                throw new SqlError(
+                    'DISTINCT is not implemented for window functions',
+                    b.location
+                );
+            }
+            this.#frameOptions(b.over, scope);
+            if (b.over.name === undefined) {
+                this.#window(b.over, scope);
             }
         }
         const within = b.agg_within_group === true;
@@ -2757,8 +2936,28 @@ export class Inferrer {
                 b.location
             );
         }
+        if (b.over !== undefined) {
+            if (scope.noWindows !== undefined) {
+                throw new SqlError(
+                    `window functions are not allowed in ${scope.noWindows}`,
+                    b.location
+                );
+            }
+            if (b.agg_filter !== undefined && proc.kind === 'w') {
+                throw new SqlError(
+                    'FILTER is not implemented for non-aggregate window functions',
+                    b.location
+                );
+            }
+            scope.windowCalls++;
+            scope.lastWindow = b.location;
+        }
         if (proc.retset && !inFrom) {
             scope.setReturning = true;
+            if (scope.column !== undefined) {
+                scope.setReturningCalls++;
+                scope.setReturningColumns.add(scope.column);
+            }
         }
         if (aggregateKind && b.over === undefined) {
             if (scope.aggregateCalls > callsBefore) {
@@ -2902,6 +3101,153 @@ export class Inferrer {
         }
     }
 
+    /** Reads something in a clause that refuses aggregate and window calls. */
+    #refusing<T>(scope: Scope, clause: string, read: () => T): T {
+        const before = scope.noAggregates;
+        scope.noAggregates = clause;
+        try {
+            return read();
+        } finally {
+            scope.noAggregates = before;
+        }
+    }
+
+    /** LIMIT, OFFSET and frame offsets may not read columns. */
+    #variableFree(n: Node, scope: Scope, clause: string): void {
+        // A subquery's columns are its own: it is passed over, and what follows it is read.
+        for (const node of walkNodes(n, x => 'SubLink' in x)) {
+            const ref = get(node as Node, 'ColumnRef');
+            if (ref !== undefined && this.#entryOf(ref, scope) !== undefined) {
+                throw new SqlError(
+                    `argument of ${clause} must not contain variables`,
+                    ref.location
+                );
+            }
+        }
+    }
+
+    /**
+     * A window definition, in OVER (...) or in the WINDOW clause: what it may take over from the
+     * window it names, its PARTITION BY and ORDER BY expressions, and its frame.
+     */
+    #window(def: Body<'WindowDef'>, scope: Scope): void {
+        let order = def.orderClause ?? [];
+        if (def.refname !== undefined) {
+            const ref = scope.windows.get(def.refname);
+            if (ref === undefined) {
+                throw new SqlError(
+                    `window "${def.refname}" does not exist`,
+                    def.location
+                );
+            }
+            const partition = def.partitionClause?.[0];
+            if (partition !== undefined) {
+                throw new SqlError(
+                    `cannot override PARTITION BY clause of window "${def.refname}"`,
+                    def.location
+                );
+            }
+            const refOrder = ref.orderClause ?? [];
+            if (order.length > 0 && refOrder.length > 0) {
+                throw new SqlError(
+                    `cannot override ORDER BY clause of window "${def.refname}"`,
+                    def.location
+                );
+            }
+            if (((ref.frameOptions ?? 0) & FRAME.nondefault) !== 0) {
+                throw new SqlError(
+                    `cannot copy window "${def.refname}" because it has a frame clause`,
+                    def.location
+                );
+            }
+            if (order.length === 0) {
+                order = refOrder;
+            }
+        }
+        for (const p of def.partitionClause ?? []) {
+            this.#expr(p, scope);
+        }
+        const sortKeys = (def.orderClause ?? []).map(o =>
+            this.#expr(get(o, 'SortBy')?.node, scope)
+        );
+        const options = def.frameOptions ?? 0;
+        const offsets = [def.startOffset, def.endOffset].filter(
+            o => o !== undefined
+        );
+        let mode = 'ROWS';
+        if ((options & FRAME.range) !== 0) {
+            mode = 'RANGE';
+        } else if ((options & FRAME.groups) !== 0) {
+            mode = 'GROUPS';
+        }
+        if (mode === 'GROUPS' && order.length === 0) {
+            throw new SqlError(
+                'GROUPS mode requires an ORDER BY clause',
+                def.location
+            );
+        }
+        if (offsets.length === 0) {
+            return;
+        }
+        if (mode !== 'RANGE') {
+            for (const offset of offsets) {
+                const e = this.#expr(offset, scope);
+                this.#variableFree(offset, scope, mode);
+                if (
+                    e.param === undefined &&
+                    e.type !== OID.unknown &&
+                    !canCoerce(this.#cat, e.type, OID.int8, true)
+                ) {
+                    throw new SqlError(
+                        `argument of ${mode} must be type bigint, not type ${this.#display(e.type)}`,
+                        exprLocation(offset)
+                    );
+                }
+                this.#coerce(e, OID.int8, true);
+            }
+            return;
+        }
+        let sortKey: Expr | undefined;
+        if (order.length === 1) {
+            sortKey =
+                order === def.orderClause
+                    ? sortKeys[0]
+                    : this.#expr(get(order[0], 'SortBy')?.node, scope);
+        }
+        if (sortKey === undefined) {
+            throw new SqlError(
+                'RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column',
+                def.location
+            );
+        }
+        // The offset types the sort column's in_range support functions take.
+        const sortType = this.#cat.baseType(sortKey.type);
+        const offsetTypes = inRangeOffsets[sortType];
+        for (const offset of offsets) {
+            if (offsetTypes === undefined) {
+                throw new SqlError(
+                    `RANGE with offset PRECEDING/FOLLOWING is not supported for column type ${this.#display(sortType)}`,
+                    exprLocation(offset)
+                );
+            }
+            const e = this.#expr(offset, scope);
+            this.#variableFree(offset, scope, mode);
+            const given = this.#cat.baseType(e.type);
+            const wanted = e.type === OID.unknown ? sortType : given;
+            const fitting = offsetTypes.includes(wanted)
+                ? [wanted]
+                : offsetTypes.filter(t => canCoerce(this.#cat, e.type, t));
+            const [target] = fitting;
+            if (fitting.length !== 1 || target === undefined) {
+                throw new SqlError(
+                    `RANGE with offset PRECEDING/FOLLOWING is not supported for column type ${this.#display(sortType)} and offset type ${this.#display(e.type)}`,
+                    exprLocation(offset)
+                );
+            }
+            this.#coerce(e, target);
+        }
+    }
+
     /** A call's window frame, following a named window: frameOptions' bits. */
     #frameOptions(over: Body<'WindowDef'>, scope: Scope): number {
         const own = over.frameOptions ?? 0;
@@ -2930,6 +3276,10 @@ export class Inferrer {
     ): boolean {
         const fname = proc.name;
         const anyNullable = args.some(a => a.nullable);
+        if (proc.schema !== 'pg_catalog' && proc.kind === 'a') {
+            // An aggregate of the schema's own: what its functions return is not followed.
+            return true;
+        }
         // lower() and upper() of an empty or unbounded range are NULL.
         if (
             (fname === 'lower' || fname === 'upper') &&
@@ -3211,7 +3561,9 @@ export class Inferrer {
         }
 
         if ('UpdateStmt' in stmt) {
-            this.#updateTargets(b.targetList ?? [], scope, column, assign);
+            this.#refusing(scope, 'UPDATE', () => {
+                this.#updateTargets(b.targetList ?? [], scope, column, assign);
+            });
         }
         if (b.whereClause) {
             this.#narrow(b.whereClause, scope);
@@ -3232,6 +3584,22 @@ export class Inferrer {
 
         if (b.onConflictClause) {
             const oc = b.onConflictClause;
+            const named = oc.infer?.conname;
+            if (
+                named !== undefined &&
+                named !== '' &&
+                !rel.keys.some(k => k.name === named && k.index !== true)
+            ) {
+                throw new SqlError(
+                    `constraint "${named}" for table "${rel.name}" does not exist`
+                );
+            }
+            if (oc.action === 'ONCONFLICT_UPDATE' && oc.infer === undefined) {
+                throw new SqlError(
+                    'ON CONFLICT DO UPDATE requires inference specification or constraint name',
+                    oc.location
+                );
+            }
             const conflict = new Scope(scope.parent, scope.ctes);
             conflict.entries.push(target);
             conflict.roots.push({ entry: target });
@@ -3279,6 +3647,7 @@ export class Inferrer {
             newEntry.nullBy.add(0);
         }
         const cols: Col[] = [];
+        scope.noAggregates = 'RETURNING';
         for (const t of returning) {
             const res = get(t, 'ResTarget') ?? {};
             const star = starOf(res.val);
@@ -3313,10 +3682,22 @@ export class Inferrer {
         column: (name: string | undefined, at?: number) => Column,
         assign: (c: Column, e: Expr, at: Node | undefined) => void
     ): Cardinality {
+        const named = new Set<string>();
         const targets: Column[] = b.cols
             ? b.cols.map(c => {
                   const res = get(c, 'ResTarget') ?? {};
-                  return column(res.name, res.location);
+                  const target = column(res.name, res.location);
+                  if (
+                      named.has(target.name) &&
+                      (res.indirection ?? []).length === 0
+                  ) {
+                      throw new SqlError(
+                          `column "${target.name}" specified more than once`,
+                          res.location
+                      );
+                  }
+                  named.add(target.name);
+                  return target;
               })
             : rel.columns;
         // ON CONFLICT DO NOTHING, or DO UPDATE ... WHERE, can leave a row out of RETURNING.
@@ -3426,9 +3807,27 @@ export class Inferrer {
         column: (name: string | undefined, at?: number) => Column,
         assign: (c: Column, e: Expr, at: Node | undefined) => void
     ): void {
+        const assigned = new Set<string>();
         for (const t of targetList) {
             const res = get(t, 'ResTarget') ?? {};
             const whole = column(res.name, res.location);
+            if ((res.indirection ?? []).length === 0) {
+                if (assigned.has(whole.name)) {
+                    throw new SqlError(
+                        `multiple assignments to same column "${whole.name}"`
+                    );
+                }
+                assigned.add(whole.name);
+            }
+            if (
+                whole.identityAlways === true &&
+                !is(res.val, 'SetToDefault') &&
+                get(res.val, 'MultiAssignRef') === undefined
+            ) {
+                throw new SqlError(
+                    `column "${whole.name}" can only be updated to DEFAULT`
+                );
+            }
             const c =
                 (res.indirection ?? []).length > 0
                     ? this.#partOf(
@@ -3916,6 +4315,13 @@ export function resolveTypeName(
             tn.location
         );
     }
+    if (oid === undefined && cat.extensions.size === 0) {
+        // No extension could have made it: Postgres refuses the schema file.
+        throw new SqlError(
+            `type "${names.join('.')}" does not exist`,
+            tn.location
+        );
+    }
     if (oid === undefined) {
         // A type nothing in the schema defines: an extension's (citext, vector, ...). Keep it
         // opaque.
@@ -4142,11 +4548,53 @@ const volatileFunctions = new Set([
 /** frameOptions' bits (parsenodes.h). */
 const FRAME = {
     nondefault: 0x1,
+    range: 0x2,
+    groups: 0x8,
     startOffsetFollowing: 0x2000,
     endOffsetPreceding: 0x1000,
     excludeCurrentRow: 0x8000,
     excludeGroup: 0x10000
 };
+
+/**
+ * pg_amproc's in_range support functions: for a RANGE frame with an offset, the offset types
+ * each ORDER BY column type takes.
+ */
+const inRangeOffsets: Record<number, number[] | undefined> = {
+    [OID.int2]: [OID.int2, OID.int4, OID.int8],
+    [OID.int4]: [OID.int4, OID.int2, OID.int8],
+    [OID.int8]: [OID.int8],
+    [OID.float4]: [OID.float8],
+    [OID.float8]: [OID.float8],
+    [OID.numeric]: [OID.numeric],
+    [OID.date]: [OID.interval],
+    [OID.timestamp]: [OID.interval],
+    [OID.timestamptz]: [OID.interval],
+    [OID.interval]: [OID.interval],
+    [OID.time]: [OID.interval],
+    [OID.timetz]: [OID.interval]
+};
+
+/** Every node of a parse tree, depth first, but for what is under a node that `skip` holds for. */
+function* walkNodes(
+    n: unknown,
+    skip?: (node: Record<string, unknown>) => boolean
+): Iterable<Record<string, unknown>> {
+    if (Array.isArray(n)) {
+        for (const x of n) {
+            yield* walkNodes(x, skip);
+        }
+    } else if (typeof n === 'object' && n !== null) {
+        const node = n as Record<string, unknown>;
+        yield node;
+        if (skip?.(node) === true) {
+            return;
+        }
+        for (const v of Object.values(node)) {
+            yield* walkNodes(v, skip);
+        }
+    }
+}
 
 /** A frame that may hold no row: one that can leave out the current row. */
 function frameMayBeEmpty(options: number): boolean {

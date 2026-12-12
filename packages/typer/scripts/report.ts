@@ -1,8 +1,10 @@
 // Runs the static typer and PGlite over the corpus and prints every disagreement, then the
 // agreement counts by kind, as markdown.
 //
-//   node packages/typer/scripts/report.ts [--all] [suite...]
+//   node packages/typer/scripts/report.ts [--all] [suite... | ddl]
+import { scenarios } from '../test/corpus/ddl/scenarios.ts';
 import { suites } from '../test/corpus/index.ts';
+import { runScenario } from '../test/ddl.ts';
 import { runSuite, short } from '../test/oracle.ts';
 
 const args = process.argv.slice(2);
@@ -17,7 +19,9 @@ const totals = {
     'gave-up': 0,
     'error-message': 0,
     nullJudged: 0,
-    nullWrong: 0
+    nullWrong: 0,
+    ran: 0,
+    unsound: 0
 };
 for (const suite of suites) {
     if (only.length > 0 && !only.includes(suite.name)) {
@@ -44,7 +48,18 @@ for (const suite of suites) {
                 totals.nullWrong++;
             }
         }
-        if (!all && d === undefined && o.wrongNulls.length === 0) {
+        if (o.ran) {
+            totals.ran++;
+            if (o.unsound.length > 0) {
+                totals.unsound++;
+            }
+        }
+        if (
+            !all &&
+            d === undefined &&
+            o.wrongNulls.length === 0 &&
+            o.unsound.length === 0
+        ) {
             continue;
         }
         console.log(`- \`${o.case.sql}\`${d ? ` **${d.kind}**` : ''}`);
@@ -52,6 +67,9 @@ for (const suite of suites) {
         console.log(`  - postgres: ${short(o.postgres)}`);
         if (d) {
             console.log(`  - ${d.detail}`);
+        }
+        for (const u of o.unsound) {
+            console.log(`  - UNSOUND when run: ${u}`);
         }
         if (o.wrongNulls.length > 0) {
             console.log(
@@ -61,3 +79,21 @@ for (const suite of suites) {
     }
 }
 console.log(`\n${JSON.stringify(totals)}`);
+
+if (only.length === 0 || only.includes('ddl')) {
+    const ddl: Record<string, number> = { scenarios: 0, checks: 0, agree: 0 };
+    console.log(`\n## DDL scenarios (${scenarios.length})\n`);
+    for (const scenario of scenarios) {
+        const run = await runScenario(scenario);
+        ddl.scenarios = (ddl.scenarios ?? 0) + 1;
+        ddl.checks = (ddl.checks ?? 0) + run.checks;
+        ddl.agree = (ddl.agree ?? 0) + (run.differences.length === 0 ? 1 : 0);
+        for (const d of run.differences) {
+            ddl[d.kind] = (ddl[d.kind] ?? 0) + 1;
+            console.log(
+                `- ${scenario.name}: **${d.kind}**${d.sql === undefined ? '' : ` \`${d.sql}\``}: ${d.detail}`
+            );
+        }
+    }
+    console.log(`\n${JSON.stringify(ddl)}`);
+}

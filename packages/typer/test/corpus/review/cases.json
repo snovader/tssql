@@ -1,0 +1,1256 @@
+[
+    {
+        "sql": "select p.patient_id, v.visit_id, v.fee from patients p left join visits v on v.patient_id = p.patient_id",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select s.staff_id, s.full_name, c.clinic_id, c.name from staff s full join clinics c on c.clinic_id = s.clinic_id",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select p.patient_id, v.visit_id, s.full_name from patients p left join visits v on v.patient_id = p.patient_id join staff s on s.staff_id = v.staff_id",
+        "category": "null/outer-join",
+        "note": "inner join after the outer join rejects the null-extended rows"
+    },
+    {
+        "sql": "select p.patient_id, v.visit_id, s.full_name from patients p left join (visits v join staff s on s.staff_id = v.staff_id) on v.patient_id = p.patient_id",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select clinic_id, s.full_name, c.name from staff s left join clinics c using (clinic_id)",
+        "category": "null/outer-join",
+        "note": "merged USING column comes from the nullable left column"
+    },
+    {
+        "sql": "select clinic_id, c.name, s.staff_id from staff s right join clinics c using (clinic_id)",
+        "category": "null/outer-join",
+        "note": "merged USING column comes from the right side here"
+    },
+    {
+        "sql": "select clinic_id, room_no, label, capacity, kind from devices natural left join rooms",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select p.patient_id, l.visit_id, l.scheduled_for from patients p left join lateral (select v.visit_id, v.scheduled_for from visits v where v.patient_id = p.patient_id order by v.scheduled_for desc limit 1) l on true",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select c.name, x.n, x.top from clinics c left join lateral (select count(*) as n, max(s.salary) as top from staff s where s.clinic_id = c.clinic_id) x on true",
+        "category": "null/outer-join",
+        "note": "an ungrouped aggregate subquery always yields a row"
+    },
+    {
+        "sql": "select m.full_name, e.staff_id, c.code from staff e right join staff m on e.manager_id = m.staff_id left join clinics c on c.clinic_id = e.clinic_id",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select c.code, r.label, d.serial from clinics c left join rooms r on r.clinic_id = c.clinic_id left join devices d on d.clinic_id = r.clinic_id and d.room_no = r.room_no",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select v, v is null as no_visit, v.visit_id is null as no_id from patients p left join visits v on v.patient_id = p.patient_id",
+        "category": "null/outer-join",
+        "note": "whole-row reference to the nullable side"
+    },
+    {
+        "sql": "select coalesce(v.fee, 0) as fee, p.given_name, patient_id from patients p left join visits v using (patient_id)",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select s.staff_id, c.clinic_id from clinics c right join staff s on s.clinic_id = c.clinic_id and c.closed_on is null",
+        "category": "null/outer-join"
+    },
+    {
+        "sql": "select died_on from patients where died_on is not null",
+        "category": "null/where"
+    },
+    {
+        "sql": "select salary, shift_length from staff where salary > 1000",
+        "category": "null/where"
+    },
+    {
+        "sql": "select died_on, sex from patients where died_on is not null or sex is null",
+        "category": "null/where",
+        "note": "OR must not narrow"
+    },
+    {
+        "sql": "select died_on from patients where not (died_on is null)",
+        "category": "null/where"
+    },
+    {
+        "sql": "select phone from patients where coalesce(phone, 'x') = 'x'",
+        "category": "null/where",
+        "note": "coalesce hides the null: no narrowing"
+    },
+    {
+        "sql": "select p.patient_id, p.died_on, (select max(v.fee) from visits v where v.patient_id = p.patient_id and p.died_on is not null) as m from patients p",
+        "category": "null/where",
+        "note": "the narrowing is inside the subquery only"
+    },
+    {
+        "sql": "select s.staff_id, c.name from staff s left join clinics c on c.clinic_id = s.clinic_id where not exists (select 1 from rooms r where r.clinic_id = c.clinic_id)",
+        "category": "null/where"
+    },
+    {
+        "sql": "select left_on from staff where (left_on > date '2000-01-01') is true",
+        "category": "null/where"
+    },
+    {
+        "sql": "select salary from staff where salary is null",
+        "category": "null/where"
+    },
+    {
+        "sql": "select died_on, count(*) from patients where died_on is not null group by grouping sets ((died_on), ())",
+        "category": "null/where",
+        "note": "narrowed by WHERE, then made null again by the empty grouping set"
+    },
+    {
+        "sql": "select email from staff where email is not null union all select email from staff where email is null",
+        "category": "null/where"
+    },
+    {
+        "sql": "select sex, phone from patients where sex in ('female', 'male') and phone is null",
+        "category": "null/where"
+    },
+    {
+        "sql": "select sum(fee), max(fee), count(fee), avg(fee) from visits where false",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select patient_id, sum(fee), count(*), max(reason) from visits group by patient_id",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select patient_id, array_agg(reason), array_agg(staff_id order by visit_id) from visits group by patient_id",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select clinic_id, string_agg(reason, ' / '), max(duration) from visits group by clinic_id",
+        "category": "null/agg",
+        "note": "clinic 2 has only null reasons"
+    },
+    {
+        "sql": "select patient_id, max(fee) filter (where status = 'cancelled'), count(*) filter (where status = 'cancelled') from visits group by patient_id",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select json_object_agg(code, name), jsonb_object_agg(code, clinic_id) from clinics where false",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select clinic_id, percentile_disc(0.5) within group (order by duration), mode() within group (order by staff_id) from visits group by clinic_id",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select sum(fee) from visits group by ()",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select patient_id, stddev_samp(fee), variance(fee), var_pop(fee) from visits group by patient_id",
+        "category": "null/agg",
+        "note": "stddev_samp of a single row is null"
+    },
+    {
+        "sql": "select count(*), max(at), min(log_id), sum(log_id) from audit_log",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select bit_and(refills), bit_or(refills), any_value(instructions) from prescriptions",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select array_agg(x order by x desc), count(x), count(*) from unnest(array[1, null, 3]) x",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select c.clinic_id, count(s.staff_id), sum(s.salary), array_agg(s.full_name) from clinics c left join staff s using (clinic_id) group by c.clinic_id",
+        "category": "null/agg"
+    },
+    {
+        "sql": "select clinic_id, status, count(*) from visits group by rollup (clinic_id, status)",
+        "category": "null/grouping"
+    },
+    {
+        "sql": "select clinic_id, count(*) from visits group by grouping sets ((clinic_id), ())",
+        "category": "null/grouping"
+    },
+    {
+        "sql": "select clinic_id, status, count(*) from visits group by clinic_id, rollup (status)",
+        "category": "null/grouping",
+        "note": "clinic_id is in every grouping set"
+    },
+    {
+        "sql": "select coalesce(status::text, 'all') as status, count(*) from visits group by rollup (status)",
+        "category": "null/grouping"
+    },
+    {
+        "sql": "select clinic_id, max(fee) from visits group by grouping sets ((clinic_id))",
+        "category": "null/grouping",
+        "note": "a single grouping set nullifies nothing"
+    },
+    {
+        "sql": "select visit_id, lag(visit_id) over (partition by patient_id order by scheduled_for), lead(fee) over (order by visit_id) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select visit_id, lag(visit_id, 1, 0::bigint) over (order by visit_id), lead(staff_id, 1, 0) over (order by visit_id) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select visit_id, sum(fee) over (order by visit_id rows between 1 following and 2 following) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select first_value(visit_id) over (partition by patient_id order by visit_id rows between 1 preceding and 1 following exclude current row) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select sum(fee) over (partition by patient_id), avg(fee) over (), count(staff_id) over (), min(duration) over (partition by clinic_id) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select array_agg(reason) over (order by visit_id rows between 1 preceding and 1 preceding), array_agg(visit_id) over (order by visit_id) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select lag(reason) over w, lead(visit_id, 2) over w, last_value(staff_id) over w from visits window w as (order by visit_id)",
+        "category": "null/window"
+    },
+    {
+        "sql": "select sum(fee) over (order by fee groups between 1 following and unbounded following), sum(fee) over (order by fee range between current row and 10 following exclude ties) from visits",
+        "category": "null/window"
+    },
+    {
+        "sql": "select sum(fee) over (w rows between 1 following and 1 following), sum(fee) over w from visits window w as (order by visit_id)",
+        "category": "null/window"
+    },
+    {
+        "sql": "select patient_id, count(*), sum(count(*)) over (), lag(count(*)) over (order by patient_id), max(max(fee)) over () from visits group by patient_id",
+        "category": "null/window"
+    },
+    {
+        "sql": "select (select max(fee) from visits v where v.patient_id = p.patient_id) from patients p",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select (select count(*) from visits v where v.patient_id = p.patient_id) as n from patients p",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select (select name from clinics where clinic_id = 99), (select name from clinics where clinic_id = 1)",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select p.patient_id in (select patient_id from lab_results), p.patient_id in (select visit_id from lab_results) from patients p",
+        "category": "null/subquery",
+        "note": "the second IN can be null: the subquery yields nulls"
+    },
+    {
+        "sql": "select 3 in (select staff_id from visits), 99 not in (select staff_id from visits)",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select 1 = any (array[2, null]), 1 <> all (array[2, null]), 1 = any ('{}'::int[]), 1 in (2, null), 1 not in (1, null)",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select staff_id from staff where staff_id not in (select manager_id from staff)",
+        "category": "null/subquery",
+        "note": "NOT IN over a list with a null yields no rows"
+    },
+    {
+        "sql": "select (select given_name from patients p where p.patient_id = v.patient_id), (select full_name from staff s where s.staff_id = v.staff_id) from visits v",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select (select sum(x) from generate_series(1, 0) x), (select count(x) from generate_series(1, 0) x)",
+        "category": "null/subquery"
+    },
+    {
+        "sql": "select nullif(fee, 0), nullif(reason, 'checkup'), nullif(visit_id, 0) from visits",
+        "category": "null/func"
+    },
+    {
+        "sql": "select array_position(tags, 'vip'), array_positions(tags, 'vip'), array_position(array[1, 2], 3) from patients",
+        "category": "null/func"
+    },
+    {
+        "sql": "select array_upper(tags, 1), array_lower(tags, 1), array_length(tags, 1), cardinality(tags), array_ndims(tags), array_dims(tags) from patients",
+        "category": "null/func"
+    },
+    {
+        "sql": "select greatest(salary, 0), least(left_on, current_date), greatest(left_on, null), greatest(null, null::int) from staff",
+        "category": "null/func",
+        "note": "GREATEST/LEAST ignore nulls"
+    },
+    {
+        "sql": "select concat(phone, email), concat_ws('-', phone, email), phone || email, format('%s', phone), format(phone), quote_nullable(phone), quote_literal(phone) from patients",
+        "category": "null/func"
+    },
+    {
+        "sql": "select format_address(home), home is null, (home).street from patients",
+        "category": "null/func",
+        "note": "strict function that also returns null for a non-null composite with a null field"
+    },
+    {
+        "sql": "select age_on(born_on), age_on(died_on), age_on(born_on, died_on), age_on(born_on, '2020-01-01') from patients",
+        "category": "null/func"
+    },
+    {
+        "sql": "select fee_or_zero(salary), fee_or_zero(null), fee_or_zero(1) from staff",
+        "category": "null/func",
+        "note": "non-strict function"
+    },
+    {
+        "sql": "select patient_id, unnest(allergies) from patients where allergies is not null",
+        "category": "null/func"
+    },
+    {
+        "sql": "select a, b from (values (1, 'x'), (null, 'y'), (3, null)) v(a, b)",
+        "category": "null/func"
+    },
+    {
+        "sql": "select capacity, capacity + 1, capacity::integer from rooms",
+        "category": "null/func",
+        "note": "domain declared NOT NULL"
+    },
+    {
+        "sql": "select c.clinic_id, r.capacity, r.equipment from clinics c left join rooms r using (clinic_id)",
+        "category": "null/func",
+        "note": "NOT NULL domain column, null-extended by the outer join"
+    },
+    {
+        "sql": "select email, email::text, lower(email), email || '' from staff",
+        "category": "null/func"
+    },
+    {
+        "sql": "select bmi, display_name, weight_kg, height_cm from patients",
+        "category": "null/func",
+        "note": "generated columns: one nullable, one not"
+    },
+    {
+        "sql": "select current_setting('probe.nope', true), current_setting('server_version_num'), current_schema(), version()",
+        "category": "null/func"
+    },
+    {
+        "sql": "select array_remove(tags, 'vip'), array_cat(tags, allergies), tags || allergies, array_append(allergies, 'x'), array_prepend('x', allergies) from patients",
+        "category": "null/func",
+        "note": "array_cat/array_append are not strict"
+    },
+    {
+        "sql": "select host(last_ip), masklen(last_ip), last_ip << inet '10.0.0.0/8', family(last_ip), last_ip + 1, text(last_ip) from patients",
+        "category": "null/func"
+    },
+    {
+        "sql": "select row_to_json(p)->'died_on', to_jsonb(died_on), to_json(died_on), to_jsonb(born_on) from patients p",
+        "category": "null/func"
+    },
+    {
+        "sql": "select lower(slot), upper(slot), isempty(slot), slot @> scheduled_for, slot && tstzrange(scheduled_for, null), lower(slot) is null and slot is not null from visits",
+        "category": "null/func"
+    },
+    {
+        "sql": "select trim(phone), btrim(given_name), initcap(family_name), char_length(phone), position('5' in phone), strpos(given_name, 'z'), nullif(position('5' in phone), 0) from patients",
+        "category": "null/func"
+    },
+    {
+        "sql": "select profile->'a', profile->>'a', profile->'missing', profile #> '{contact,phone}', profile #>> '{contact,phone}' from patients",
+        "category": "null/json",
+        "note": "JSON null under a key vs missing key vs SQL NULL column"
+    },
+    {
+        "sql": "select intake->'x', intake->>'x', intake->0, intake->>1, intake #> '{a,b}', intake #>> '{a,b}' from patients",
+        "category": "null/json"
+    },
+    {
+        "sql": "select jsonb_path_query_first(profile, '$.contact.phone'), jsonb_path_exists(profile, '$.a'), jsonb_path_query_array(profile, '$.tags[*]'), jsonb_path_match(profile, 'exists($.a)') from patients",
+        "category": "null/json"
+    },
+    {
+        "sql": "select p.patient_id, e.value, e.value is null from patients p left join lateral jsonb_array_elements_text(p.profile->'tags') e(value) on true",
+        "category": "null/json",
+        "note": "a JSON null element becomes SQL NULL as text"
+    },
+    {
+        "sql": "select c.code, e.key, e.value from clinics c, jsonb_each(c.settings) e where jsonb_typeof(c.settings) = 'object'",
+        "category": "null/json"
+    },
+    {
+        "sql": "select settings->'director', settings->>'director', settings->'director' is null, settings->'director' = 'null'::jsonb, settings->'beds', jsonb_typeof(settings) from clinics",
+        "category": "null/json"
+    },
+    {
+        "sql": "select 'null'::jsonb, 'null'::jsonb is null, ('{\"a\": null}'::jsonb)->'a', ('{\"a\": null}'::jsonb)->>'a', ('{\"a\": null}'::jsonb)->'b', 'null'::json::text",
+        "category": "null/json"
+    },
+    {
+        "sql": "select (jsonb_populate_record(null::address, '{\"street\": \"x\"}')).*",
+        "category": "null/json"
+    },
+    {
+        "sql": "select x.a, x.b from patients p, jsonb_to_recordset(jsonb_build_array(p.profile, '{}'::jsonb)) as x(a text, b int) where p.patient_id = 1",
+        "category": "null/json"
+    },
+    {
+        "sql": "select json_value(profile, '$.contact.phone'), json_query(profile, '$.tags'), json_exists(profile, '$.a'), json_value(profile, '$.n' returning numeric), json_value(profile, '$.zzz' returning int default 0 on empty) from patients",
+        "category": "null/json"
+    },
+    {
+        "sql": "select jt.* from patients p, json_table(p.profile, '$.tags[*]' columns (ord for ordinality, tag text path '$', missing int path '$.nope')) jt",
+        "category": "null/json"
+    },
+    {
+        "sql": "select raw->'v', raw->>'v', raw is null, raw::text, raw::jsonb = 'null' from lab_results",
+        "category": "null/json"
+    },
+    {
+        "sql": "select info->'otc', (info->>'otc')::boolean, info->'notes', info is null, info = 'null', jsonb_typeof(info) from medications",
+        "category": "null/json",
+        "note": "NOT NULL jsonb column that holds JSON null"
+    },
+    {
+        "sql": "select phone from patients union select 'x'",
+        "category": "null/setop"
+    },
+    {
+        "sql": "select patient_id from patients union all select null",
+        "category": "null/setop"
+    },
+    {
+        "sql": "select staff_id from visits intersect select manager_id from staff",
+        "category": "null/setop"
+    },
+    {
+        "sql": "select manager_id from staff except all select staff_id from staff",
+        "category": "null/setop",
+        "note": "the left side decides, and it is nullable"
+    },
+    {
+        "sql": "with recursive chain as (select staff_id, manager_id, 1 as depth from staff where manager_id is null union all select s.staff_id, s.manager_id, c.depth + 1 from staff s join chain c on s.manager_id = c.staff_id) select * from chain",
+        "category": "null/cte"
+    },
+    {
+        "sql": "with recursive t(n) as (values (1) union all select n + 1 from t where n < 5) select n, sum(n) over (), lag(n) over (order by n) from t",
+        "category": "null/cte"
+    },
+    {
+        "sql": "with x as materialized (select * from patients where died_on is not null) select died_on, phone from x",
+        "category": "null/cte"
+    },
+    {
+        "sql": "with del as (delete from diagnoses where severity is null returning *) select count(*), max(onset), min(diagnosis_id) from del",
+        "category": "null/cte"
+    },
+    {
+        "sql": "with a as (select 1 as x), b as (select x from a where false) select (select x from b), (select x from a)",
+        "category": "null/cte"
+    },
+    {
+        "sql": "with v(a, b) as (values (1, null), (2, 'x')) select a, b, (select b from v where a = 2) from v",
+        "category": "null/cte"
+    },
+    {
+        "sql": "insert into audit_log (action) values ('x') returning *",
+        "category": "null/dml"
+    },
+    {
+        "sql": "insert into clinics (code, name, opened_on) values ('NEW1', 'N', '2024-01-01') on conflict (code) do nothing returning clinic_id, closed_on, settings, opening_time",
+        "category": "null/dml"
+    },
+    {
+        "sql": "insert into clinics (code, name, opened_on) values ('MAIN', 'N', '2024-01-01') on conflict (code) do nothing returning clinic_id",
+        "category": "null/dml",
+        "note": "conflict: zero rows"
+    },
+    {
+        "sql": "insert into patients (mrn, given_name, family_name, born_on) values ('M-9', 'N', 'M', '2000-01-01') returning patient_id, display_name, bmi, registered_at, priority, tags, sex, allergies",
+        "category": "null/dml"
+    },
+    {
+        "sql": "insert into staff (full_name, role) select given_name, 'liaison' from patients where false returning staff_id",
+        "category": "null/dml"
+    },
+    {
+        "sql": "insert into rooms (clinic_id, room_no, capacity) values (1, 1, 5) on conflict (clinic_id, room_no) do update set capacity = rooms.capacity + excluded.capacity returning capacity, label, floor_area",
+        "category": "null/dml"
+    },
+    {
+        "sql": "insert into clinics (clinic_id, code, name, opened_on) overriding system value values (99, 'OVR1', 'x', '2020-01-01') returning clinic_id, timezone",
+        "category": "null/dml"
+    },
+    {
+        "sql": "update visits v set reason = coalesce(v.reason, d.description) from visits v2 left join diagnoses d on d.visit_id = v2.visit_id where v2.visit_id = v.visit_id returning v.visit_id, d.code, v.reason, v2.patient_id",
+        "category": "null/dml",
+        "note": "outer-joined values in UPDATE ... FROM"
+    },
+    {
+        "sql": "update patients set died_on = null where patient_id = $1 returning died_on, display_name, bmi",
+        "category": "null/dml",
+        "args": [2]
+    },
+    {
+        "sql": "delete from diagnoses d using visits v left join staff s on s.staff_id = v.staff_id where v.visit_id = d.visit_id returning d.code, d.severity, s.full_name, v.reason",
+        "category": "null/dml"
+    },
+    {
+        "sql": "delete from readings where device_id = 1 and seq = 3 returning value, samples, metric",
+        "category": "null/dml"
+    },
+    {
+        "sql": "update rooms set (label, floor_area) = (select 'L', 1.5) where clinic_id = 1 and room_no = 2 returning *",
+        "category": "null/dml"
+    },
+    {
+        "sql": "insert into audit_log (action, actor) select 'seen', v.staff_id from visits v returning actor, log_id",
+        "category": "null/dml"
+    },
+    { "sql": "select * from patient_last_visit", "category": "null/view" },
+    {
+        "sql": "select clinic_id, name, visits, fees, latest from clinic_load",
+        "category": "null/view"
+    },
+    {
+        "sql": "update active_staff set role = 'x' where staff_id = 1 returning *",
+        "category": "null/view"
+    },
+    {
+        "sql": "select fees, visits from clinic_load where fees is not null",
+        "category": "null/view"
+    },
+    {
+        "sql": "select distinct on (patient_id) patient_id, visit_id, staff_id, reason from visits order by patient_id, scheduled_for desc",
+        "category": "null/misc"
+    },
+    {
+        "sql": "select visit_id, staff_id from visits tablesample system (100) repeatable (1) where staff_id is not null",
+        "category": "null/misc"
+    },
+    {
+        "sql": "select v.visit_id, s.staff_id from visits v left join staff s using (staff_id) for update of v",
+        "category": "null/misc"
+    },
+    {
+        "sql": "select visit_id, reason, staff_id from patient_visits($1)",
+        "category": "null/misc",
+        "args": [1]
+    },
+    { "sql": "select patient_visits(1)", "category": "null/misc" },
+    {
+        "sql": "select * from rows from (generate_series(1, 2), unnest(array['a', 'b', 'c'])) as r(a, b)",
+        "category": "null/misc",
+        "note": "ROWS FROM pads the shorter function with nulls"
+    },
+    {
+        "sql": "select * from unnest(array[1, 2], array['a']) with ordinality",
+        "category": "null/misc"
+    },
+    { "sql": "table audit_log", "category": "null/misc" },
+    {
+        "sql": "select * from patients where patient_id = $1",
+        "category": "card/pk",
+        "args": [1]
+    },
+    {
+        "sql": "select patient_id from patients where external_ref = $1",
+        "category": "card/pk",
+        "note": "unique but nullable column",
+        "args": ["11111111-1111-4111-8111-111111111111"]
+    },
+    {
+        "sql": "select patient_id from patients where external_ref is null",
+        "category": "card/pk",
+        "note": "a unique column admits many nulls"
+    },
+    {
+        "sql": "select staff_id from staff where email = $1",
+        "category": "card/pk",
+        "args": ["grace@clinic.test"]
+    },
+    {
+        "sql": "select * from rooms where clinic_id = 1",
+        "category": "card/pk",
+        "note": "composite key half pinned"
+    },
+    {
+        "sql": "select mrn from patients where patient_id = 1 or mrn = 'm-0001'",
+        "category": "card/pk"
+    },
+    {
+        "sql": "select mrn from patients where lower(mrn) = 'm-0001'",
+        "category": "card/pk",
+        "note": "an expression over a unique column is not unique: two rows"
+    },
+    {
+        "sql": "select mrn from patients where patient_id = 1 or true",
+        "category": "card/pk"
+    },
+    {
+        "sql": "select * from visits where visit_id = patient_id",
+        "category": "card/pk",
+        "note": "pinned to another column: many"
+    },
+    {
+        "sql": "select visit_id from visits where visit_id = (random() * 12)::int",
+        "category": "card/pk",
+        "note": "volatile comparison is evaluated per row: 0..n rows"
+    },
+    {
+        "sql": "select code from clinics where code = 'MAIN '",
+        "category": "card/pk",
+        "note": "bpchar comparison ignores trailing blanks"
+    },
+    {
+        "sql": "select code from diagnoses where visit_id = 1 and code = 'I10'",
+        "category": "card/pk"
+    },
+    {
+        "sql": "select p.patient_id from visits v left join patients p on p.patient_id = 1",
+        "category": "card/join",
+        "note": "pk pinned only in the ON of an outer join"
+    },
+    {
+        "sql": "select p.mrn, v.visit_id from patients p left join visits v on v.visit_id = 1 where p.patient_id = 2",
+        "category": "card/join"
+    },
+    {
+        "sql": "select v.visit_id, p.given_name from visits v join patients p using (patient_id) where v.visit_id = 3",
+        "category": "card/join"
+    },
+    {
+        "sql": "select * from (select 1 as a) a, (select 2 as b) b",
+        "category": "card/join"
+    },
+    {
+        "sql": "select c.code, s.full_name from clinics c join staff s on s.clinic_id = c.clinic_id where s.staff_id = 5",
+        "category": "card/join",
+        "note": "the pinned staff row has no clinic: zero rows"
+    },
+    { "sql": "select count(*) from patients", "category": "card/agg" },
+    {
+        "sql": "select count(*) from patients having count(*) > 100",
+        "category": "card/agg",
+        "note": "HAVING can remove the single group"
+    },
+    {
+        "sql": "select count(*) from patients group by sex",
+        "category": "card/agg"
+    },
+    { "sql": "select count(*) from visits offset 1", "category": "card/agg" },
+    {
+        "sql": "select count(*) from patients group by grouping sets ((), ())",
+        "category": "card/agg",
+        "note": "two empty grouping sets: two rows"
+    },
+    {
+        "sql": "select count(*), count(*) over () from patients",
+        "category": "card/agg"
+    },
+    {
+        "sql": "select count(*) over () from patients",
+        "category": "card/agg",
+        "note": "window aggregate: one row per input row"
+    },
+    {
+        "sql": "select count(*), generate_series(1, 2) from patients",
+        "category": "card/agg",
+        "note": "set-returning function next to an aggregate: two rows"
+    },
+    {
+        "sql": "select unnest(array_agg(patient_id)) from patients",
+        "category": "card/agg"
+    },
+    { "sql": "select 1", "category": "card/limit" },
+    {
+        "sql": "select 1 where $1::boolean",
+        "category": "card/limit",
+        "args": [false]
+    },
+    {
+        "sql": "select mrn from patients order by patient_id limit 1",
+        "category": "card/limit"
+    },
+    {
+        "sql": "select visit_id, fee from visits order by fee desc fetch first 1 row with ties",
+        "category": "card/limit",
+        "note": "WITH TIES returns two rows"
+    },
+    { "sql": "select mrn from patients limit null", "category": "card/limit" },
+    {
+        "sql": "select mrn from patients limit 1.5",
+        "category": "card/limit",
+        "note": "numeric limit is coerced to bigint (rounds to 2)"
+    },
+    {
+        "sql": "select from patients where patient_id = 1",
+        "category": "card/limit",
+        "note": "zero-column select"
+    },
+    { "sql": "select distinct 1 from patients", "category": "card/limit" },
+    { "sql": "select generate_series(1, 3)", "category": "card/limit" },
+    {
+        "sql": "select exists (select 1 from patients)",
+        "category": "card/limit"
+    },
+    { "sql": "values (1), (2)", "category": "card/setop" },
+    {
+        "sql": "select 1 union select 1",
+        "category": "card/setop",
+        "note": "UNION of two single rows deduplicates to one"
+    },
+    { "sql": "select 1 union all select 2", "category": "card/setop" },
+    { "sql": "select 1 except select 1", "category": "card/setop" },
+    {
+        "sql": "insert into audit_log (action) values ('one') returning log_id",
+        "category": "card/dml"
+    },
+    {
+        "sql": "insert into audit_log (action) values ('quiet')",
+        "category": "card/dml"
+    },
+    {
+        "sql": "insert into audit_log (action) select mrn from patients where patient_id = 1 returning log_id",
+        "category": "card/dml"
+    },
+    {
+        "sql": "update patients set priority = 0 returning patient_id",
+        "category": "card/dml"
+    },
+    {
+        "sql": "delete from readings where device_id = 2 and seq = 2 returning metric",
+        "category": "card/dml"
+    },
+    {
+        "sql": "update rooms set label = 'x' where clinic_id = 1 returning room_no",
+        "category": "card/dml"
+    },
+    {
+        "sql": "select 1 + 1, 1 + 1.5, 1 + 1.5::float8, 1::smallint + 1::smallint, 1::bigint + 1, 3000000000, 1e3, 1.0, 1 / 2, 1.0 / 2, 7 % 3, 2 ^ 3, |/ 4, @ -5, 1::real + 1, 1::real + 1.5, 1::real * 2::float8",
+        "category": "type/arith"
+    },
+    {
+        "sql": "select priority + 1, priority * 2::smallint, priority + patient_id, weight_kg + 1, weight_kg * height_cm, weight_kg + 1.5, -priority, priority / 2, priority / 2.0, weight_kg / 2 from patients",
+        "category": "type/arith"
+    },
+    {
+        "sql": "select salary * 2, salary / 3, salary + 1.5::real, salary + 1::bigint, salary ^ 2, salary % 7, round(salary), round(salary, 1), trunc(salary), ceil(salary), floor(salary) from staff",
+        "category": "type/arith"
+    },
+    {
+        "sql": "select sum(priority), sum(patient_id), sum(weight_kg), sum(height_cm), avg(priority), avg(patient_id), avg(weight_kg), avg(height_cm), count(*), count(phone) from patients",
+        "category": "type/agg"
+    },
+    {
+        "sql": "select sum(shift_length), avg(shift_length), max(hired_at), min(left_on), max(full_name), max(active::int), max(languages), sum(staff_id::smallint) from staff",
+        "category": "type/agg"
+    },
+    {
+        "sql": "select sum(capacity), max(capacity), avg(capacity), array_agg(capacity), min(room_no), sum(room_no), max(email) from rooms cross join staff",
+        "category": "type/agg",
+        "note": "aggregates over domain-typed columns"
+    },
+    {
+        "sql": "select born_on - born_on, born_on + 1, born_on - 1, born_on + interval '1 day', born_on + time '10:00', born_on - interval '1 hour', born_on + priority from patients",
+        "category": "type/datetime"
+    },
+    {
+        "sql": "select registered_at - registered_at, last_seen - last_seen, registered_at + interval '1 hour', last_seen - interval '1 day', registered_at - last_seen, registered_at - born_on, born_on - last_seen, last_seen::date - born_on from patients",
+        "category": "type/datetime"
+    },
+    {
+        "sql": "select extract(epoch from registered_at), extract(year from born_on), date_part('year', born_on), date_trunc('day', born_on), date_trunc('day', last_seen), date_trunc('day', registered_at), age(born_on), age(registered_at), age(registered_at, born_on), extract(dow from born_on) from patients",
+        "category": "type/datetime"
+    },
+    {
+        "sql": "select born_on::timestamp, born_on::timestamptz, registered_at::date, registered_at::time, registered_at at time zone 'UTC', last_seen at time zone 'UTC', born_on::text, (born_on, born_on + 1) overlaps (date '2000-01-01', date '2001-01-01'), isfinite(born_on) from patients",
+        "category": "type/datetime"
+    },
+    {
+        "sql": "select tags || 'x'::text, tags || tags, given_name || 1, 1 || given_name, profile || profile, 'a' || 'b', mrn || born_on, tags || null, given_name || phone, phone || phone from patients",
+        "category": "type/concat"
+    },
+    {
+        "sql": "select array[1, 2] || 3, 0 || array[1], array[1] || array[[2], [3]], array[1, 2] || array[3.5], '{}'::int[] || 1, 'a'::char(3) || 'b', 'x'::name || 'y', b'101' || b'1', '\\x01'::bytea || '\\x02'",
+        "category": "type/concat"
+    },
+    {
+        "sql": "select case when true then 1 else 2.5 end, case when true then 1 else '2' end, case when true then 'a' else null end, case when true then null else null end, case when true then 1 else 1::bigint end, case when true then 1::real else 1.5 end",
+        "category": "type/unify"
+    },
+    {
+        "sql": "select coalesce(priority, 1.5), coalesce(null, 'x'), coalesce(null, null), coalesce(weight_kg, 0), coalesce(height_cm, 0), coalesce(phone, mrn), coalesce(sex, 'other'), coalesce(allergies, '{}'), coalesce(allergies, tags), coalesce(born_on, now()) from patients",
+        "category": "type/unify"
+    },
+    {
+        "sql": "select array[1, 2.5], array[1, null], array[null], array[]::int[], array['a', 'b'::varchar], array[born_on, '2020-01-01'], array[[1, 2], [3, 4]], array[priority, patient_id], array[sex, 'other'], array[home] from patients",
+        "category": "type/unify"
+    },
+    { "sql": "select 'a' union select null", "category": "type/unify" },
+    {
+        "sql": "select 1::smallint as n union select 1::bigint union select 1::int",
+        "category": "type/unify"
+    },
+    { "sql": "select 1 union select '2'", "category": "type/unify" },
+    {
+        "sql": "select $1 + 1, $2 + 1.5, $3 || 'x', $4 like 'a%', $5 + 1::bigint",
+        "category": "type/param",
+        "args": [1, 2, "a", "b", 5]
+    },
+    {
+        "sql": "select $1",
+        "category": "type/param",
+        "note": "a bare parameter in the select list resolves to text",
+        "args": ["x"]
+    },
+    {
+        "sql": "select mrn from patients where born_on between $1 and $2 and sex = $3 and tags @> $4",
+        "category": "type/param",
+        "args": ["1900-01-01", "2000-01-01", "female", ["vip"]]
+    },
+    {
+        "sql": "select $1::date is null or born_on > $1 from patients",
+        "category": "type/param",
+        "args": [null]
+    },
+    {
+        "sql": "update patients set profile = $1, home = $2, allergies = $3, last_ip = $4, photo = $5, weight_kg = $6 where patient_id = $7",
+        "category": "type/param",
+        "args": ["{\"a\": 1}", "(a,b,c)", ["x"], "10.0.0.1", null, 70.5, 1]
+    },
+    {
+        "sql": "select born_on + $1::int, interval '1 day' * $2, substring($3 from 2), $4::numeric(10, 2), $5::address, $6::sex from patients limit $7",
+        "category": "type/param",
+        "args": [1, 2, "abc", "1.234", "(a,b,c)", "other", 1]
+    },
+    {
+        "sql": "select $1::int, $1::text, $1 + 1",
+        "category": "type/param",
+        "note": "the first cast fixes the parameter type; later casts convert",
+        "args": [1]
+    },
+    {
+        "sql": "select * from patient_visits($1) where staff_id = $2 or $2 is null",
+        "category": "type/param",
+        "args": [1, null]
+    },
+    {
+        "sql": "select email || 'x', email = 'a@b.c', lower(email), email::text, email like 'g%', coalesce(email, 'none'), array[email], max(email) over (), email::varchar(3) from staff",
+        "category": "type/domain"
+    },
+    {
+        "sql": "select capacity + 1, capacity * 1.5, capacity::bigint, coalesce(capacity, 0), -capacity, capacity = 2, array[capacity], nullif(capacity, 2), greatest(capacity, 3), case when true then capacity end from rooms",
+        "category": "type/domain"
+    },
+    {
+        "sql": "select sex = 'female', sex::text, sex > 'female', enum_range(null::sex), enum_first(null::sex), sex in ('female', 'male'), sex::text || 'x', coalesce(sex, 'other'), max(sex) over (), array[sex] from patients",
+        "category": "type/enum"
+    },
+    {
+        "sql": "select code, code || 'x', length(code), code = 'MAIN', code::text, upper(code), code like 'M%', trim(code), max(code) over (), substring(code, 1, 2), code::varchar(2), concat(code, 'x'), octet_length(code), code || code from clinics",
+        "category": "type/char"
+    },
+    {
+        "sql": "select firmware || '!', serial || 'x', serial = 'x', serial::text, upper(serial), length(serial), firmware::char(3), 'a'::char, 'abc'::\"char\", 'abc'::char(2), 'abc'::varchar(2), 'abc'::name, serial like 'S%', kind::bpchar, mac::text, mac from devices",
+        "category": "type/char"
+    },
+    {
+        "sql": "select generate_series(1, 3), generate_series(1::bigint, 3), generate_series(1.5, 3), generate_series(timestamp '2020-01-01', timestamp '2020-01-02', interval '12 hours'), generate_series(date '2020-01-01', date '2020-01-02', interval '1 day')",
+        "category": "type/func"
+    },
+    {
+        "sql": "select jsonb_build_object('a', 1), to_json(1), to_jsonb('x'::text), row_to_json(row(1, 'a')), json_build_array(1, 'a'), array_to_json(array[1]), jsonb_object('{a,b}'), to_json(now()), json_agg(1), jsonb_object_agg('k', 1)",
+        "category": "type/func"
+    },
+    {
+        "sql": "select array_append(tags, 'x'), array_prepend(1, array[2]), array_append(array[1], 2.5), array_fill(0, array[2]), array_position(array[1, 2], 2), array_cat(array[1], array[2.5]), width_bucket(5, 0, 10, 5), array_length(tags, 1), array_to_string(tags, ','), unnest(array[1.5]) from patients where patient_id = 1",
+        "category": "type/func"
+    },
+    {
+        "sql": "select (json_populate_record(null::rooms, '{\"clinic_id\": 1, \"room_no\": 2, \"capacity\": 3}')).*",
+        "category": "type/func"
+    },
+    {
+        "sql": "select count(*) over (), row_number() over (), sum(1) over (), sum(1.5) over (), sum(1::bigint) over (), avg(1) over (), avg(1::float8) over (), ntile(2) over (), lag(1.5) over (), lead('a'::text) over ()",
+        "category": "type/func"
+    },
+    {
+        "sql": "select xmin, xmax, cmin, cmax, ctid, tableoid, tableoid::regclass, tableoid::regclass::text from clinics",
+        "category": "type/system"
+    },
+    {
+        "sql": "select p from patients p where patient_id = 1",
+        "category": "type/row"
+    },
+    {
+        "sql": "select (p).*, (p).mrn, p.home, (p.home).city, (p).home.street from patients p where patient_id = 1",
+        "category": "type/row"
+    },
+    {
+        "sql": "select row(1, 'a'), row(1, 2) = row(1, 2), row(clinic_id, name), (1, 'a'), c.location = row('a', 'b', 'c')::address, row(c.*), c::text, count(c) over () from clinics c",
+        "category": "type/row"
+    },
+    {
+        "sql": "select 'tru'::boolean, 'of'::boolean, 'y'::boolean, boolean '1', date 'epoch', date 'infinity', date 'J2451545', time 'allballs', '24:00'::time, interval 'P1Y2M', interval '1 year ago', '1'::interval, timestamp '2021-02-28 24:00', '2020-366'::date",
+        "category": "type/literal",
+        "note": "odd but valid input literals"
+    },
+    {
+        "sql": "select '1e3'::numeric, ' 42 '::integer, '0x1F'::integer, '1_000'::integer, 'NaN'::numeric, 'inf'::float8, '-0'::real, '[1,2]'::int4range, '{}'::text[], '{a,NULL,\"NULL\"}'::text[], '(,,)'::address, '(\"a b\",,)'::address, '::1'::inet, 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid, '{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}'::uuid",
+        "category": "type/literal"
+    },
+    {
+        "sql": "select mrn from patients where born_on = '1985-12-10' and registered_at > '2000-01-01' and last_seen < 'tomorrow' and sex = 'female' and tags = '{vip,chronic}' and last_ip = '10.1.2.3' and priority = '2' and weight_kg = '61.5'",
+        "category": "type/literal"
+    },
+    {
+        "sql": "select 1, 'a', 1 + 1, now(), count(*), coalesce(max(phone), 'x'), case when true then 1 end, nullif(1, 2), exists (select 1), array[1], row(1), greatest(1, 2), 1::int, '1'::int, null, true, (select 1), array(select 1), cast(null as int) from patients",
+        "category": "type/name"
+    },
+    {
+        "sql": "select current_date, current_user, current_schema, user, extract(year from born_on), substring(mrn from 1 for 2), position('a' in mrn), overlay(mrn placing 'x' from 1), trim(both from mrn), mrn like 'a', mrn similar to 'a', mrn ~ 'a', mrn in ('a'), mrn between 'a' and 'b', interval '1 day', date '2020-01-01', text 'x', 5::float, 'x'::name from patients",
+        "category": "type/name"
+    },
+    {
+        "sql": "select * from generate_series(1, 2), unnest(array[1]), jsonb_each('{\"k\": 1}'), age_on('2000-01-01'), generate_series(1, 1) g, generate_series(1, 1) with ordinality as o, (values (1, 2)) v, (select 1, 2) s",
+        "category": "type/name"
+    },
+    {
+        "sql": "select a from (select 1 as a)",
+        "category": "type/name",
+        "note": "a subquery in FROM needs no alias since PostgreSQL 16"
+    },
+    {
+        "sql": "select v.column1, column2 from (values (1, 'a')) v",
+        "category": "type/name"
+    },
+    { "sql": "select date 'not a date'", "category": "error/literal" },
+    {
+        "sql": "select mrn from patients where born_on = '2021-02-30'",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select timestamp '2021-13-01 00:00'",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select mrn from patients where external_ref = 'abc'",
+        "category": "error/literal"
+    },
+    { "sql": "select numeric 'abc'", "category": "error/literal" },
+    { "sql": "select '99999999999'::integer", "category": "error/literal" },
+    {
+        "sql": "select full_name from staff where active = 'yes please'",
+        "category": "error/literal"
+    },
+    {
+        "sql": "update patients set profile = '{oops' where patient_id = 1",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select mrn from patients where sex = 'unknown'",
+        "category": "error/literal"
+    },
+    { "sql": "select 'nope'::daterange", "category": "error/literal" },
+    { "sql": "select '{1,2'::int[]", "category": "error/literal" },
+    {
+        "sql": "select tags || 'x' from patients",
+        "category": "error/literal",
+        "note": "the unknown literal is taken as an array, not as an element"
+    },
+    { "sql": "select '(a,b'::address", "category": "error/literal" },
+    {
+        "sql": "select mrn from patients where home = '(\"12 Byron Ln\",London,N1)'",
+        "category": "error/literal",
+        "note": "record = unknown: the literal is read as an anonymous record"
+    },
+    {
+        "sql": "insert into patients (mrn, given_name, family_name, born_on) values ('m', 'a', 'b', 'nope')",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select mrn from patients where born_on in ('2020-01-01', 'bad')",
+        "category": "error/literal"
+    },
+    { "sql": "select '1e400'::float8", "category": "error/literal" },
+    { "sql": "select 'no_such_table'::regclass", "category": "error/literal" },
+    {
+        "sql": "select value from lab_results where result_id = '123'",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select mrn from patients where weight_kg > 'heavy'",
+        "category": "error/literal"
+    },
+    { "sql": "select array[1, 'x']", "category": "error/literal" },
+    { "sql": "values (1), ('two')", "category": "error/literal" },
+    {
+        "sql": "insert into rooms (clinic_id, room_no, capacity, equipment) values (1, 9, 1, 'scale')",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select mrn from patients where registered_at = '2020-01-01 00:00 +25:00'",
+        "category": "error/literal"
+    },
+    {
+        "sql": "select sum(fee) over (order by reason range between 1 preceding and current row) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (range between 1 preceding and current row) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (order by visit_id rows between current row and 1 preceding) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (order by visit_id rows between 1 preceding and unbounded preceding) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (order by visit_id rows between fee preceding and current row) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (order by scheduled_for range between 1 preceding and current row) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select visit_id from visits where row_number() over (order by visit_id) = 1",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(row_number() over ()) over () from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (w partition by clinic_id) from visits window w as (partition by patient_id)",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (w) from visits window w as (order by visit_id rows unbounded preceding)",
+        "category": "error/window"
+    },
+    {
+        "sql": "select lag(fee) filter (where paid) over (order by visit_id) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select v.visit_id from visits v join staff s on rank() over () = s.staff_id",
+        "category": "error/window"
+    },
+    {
+        "sql": "select sum(fee) over (order by visit_id rows between unbounded preceding and unbounded preceding) from visits",
+        "category": "error/window"
+    },
+    {
+        "sql": "select ntile(fee > 1) over (order by visit_id) from visits",
+        "category": "error/window"
+    },
+    { "sql": "select nope from patients", "category": "error/name" },
+    { "sql": "select no_such_function(1)", "category": "error/name" },
+    {
+        "sql": "select 1 from patients p join visits p on true",
+        "category": "error/name"
+    },
+    { "sql": "select (home).nope from patients", "category": "error/name" },
+    {
+        "sql": "select clinic_id from staff s join clinics c on true",
+        "category": "error/name"
+    },
+    { "sql": "select mrn from patients order by 2", "category": "error/name" },
+    {
+        "sql": "select given_name.family_name.x.y from patients",
+        "category": "error/name"
+    },
+    {
+        "sql": "select mrn from patients for update of v",
+        "category": "error/name"
+    },
+    { "sql": "select 1 + true", "category": "error/operator" },
+    {
+        "sql": "select mrn from patients where intake = intake",
+        "category": "error/operator"
+    },
+    { "sql": "select tags || 1 from patients", "category": "error/operator" },
+    { "sql": "select mrn[1] from patients", "category": "error/operator" },
+    {
+        "sql": "select born_on + $1 from patients",
+        "category": "error/operator",
+        "note": "date + unknown is ambiguous"
+    },
+    { "sql": "select 1 where 'a' ~~~ 'b'", "category": "error/operator" },
+    { "sql": "select mrn from patients where 1", "category": "error/boolean" },
+    {
+        "sql": "select 1 from patients p join visits v on v.patient_id",
+        "category": "error/boolean"
+    },
+    { "sql": "select 1 and true", "category": "error/boolean" },
+    { "sql": "select 1 union select 'a'::text", "category": "error/setop" },
+    {
+        "sql": "select born_on from patients union select registered_at::time from patients",
+        "category": "error/setop"
+    },
+    {
+        "sql": "select sex from patients except select status from visits",
+        "category": "error/setop"
+    },
+    {
+        "sql": "insert into rooms (clinic_id, room_no) values (1, 2, 3)",
+        "category": "error/dml"
+    },
+    {
+        "sql": "insert into patients (mrn, given_name, family_name, born_on, display_name) values ('x', 'a', 'b', '2000-01-01', 'a b')",
+        "category": "error/dml"
+    },
+    {
+        "sql": "update patients set patient_id = 5 where patient_id = 1",
+        "category": "error/dml"
+    },
+    {
+        "sql": "insert into clinic_load (name) values ('x')",
+        "category": "error/dml"
+    },
+    { "sql": "update patients set nope = 1", "category": "error/dml" },
+    { "sql": "update visits set paid = 5", "category": "error/dml" },
+    {
+        "sql": "insert into audit_log (action) values ('x') on conflict do update set action = 'y'",
+        "category": "error/dml"
+    },
+    {
+        "sql": "delete from visits v using patients v where true",
+        "category": "error/dml"
+    },
+    {
+        "sql": "insert into audit_log (action) values (default, default)",
+        "category": "error/dml"
+    },
+    { "sql": "select sum(max(fee)) from visits", "category": "error/agg" },
+    {
+        "sql": "select patient_id, reason, count(*) from visits group by patient_id",
+        "category": "error/agg"
+    },
+    { "sql": "select sum(reason) from visits", "category": "error/agg" },
+    { "sql": "select string_agg(reason) from visits", "category": "error/agg" },
+    {
+        "sql": "select clinic_id, grouping(status) from visits group by clinic_id",
+        "category": "error/agg"
+    },
+    { "sql": "select sum(born_on) from patients", "category": "error/agg" },
+    {
+        "sql": "select count(*) from visits order by fee",
+        "category": "error/agg"
+    },
+    { "sql": "select distinct intake from patients", "category": "error/agg" },
+    {
+        "sql": "select distinct mrn from patients order by born_on",
+        "category": "error/select"
+    },
+    {
+        "sql": "select patient_id from visits group by patient_id for update",
+        "category": "error/select"
+    },
+    {
+        "sql": "select row_number() over () from patients for update",
+        "category": "error/select"
+    },
+    {
+        "sql": "select mrn from patients limit patient_id",
+        "category": "error/select"
+    },
+    {
+        "sql": "select (select patient_id, mrn from patients limit 1)",
+        "category": "error/select"
+    },
+    {
+        "sql": "select mrn from patients tablesample nope (10)",
+        "category": "error/select"
+    },
+    {
+        "sql": "select mrn from patients limit 1 limit 2",
+        "category": "error/syntax"
+    },
+    {
+        "sql": "select mrn from patients where patient_id = $1 and mrn = $1",
+        "category": "error/param"
+    },
+    { "sql": "select $1 is null", "category": "error/param" },
+    {
+        "sql": "select mrn from patients where born_on = $1 and registered_at::time = $1",
+        "category": "error/param"
+    },
+    {
+        "sql": "insert into audit_log (action, actor) values ($1, $1)",
+        "category": "error/param"
+    },
+    { "sql": "select lead($1) over ()", "category": "error/param" },
+    {
+        "sql": "with a as (select 1), a as (select 2) select * from a",
+        "category": "error/cte"
+    },
+    {
+        "sql": "with recursive t(n) as (select 1 union all select n + 1.5 from t where n < 3) select * from t",
+        "category": "error/cte"
+    },
+    {
+        "sql": "with recursive t(n) as (select 1 union all select s.staff_id from staff s left join t on t.n = s.manager_id) select * from t",
+        "category": "error/cte"
+    },
+    {
+        "sql": "select * from (with t as (delete from audit_log returning *) select * from t) x",
+        "category": "error/cte"
+    },
+    { "sql": "select length(1)", "category": "error/function" },
+    {
+        "sql": "select round(height_cm, 2) from patients",
+        "category": "error/function",
+        "note": "round(double precision, integer) does not exist"
+    },
+    { "sql": "select upper(tags) from patients", "category": "error/function" },
+    {
+        "sql": "select * from patient_visits('abc')",
+        "category": "error/function"
+    },
+    {
+        "sql": "select coalesce(born_on, 0) from patients",
+        "category": "error/function"
+    },
+    {
+        "sql": "select fee_or_zero(amount => 1, nope => 2)",
+        "category": "error/function"
+    },
+    { "sql": "select sqrt('x')", "category": "error/function" },
+    { "sql": "select 1::uuid", "category": "error/cast" },
+    { "sql": "select row(1, 2)::address", "category": "error/cast" },
+    { "sql": "select shift_length::date from staff", "category": "error/cast" },
+    { "sql": "selec 1", "category": "error/syntax" },
+    {
+        "sql": "select mrn from patients order by 1 order by 2",
+        "category": "error/syntax"
+    },
+    {
+        "sql": "select sum(fee) over (order by visit_id rows between 1.5 preceding and current row) from visits",
+        "category": "type/assign",
+        "note": "a numeric ROWS offset is coerced to bigint"
+    },
+    {
+        "sql": "select * from visits v join rooms r using (clinic_id) join staff s using (clinic_id)",
+        "category": "type/name",
+        "note": "chained USING on the same name is accepted: the merged column is reused"
+    },
+    {
+        "sql": "update patients set tags[1] = 5",
+        "category": "type/assign",
+        "note": "integer is assignment-cast to the text element"
+    },
+    {
+        "sql": "select $1 = $2",
+        "category": "type/param",
+        "note": "two bare parameters compared: both text",
+        "args": ["a", "b"]
+    },
+    {
+        "sql": "select mrn from patients where $1",
+        "category": "type/param",
+        "args": [true]
+    }
+]
