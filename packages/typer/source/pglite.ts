@@ -6,9 +6,11 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { Extension, PGlite } from '@electric-sql/pglite';
 import { SchemaError } from './ddl.ts';
+import { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 import {
     Schema,
     type ColumnType,
+    type Failed,
     type LoadOptions,
     type SchemaSource,
     type SqlType,
@@ -25,7 +27,13 @@ export type Description =
           params: SqlType[];
           returnsRows: boolean;
       }
-    | { kind: 'error'; message: string; position?: number; hint?: string };
+    | {
+          kind: 'error';
+          message: string;
+          syntax: boolean;
+          position?: number;
+          hint?: string;
+      };
 
 interface PgTypeRow {
     oid: number;
@@ -130,12 +138,17 @@ export class PgliteDescriber {
                 }
             );
             const error = messages.find(m => m.name === 'error') as
-                | { message: string; position?: string; hint?: string }
+                | ({
+                      message: string;
+                      position?: string;
+                      hint?: string;
+                  } & PostgresErrorFields)
                 | undefined;
             if (error != null) {
                 return {
                     kind: 'error',
                     message: error.message,
+                    syntax: isSyntaxError(error),
                     ...(error.position != null && {
                         position: Number(error.position)
                     }),
@@ -505,7 +518,7 @@ export type DifferenceKind =
     | 'wrong-type'
     /** The static typer declined. */
     | 'gave-up'
-    /** Both report an error, with a different message or position. */
+    /** Both report an error, with a different message or position, or one a syntax error only. */
     | 'error-message';
 
 export interface Difference {
@@ -552,6 +565,12 @@ export function compare(
                     `static "${own.message}" at ${own.position}, Postgres "${postgres.message}" at ${postgres.position}`
                 );
             }
+            if (own.syntax !== postgres.syntax) {
+                return diff(
+                    'error-message',
+                    `static ${errorKind(own)}, Postgres ${errorKind(postgres)}: "${own.message}"`
+                );
+            }
         }
         return undefined;
     }
@@ -566,6 +585,9 @@ export function compare(
     }
     return undefined;
 }
+
+const errorKind = (f: Failed): string =>
+    f.syntax ? 'syntax error' : 'semantic error';
 
 function typeDifferences(own: Typed, postgres: Typed): string[] {
     const out: string[] = [];

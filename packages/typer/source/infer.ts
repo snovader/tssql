@@ -13,6 +13,11 @@
 // only for a NULL input, except for a short list that also return NULL for some inputs (`->`,
 // array subscripts, regexp_match, ...). Aggregates other than count are NULL over an empty input,
 // which a query without GROUP BY can have.
+//
+// JSON: what a json or jsonb value built in the statement holds (json_build_object, to_json,
+// json_agg, ...) rides on each expression as its `json` shape, made by json.ts's rules for how
+// Postgres writes each type into JSON. Where a shape can't be told, there is none, and the value
+// is any JSON.
 import type { SelectStmt } from 'libpg-query';
 import {
     conjuncts,
@@ -35,8 +40,20 @@ import {
     type Column,
     type Proc,
     type Relation,
-    type StaticCatalog
+    type StaticCatalog,
+    type WriteEvent
 } from './catalog.ts';
+import {
+    isJsonType,
+    literalJson,
+    nullJson,
+    objectJson,
+    orJsonNull,
+    typeJson,
+    unionJson,
+    unknownJson,
+    type JsonShape
+} from './json.ts';
 import { literalError } from './literal.ts';
 import {
     canCast,
@@ -49,11 +66,14 @@ import {
     ResolveError,
     type Candidate
 } from './resolve.ts';
+import { beforeRowTrigger, ruleOn } from './triggers.ts';
 
 export interface Col {
     name: string;
     type: number;
     nullable: boolean;
+    /** The JSON its values become, where more is known of it than its type says (Expr.json). */
+    json?: JsonShape;
 }
 
 export type Cardinality = 'one' | 'zero-or-one' | 'many' | 'none';
@@ -74,6 +94,8 @@ interface Entry {
     relation?: Relation;
     /** A function in FROM that returns a scalar: its name alone means that value. */
     scalar?: boolean;
+    /** A function in FROM: its row's fields may be named by the function, not by the alias. */
+    fromFunction?: boolean;
 }
 
 interface JoinNode {
@@ -92,6 +114,8 @@ interface Resolved {
     nullable: boolean;
     /** The fields of a record whose type has no catalog entry: a function's row in FROM. */
     fields?: Field[];
+    /** The JSON its value becomes, where more is known of it than its type says. */
+    json?: JsonShape;
 }
 
 interface Field {
@@ -178,6 +202,12 @@ interface Expr {
     elementsNotNull?: boolean;
     /** An untyped string literal, which a conversion checks. */
     literal?: { value: string; location?: number };
+    /**
+     * The JSON that to_json makes of its value when it is not NULL, where more is known of it than
+     * its type says: what a json value built in the statement holds, a row's fields with their
+     * nullability, a one-dimensional array's elements. It holds for the expression's own type.
+     */
+    json?: JsonShape;
 }
 
 interface Selected {
@@ -577,7 +607,8 @@ export class Inferrer {
                     cols.push({
                         name: item.name,
                         type: r.type,
-                        nullable: r.nullable
+                        nullable: r.nullable,
+                        ...(r.json && { json: r.json })
                     });
                     exprs.push({ ...r, name: item.name, strength: 2 });
                 }
@@ -616,7 +647,8 @@ export class Inferrer {
                 type,
                 nullable:
                     e.nullable ||
-                    (scope.groupingSets && this.#readsColumns(res.val))
+                    (scope.groupingSets && this.#readsColumns(res.val)),
+                ...(e.json && { json: e.json })
             });
             exprs.push(e);
         }
@@ -775,6 +807,14 @@ export class Inferrer {
                     : op === 'INTERSECT'
                       ? c.nullable && rc.nullable
                       : c.nullable;
+            // json built in both branches is either branch's.
+            const json =
+                c.json != null &&
+                rc.json != null &&
+                isJsonType(this.#cat, c.type) &&
+                isJsonType(this.#cat, rc.type)
+                    ? unionJson([c.json, rc.json])
+                    : undefined;
             // A bare `$n` output in either branch takes the column's common type.
             for (const p of [l.params?.[i], r.params?.[i]]) {
                 if (p != null) {
@@ -789,7 +829,11 @@ export class Inferrer {
                     );
                 }
             }
-            return { name: c.name, type, nullable };
+            const col: Col = { name: c.name, type, nullable };
+            if (json != null) {
+                col.json = json;
+            }
+            return col;
         });
         this.#limit(s, scope);
         return {
@@ -824,10 +868,12 @@ export class Inferrer {
             for (const e of exprs) {
                 this.#coerce(e, type);
             }
+            const json = this.#commonJson(exprs, type);
             cols.push({
                 name: `column${i + 1}`,
                 type,
-                nullable: exprs.some(e => e.nullable)
+                nullable: exprs.some(e => e.nullable),
+                ...(json && { json })
             });
         }
         this.#limit(s, scope);
@@ -1142,7 +1188,16 @@ export class Inferrer {
                 const anchor = this.#select(select.larg ?? {}, scope, {
                     resolveUnknowns: true
                 }).cols;
-                cols = rename(anchor, aliases);
+                // The recursive term's json may hold what the anchor's doesn't: leave it to the
+                // columns' types.
+                cols = rename(
+                    anchor.map(c => ({
+                        name: c.name,
+                        type: c.type,
+                        nullable: c.nullable
+                    })),
+                    aliases
+                );
                 for (let round = 0; round < 3; round++) {
                     scope.ctes.set(name, cols);
                     const rec = this.#select(select.rarg ?? {}, scope, {
@@ -1502,7 +1557,8 @@ export class Inferrer {
                     type: only.type,
                     nullable:
                         only.nullable ||
-                        [...entry.nullBy].some(j => j !== ignore)
+                        [...entry.nullBy].some(j => j !== ignore),
+                    ...(only.json && { json: only.json })
                 })
             };
         }
@@ -1514,14 +1570,40 @@ export class Inferrer {
             type == null
                 ? entry.cols.map(c => ({ name: c.name, type: c.type }))
                 : undefined;
+        const json = this.#rowJson(entry);
         return {
             name: entry.alias,
             resolve: (ignore?: number) => ({
                 type: type ?? OID.record,
                 nullable: [...entry.nullBy].some(j => j !== ignore),
-                ...(fields && { fields })
+                ...(fields && { fields }),
+                ...(json && { json })
             })
         };
+    }
+
+    /**
+     * The object to_json makes of a FROM item's row, its fields with the nullability of its
+     * columns. A table's or view's row keeps the relation's own column names under an alias that
+     * renames them; a subquery's, a CTE's and VALUES' take the alias's. A function's row is left to
+     * its type, since a function with OUT parameters names its fields itself.
+     */
+    #rowJson(entry: Entry): JsonShape | undefined {
+        if (entry.fromFunction) {
+            return undefined;
+        }
+        const names = entry.relation?.columns.map(c => c.name);
+        return objectJson(
+            entry.cols.map((c, i) => ({
+                name: names?.[i] ?? c.name,
+                value: orJsonNull(this.#colJson(c), c.nullable)
+            }))
+        );
+    }
+
+    /** The JSON a column's non-NULL values become. */
+    #colJson(c: Col): JsonShape {
+        return c.json ?? typeJson(this.#cat, c.type);
     }
 
     #domainNotNull(oid: number): boolean {
@@ -1675,6 +1757,7 @@ export class Inferrer {
             alias ?? firstName ?? 'function',
             cols
         );
+        entry.fromFunction = true;
         if (scalar && !rf.ordinality) {
             entry.scalar = true;
         }
@@ -1683,6 +1766,22 @@ export class Inferrer {
 
     /** Strict tests ANDed into a WHERE or an inner join's ON: the columns they test are not NULL. */
     #narrow(where: Node | undefined, scope: Scope): void {
+        for (const found of this.#strictlyTested(where, scope)) {
+            scope.narrowed.add(`${found.entry.id}.${found.name}`);
+            found.entry.nullBy.clear();
+        }
+    }
+
+    /**
+     * The columns of this level's FROM items that the strict tests ANDed into a condition rule NULL
+     * out of: where the condition holds, they are not NULL, and their rows are no outer join's NULL
+     * rows.
+     */
+    #strictlyTested(
+        where: Node | undefined,
+        scope: Scope
+    ): Array<{ entry: Entry; name: string }> {
+        const out: Array<{ entry: Entry; name: string }> = [];
         for (const c of conjuncts(where)) {
             const operands: Array<Node | undefined> = [];
             const nullTest = get(c, 'NullTest');
@@ -1704,11 +1803,11 @@ export class Inferrer {
                 // Only this query level's own rows are filtered: a correlated test on an outer
                 // column says nothing about the outer query's rows.
                 if (found?.entry && scope.entries.includes(found.entry)) {
-                    scope.narrowed.add(`${found.entry.id}.${found.name}`);
-                    found.entry.nullBy.clear();
+                    out.push({ entry: found.entry, name: found.name });
                 }
             }
         }
+        return out;
     }
 
     // ------------------------------------------------------------------ names
@@ -1745,7 +1844,8 @@ export class Inferrer {
                 type: c.type,
                 nullable:
                     !scope.narrowed.has(`${entry.id}.${c.name}`) &&
-                    (c.nullable || [...entry.nullBy].some(j => j !== ignore))
+                    (c.nullable || [...entry.nullBy].some(j => j !== ignore)),
+                ...(c.json && { json: c.json })
             })
         };
     }
@@ -2024,11 +2124,13 @@ export class Inferrer {
             for (const a of args.slice(0, -1)) {
                 this.#markNullable(a);
             }
+            const json = this.#commonJson(args, type);
             return {
                 type,
                 nullable: args.every(a => a.nullable),
                 name: 'coalesce',
-                strength: 2
+                strength: 2,
+                ...(json && { json })
             };
         }
         if ('MinMaxExpr' in n) {
@@ -2055,12 +2157,20 @@ export class Inferrer {
         }
         if ('RowExpr' in n) {
             const row = (n.RowExpr.args ?? []).map(a => this.#expr(a, scope));
+            // An anonymous record's fields are f1, f2, ... in JSON.
+            const json = objectJson(
+                row.map((r, i) => ({
+                    name: `f${i + 1}`,
+                    value: this.#valueJson(r)
+                }))
+            );
             return {
                 type: OID.record,
                 nullable: false,
                 name: 'row',
                 strength: 2,
-                row
+                row,
+                json
             };
         }
         if ('SubLink' in n) {
@@ -2226,7 +2336,8 @@ export class Inferrer {
                     nullable: false,
                     name: 'array',
                     strength: 2,
-                    elementsNotNull: true
+                    elementsNotNull: true,
+                    json: { kind: 'tuple', elements: [] }
                 };
             }
             throw new SqlError(
@@ -2250,6 +2361,8 @@ export class Inferrer {
                 this.#coerce(e, elem, elemTarget != null);
             }
         }
+        // With no array among its elements, the array has one dimension.
+        const flat = elems.every(e => !this.#cat.isArray(e.type));
         return {
             type: target ?? this.#cat.arrayOf(elem),
             nullable: false,
@@ -2257,7 +2370,13 @@ export class Inferrer {
             strength: 2,
             elementsNotNull: elems.every(e =>
                 this.#cat.isArray(e.type) ? e.elementsNotNull : !e.nullable
-            )
+            ),
+            ...(flat && {
+                json: {
+                    kind: 'array',
+                    element: unionJson(elems.map(e => this.#valueJson(e, elem)))
+                }
+            })
         };
     }
 
@@ -2301,13 +2420,20 @@ export class Inferrer {
         if (fromJsonNull) {
             arg.nullable = true;
         }
+        // '[]'::jsonb, or json built in the statement and cast to jsonb, keeps its shape.
+        const json =
+            arg.json != null ||
+            (arg.literal != null && isJsonType(this.#cat, target))
+                ? this.#jsonOf(arg, target)
+                : undefined;
+        const kept = { ...np, ...(json && { json }) };
         if (arg.strength > 1) {
             return {
                 type: target,
                 nullable: arg.nullable,
                 name: arg.name ?? typeLast,
                 strength: arg.strength,
-                ...np
+                ...kept
             };
         }
         return {
@@ -2315,7 +2441,7 @@ export class Inferrer {
             nullable: arg.nullable,
             name: typeLast,
             strength: 1,
-            ...np
+            ...kept
         };
     }
 
@@ -2345,6 +2471,7 @@ export class Inferrer {
         for (const r of all) {
             this.#coerce(r, type);
         }
+        const json = this.#commonJson(all, type);
         const named =
             otherwise && otherwise.strength > 1
                 ? {
@@ -2355,7 +2482,8 @@ export class Inferrer {
         return {
             type,
             nullable: !otherwise || all.some(r => r.nullable),
-            ...named
+            ...named,
+            ...(json && { json })
         };
     }
 
@@ -2772,7 +2900,10 @@ export class Inferrer {
         const fname = names.at(-1) ?? '';
         const callsBefore = scope.aggregateCalls;
         const windowsBefore = scope.windowCalls;
-        const direct = (b.args ?? []).map(a => this.#expr(a, scope));
+        // An aggregate sees only the rows its FILTER lets through.
+        const direct = this.#filtered(b.agg_filter, scope, () =>
+            (b.args ?? []).map(a => this.#expr(a, scope))
+        );
         const ordered = (b.agg_order ?? []).map(o =>
             this.#expr(get(o, 'SortBy')?.node, scope)
         );
@@ -2968,6 +3099,10 @@ export class Inferrer {
             }
         }
         const nullable = this.#callNullable(proc, b, args, scope);
+        const json =
+            proc.schema === 'pg_catalog'
+                ? this.#builtJson(fname, b, args, resolved.args)
+                : undefined;
         if (proc.out && !inFrom) {
             return {
                 expr: {
@@ -2981,9 +3116,213 @@ export class Inferrer {
             };
         }
         return {
-            expr: { type: resolved.ret, nullable, name: fname, strength: 2 },
+            expr: {
+                type: resolved.ret,
+                nullable,
+                name: fname,
+                strength: 2,
+                ...(json && { json })
+            },
             proc
         };
+    }
+
+    /**
+     * The JSON that one of Postgres' JSON functions builds, or the one-dimensional array that
+     * array_agg does, where the call tells it; undefined where it doesn't. `types` are the types
+     * the arguments are converted to.
+     */
+    #builtJson(
+        name: string,
+        b: Body<'FuncCall'>,
+        args: Expr[],
+        types: number[]
+    ): JsonShape | undefined {
+        if (b.func_variadic) {
+            // VARIADIC with an array, whose elements the call doesn't show.
+            return undefined;
+        }
+        const first = args[0];
+        if (first == null) {
+            return name === 'json_build_object' || name === 'jsonb_build_object'
+                ? objectJson([])
+                : name === 'json_build_array' || name === 'jsonb_build_array'
+                  ? { kind: 'tuple', elements: [] }
+                  : undefined;
+        }
+        const collected = (): JsonShape => this.#valueJson(first, types[0]);
+        switch (name) {
+            case 'json_build_object':
+            case 'jsonb_build_object':
+                return this.#builtObject(b, args);
+            case 'json_build_array':
+            case 'jsonb_build_array':
+                return {
+                    kind: 'tuple',
+                    elements: args.map(a => this.#valueJson(a))
+                };
+            case 'to_json':
+            case 'to_jsonb':
+            case 'row_to_json':
+                return this.#jsonOf(first, types[0]);
+            case 'array_agg':
+                // array_agg of arrays makes an array of one dimension more.
+                return this.#cat.isArray(first.type)
+                    ? undefined
+                    : { kind: 'array', element: collected() };
+            case 'json_agg':
+            case 'jsonb_agg':
+                return { kind: 'array', element: collected() };
+            case 'json_agg_strict':
+            case 'jsonb_agg_strict':
+                return {
+                    kind: 'array',
+                    element: this.#jsonOf(first, types[0])
+                };
+            default:
+                break;
+        }
+        const value = args[1];
+        if (value == null) {
+            return undefined;
+        }
+        switch (name) {
+            case 'json_object_agg':
+            case 'jsonb_object_agg':
+            case 'json_object_agg_unique':
+            case 'jsonb_object_agg_unique':
+                return { kind: 'record', value: this.#valueJson(value) };
+            case 'json_object_agg_strict':
+            case 'jsonb_object_agg_strict':
+            case 'json_object_agg_unique_strict':
+            case 'jsonb_object_agg_unique_strict':
+                return { kind: 'record', value: this.#jsonOf(value) };
+            default:
+                return undefined;
+        }
+    }
+
+    /**
+     * json_build_object's object, where every key is a string or integer literal; undefined where
+     * a key is anything else, or the arguments don't pair up, which Postgres refuses when it runs.
+     */
+    #builtObject(b: Body<'FuncCall'>, args: Expr[]): JsonShape | undefined {
+        if (args.length % 2 !== 0) {
+            return undefined;
+        }
+        const fields: Array<{ name: string; value: JsonShape }> = [];
+        for (let i = 0; i < args.length; i += 2) {
+            const key = get(b.args?.[i], 'A_Const');
+            const value = args[i + 1];
+            let name: string | undefined;
+            if (key?.sval != null) {
+                name = key.sval.sval ?? '';
+            } else if (key?.ival != null) {
+                name = String(key.ival.ival ?? 0);
+            }
+            if (name == null || value == null) {
+                return undefined;
+            }
+            fields.push({ name, value: this.#valueJson(value) });
+        }
+        return objectJson(fields);
+    }
+
+    /**
+     * Reads an aggregate's arguments as the rows its FILTER lets through see them: the columns
+     * that the FILTER's strict tests rule NULL out of are not NULL there, and their rows are no
+     * outer join's NULL rows.
+     */
+    #filtered<T>(filter: Node | undefined, scope: Scope, read: () => T): T {
+        let tested: Array<{ entry: Entry; name: string }> = [];
+        try {
+            tested = filter == null ? [] : this.#strictlyTested(filter, scope);
+        } catch (e) {
+            // Postgres reads the arguments before the FILTER: an error in it comes after theirs.
+            if (!(e instanceof SqlError)) {
+                throw e;
+            }
+        }
+        if (tested.length === 0) {
+            return read();
+        }
+        const narrowed = [...scope.narrowed];
+        const nullBy = tested.map(t => [t.entry, [...t.entry.nullBy]] as const);
+        for (const t of tested) {
+            scope.narrowed.add(`${t.entry.id}.${t.name}`);
+            t.entry.nullBy.clear();
+        }
+        try {
+            return read();
+        } finally {
+            scope.narrowed.clear();
+            for (const n of narrowed) {
+                scope.narrowed.add(n);
+            }
+            for (const [entry, joins] of nullBy) {
+                entry.nullBy.clear();
+                for (const j of joins) {
+                    entry.nullBy.add(j);
+                }
+            }
+        }
+    }
+
+    /**
+     * The JSON a non-NULL value of the expression becomes, converted to the type `as`: a
+     * polymorphic or pseudo-type argument takes the value as it is.
+     */
+    #jsonOf(e: Expr, as = e.type): JsonShape {
+        const cat = this.#cat;
+        const target = cat.type(as)?.kind === 'p' ? e.type : as;
+        if (e.param != null) {
+            const t = this.#paramType(e.param);
+            return t === OID.unknown ? unknownJson : typeJson(cat, t);
+        }
+        if (e.type === OID.unknown) {
+            if (e.literal == null) {
+                // NULL: it has no value to become JSON but null.
+                return nullJson;
+            }
+            if (isJsonType(cat, target)) {
+                return literalJson(e.literal.value) ?? unknownJson;
+            }
+            // An untyped literal is text where nothing converts it.
+            return typeJson(cat, target === OID.unknown ? OID.text : target);
+        }
+        const same =
+            cat.baseType(target) === cat.baseType(e.type) ||
+            (isJsonType(cat, target) && isJsonType(cat, e.type));
+        return same ? (e.json ?? typeJson(cat, e.type)) : typeJson(cat, target);
+    }
+
+    /** The JSON an expression's value becomes: a JSON null where it is NULL. */
+    #valueJson(e: Expr, as?: number): JsonShape {
+        return orJsonNull(this.#jsonOf(e, as), e.nullable);
+    }
+
+    /**
+     * The JSON of a value that is one of the expressions', each converted to `type`: undefined
+     * where none of them says more than the type does. A NULL among them adds nothing.
+     */
+    #commonJson(exprs: Expr[], type: number): JsonShape | undefined {
+        const told = exprs.some(
+            e =>
+                e.json != null ||
+                (e.literal != null && isJsonType(this.#cat, type))
+        );
+        if (!told) {
+            return undefined;
+        }
+        const values = exprs.filter(
+            e =>
+                !(
+                    e.type === OID.unknown &&
+                    e.literal == null &&
+                    e.param == null
+                )
+        );
+        return unionJson(values.map(e => this.#jsonOf(e, type)));
     }
 
     /**
@@ -3372,18 +3711,34 @@ export class Inferrer {
                 return {
                     type: c.type,
                     nullable: c.nullable || out.cardinality !== 'one',
-                    ...named
+                    ...named,
+                    ...(c.json && { json: c.json })
                 };
             }
             case 'ARRAY_SUBLINK': {
-                const c = out.cols[0] ?? { type: OID.unknown };
+                const c = out.cols[0] ?? {
+                    name: '',
+                    type: OID.unknown,
+                    nullable: true
+                };
+                if (this.#cat.isArray(c.type)) {
+                    return {
+                        type: c.type,
+                        nullable: false,
+                        name: 'array',
+                        strength: 2
+                    };
+                }
+                // An array of the rows' values, in one dimension.
                 return {
-                    type: this.#cat.isArray(c.type)
-                        ? c.type
-                        : this.#cat.arrayOf(c.type),
+                    type: this.#cat.arrayOf(c.type),
                     nullable: false,
                     name: 'array',
-                    strength: 2
+                    strength: 2,
+                    json: {
+                        kind: 'array',
+                        element: orJsonNull(this.#colJson(c), c.nullable)
+                    }
                 };
             }
             case 'ANY_SUBLINK':
@@ -3461,6 +3816,13 @@ export class Inferrer {
                 rv.location
             );
         }
+        const write: WriteEvent = insert
+            ? 'insert'
+            : 'UpdateStmt' in stmt
+              ? 'update'
+              : 'delete';
+        const returning = b.returningClause?.exprs ?? [];
+        this.#rewritten(rel, write, b, outer != null);
         const column = (name: string | undefined, at?: number): Column => {
             const c = rel.columns.find(x => x.name === name);
             if (c == null) {
@@ -3503,6 +3865,17 @@ export class Inferrer {
         let cardinality: Cardinality = 'many';
         if (insert) {
             cardinality = this.#insertSource(b, rel, scope, column, assign);
+            // A BEFORE ROW trigger may skip the row: on INSERT, or on the UPDATE of a conflict.
+            const events: WriteEvent[] =
+                b.onConflictClause?.action === 'ONCONFLICT_UPDATE'
+                    ? ['insert', 'update']
+                    : ['insert'];
+            if (
+                cardinality === 'one' &&
+                beforeRowTrigger(rel, events, 'partitions') != null
+            ) {
+                cardinality = 'zero-or-one';
+            }
         }
 
         this.#claim(
@@ -3534,6 +3907,16 @@ export class Inferrer {
                 const name = get(t, 'ResTarget')?.name;
                 if (name != null) {
                     scope.narrowed.delete(`${target.id}.${name}`);
+                }
+            }
+            // A BEFORE ROW trigger may change any column of the new row, but to break NOT NULL.
+            const reach = rv.inh === true ? 'children' : 'none';
+            if (
+                write === 'update' &&
+                beforeRowTrigger(rel, ['update'], reach) != null
+            ) {
+                for (const c of rel.columns) {
+                    scope.narrowed.delete(`${target.id}.${c.name}`);
                 }
             }
             this.#boolean(b.whereClause, scope, 'WHERE');
@@ -3585,7 +3968,6 @@ export class Inferrer {
             }
         }
 
-        const returning = b.returningClause?.exprs ?? [];
         if (returning.length === 0) {
             return { cols: [], cardinality: 'none' };
         }
@@ -3630,10 +4012,32 @@ export class Inferrer {
                     res.name ??
                     (e.strength > 0 ? (e.name ?? '?column?') : '?column?'),
                 type: e.type,
-                nullable: e.nullable
+                nullable: e.nullable,
+                ...(e.json && { json: e.json })
             });
         }
         return { cols: cols.map(c => resolveUnknown(c)), cardinality };
+    }
+
+    /**
+     * Gives up on a write that a rule rewrites: one with RETURNING that a DO INSTEAD rule replaces,
+     * and those Postgres refuses on a table with rules, an ON CONFLICT or a write in WITH. What
+     * the rule does instead isn't followed.
+     */
+    #rewritten(
+        rel: Relation,
+        write: WriteEvent,
+        b: Body<'InsertStmt'> & Body<'UpdateStmt'> & Body<'DeleteStmt'>,
+        nested: boolean
+    ): void {
+        const conflict = b.onConflictClause != null;
+        const rule = ruleOn(rel, conflict ? ['insert', 'update'] : [write]);
+        const returns = (b.returningClause?.exprs ?? []).length > 0;
+        if (rule != null && (nested || conflict || (rule.instead && returns))) {
+            throw new GiveUp(
+                `rule "${rule.name}" of ${rel.name} rewrites the ${write.toUpperCase()}`
+            );
+        }
     }
 
     /** INSERT's VALUES or SELECT, checked against its target columns. */

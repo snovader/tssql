@@ -6,14 +6,17 @@ export {
     columnType,
     type Driver,
     inputType,
+    jsonType,
     outputType,
     paramType
 } from './render.ts';
+export { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 export {
     type Cardinality,
     type ColumnType,
     type Failed,
     type GaveUp,
+    type JsonShape,
     type LoadOptions,
     type ParamType,
     Schema,

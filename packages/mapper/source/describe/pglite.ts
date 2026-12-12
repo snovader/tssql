@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { isSyntaxError, type PostgresErrorFields } from '@tssql/typer';
 import type { StatementError } from '../typer.ts';
 import type { Described, Describer } from './types.ts';
 
@@ -59,11 +60,16 @@ export async function describeStatement(
         throwOnError: false
     });
     const error = messages.find(m => m.name === 'error') as
-        | { message: string; position?: string; hint?: string }
+        | ({
+              message: string;
+              position?: string;
+              hint?: string;
+          } & PostgresErrorFields)
         | undefined;
     if (error) {
         return {
             ok: false,
+            kind: isSyntaxError(error) ? 'syntax' : 'semantic',
             message: error.message,
             ...(error.position && { position: Number(error.position) }),
             ...(error.hint && { hint: error.hint })
@@ -75,9 +81,10 @@ export async function describeStatement(
                 | { dataTypeIDs?: number[] }
                 | undefined
         )?.dataTypeIDs ?? [];
+    const rows = messages.find(m => m.name === 'rowDescription');
     const fields =
         (
-            messages.find(m => m.name === 'rowDescription') as
+            rows as
                 | {
                       fields?: Array<{
                           name: string;
@@ -91,6 +98,8 @@ export async function describeStatement(
     return {
         ok: true,
         params,
+        // NoData, rather than a RowDescription, for a statement that returns no rows
+        returnsRows: rows != null,
         columns: fields.map(f => ({
             name: f.name,
             type: f.dataTypeID,

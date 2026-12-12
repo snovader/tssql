@@ -14,8 +14,18 @@ export interface Case {
      * before it was run, and held against what Postgres says.
      */
     invalid?: boolean;
+    /**
+     * Whether its author expected Postgres' parser to refuse it, a syntax error, rather than the
+     * analyzer: held against Postgres, as `invalid` is.
+     */
+    syntax?: boolean;
     /** Values for the statement's parameters, to run it against the suite's seed data. */
     args?: unknown[];
+    /**
+     * The TypeScript each json column renders as for PGlite, written by hand: what the static
+     * typer is meant to work out of the statement. The seed rows check that it holds.
+     */
+    json?: Record<string, string>;
 }
 
 /** A case, its whitespace collapsed as the mapper sends statements. */

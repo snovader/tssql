@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { q, type Case } from '../case.ts';
 import { cases as blog } from './blog/cases.ts';
+import { cases as json } from './json/cases.ts';
 import { cases as kysely } from './kysely/cases.ts';
 import { cases as landscape } from './landscape/cases.ts';
 import { cases as shop } from './shop/cases.ts';
@@ -115,11 +116,27 @@ export const suites: Suite[] = [
         cases: jsonCases(join(here, 'review', 'cases.json')),
         seed: join(here, 'review', 'seed.sql')
     },
+    // Triggers and rules that skip or change the rows a write returns, with seed rows that they
+    // skip, so that each cardinality is held against the rows that come back.
+    {
+        name: 'triggers',
+        files: [join(here, 'triggers', 'schema.sql')],
+        cases: jsonCases(join(here, 'triggers', 'cases.json')),
+        seed: join(here, 'triggers', 'seed.sql')
+    },
     {
         name: 'review-extra',
         files: [join(here, 'review', 'schema.sql')],
         cases: jsonCases(join(here, 'review', 'cases-extra.json')),
         seed: join(here, 'review', 'seed.sql')
+    },
+    // JSON built in statements, with seed rows: Postgres describes the values as json only, so
+    // each value that comes back is held against the shape the static typer gives it.
+    {
+        name: 'json',
+        files: [join(here, 'json', 'schema.sql')],
+        cases: json,
+        seed: join(here, 'json', 'seed.sql')
     }
 ];
 

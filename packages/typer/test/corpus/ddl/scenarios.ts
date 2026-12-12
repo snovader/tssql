@@ -1196,5 +1196,152 @@ export const scenarios: Scenario[] = [
             'select * from t offset (select 2) + n',
             'select * from t limit (select max(n) from t)'
         ]
+    },
+    {
+        name: 'triggers are created, renamed, disabled and dropped',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table t (id int primary key, a text);
+            create trigger s before insert or update on t for each row execute function f();
+            create or replace trigger s after insert on t for each row execute function f();
+            alter trigger s on t rename to s2;
+            alter table t disable trigger s2, enable always trigger s2, enable replica trigger s2;
+            alter table t disable trigger all;
+            alter table t enable trigger user;
+            drop trigger s2 on t;
+            drop trigger if exists s2 on t;
+            drop trigger if exists s on nope;
+            create trigger s before delete on t for each statement execute procedure f();`,
+        statements: ['insert into t values (1, $1) returning *']
+    },
+    {
+        name: 'a trigger of the same name is refused',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table t (id int);
+            create trigger s before insert on t for each row execute function f();
+            create trigger s after update on t for each row execute function f();`
+    },
+    {
+        name: 'dropping a trigger that does not exist is refused',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table t (id int);
+            drop trigger s on t;`
+    },
+    {
+        name: 'disabling a trigger that does not exist is refused',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table t (id int);
+            create trigger s before insert on t for each row execute function f();
+            alter table t disable trigger s, disable trigger nope;`
+    },
+    {
+        name: 'renaming a trigger onto another is refused',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table t (id int);
+            create trigger s before insert on t for each row execute function f();
+            create trigger r before update on t for each row execute function f();
+            alter trigger s on t rename to r;`
+    },
+    {
+        name: "a partition's clone of a trigger cannot be dropped",
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table p (id int, k int) partition by list (k);
+            create table p1 partition of p for values in (1);
+            create trigger s before insert on p for each row execute function f();
+            drop trigger s on p1;`
+    },
+    {
+        name: "a partition's clone of a trigger cannot be renamed",
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table p (id int, k int) partition by list (k);
+            create trigger s before insert on p for each row execute function f();
+            create table p1 partition of p for values in (1);
+            alter trigger s on p1 rename to r;`
+    },
+    {
+        name: 'a partition attached with a trigger of the same name as a clone is refused',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table p (id int, k int) partition by list (k);
+            create trigger s before insert on p for each row execute function f();
+            create table p1 (id int, k int);
+            create trigger s before update on p1 for each row execute function f();
+            alter table p attach partition p1 for values in (1);`
+    },
+    {
+        name: 'clones of triggers follow their partitioned table',
+        ddl: `
+            create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+            create table p (id int, k int) partition by list (k);
+            create table p1 partition of p for values in (1, 2) partition by list (id);
+            create table p11 partition of p1 for values in (1);
+            create trigger s before insert on p for each row execute function f();
+            create trigger st before insert on p for each statement execute function f();
+            alter table only p disable trigger s;
+            alter table p1 disable trigger s;
+            alter table p enable trigger all;
+            alter trigger s on p rename to s2;
+            alter table p1 enable trigger s2;
+            alter table p detach partition p1;
+            create trigger s2 before insert on p1 for each row execute function f();
+            drop trigger s2 on p11;
+            drop trigger s2 on p1;
+            alter table p attach partition p1 for values in (1, 2);
+            drop trigger s2 on p;
+            alter table p1 disable trigger st;`
+    },
+    {
+        name: 'rules are created, renamed, disabled and dropped',
+        ddl: `
+            create table t (id int primary key, a text);
+            create table log (a text);
+            create rule r as on insert to t do also insert into log values (new.a);
+            create or replace rule r as on insert to t do instead nothing;
+            alter table t disable rule r;
+            create or replace rule r as on insert to t where new.a = 'x' do instead nothing;
+            alter rule r on t rename to r2;
+            alter table t enable rule r2, enable always rule r2;
+            create rule u as on update to t do instead nothing;
+            drop rule u on t;
+            drop rule if exists u on t;`,
+        statements: [
+            'insert into t values (1, $1)',
+            'update t set a = $1 where id = 1 returning id'
+        ]
+    },
+    {
+        name: 'a rule of the same name is refused',
+        ddl: `
+            create table t (id int);
+            create rule r as on insert to t do instead nothing;
+            create rule r as on delete to t do instead nothing;`
+    },
+    {
+        name: 'dropping a rule that does not exist is refused',
+        ddl: `
+            create table t (id int);
+            drop rule r on t;`
+    },
+    {
+        name: 'a table cannot have ON SELECT rules',
+        ddl: `
+            create table t (id int);
+            create rule r as on select to t do instead select 1 as id;`
+    },
+    {
+        name: 'policies and row-level security change no type',
+        ddl: `
+            create table t (id int primary key, a text not null);
+            alter table t enable row level security, force row level security;
+            create policy p on t for insert with check (a <> '');
+            alter policy p on t with check (a <> 'x');
+            alter table t disable row level security;`,
+        statements: ['insert into t values (1, $1) returning *']
     }
 ];

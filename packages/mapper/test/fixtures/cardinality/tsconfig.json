@@ -1,11 +1,14 @@
 {
     "extends": "../tsconfig.base.json",
+    "compilerOptions": {
+        // tssql/pg imports node:crypto
+        "types": ["node"]
+    },
     "contentMappers": [
         {
             "package": "@tssql/mapper",
             "options": {
-                "schema": "../basic/schema.sql",
-                "sqlErrors": "diagnostics"
+                "schema": "../basic/schema.sql"
             }
         }
     ],

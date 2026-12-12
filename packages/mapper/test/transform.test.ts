@@ -1,9 +1,10 @@
 // The TypeScript that `transform` writes for a .tssql file, its map back to the
 // file, and where its errors land, over a typer that answers what the test says
 import { describe, expect, it } from 'hypotes';
-import { Code } from '../source/protocol.ts';
-import { report } from '../source/report.ts';
+import { Code, type Diagnostic } from '../source/protocol.ts';
+import { report, type Found } from '../source/report.ts';
 import { transform, type TransformOptions } from '../source/transform.ts';
+import type { Cardinality } from '../source/typer.ts';
 import { fakeTyper, ok } from './helpers.ts';
 
 const src = (body: string): string => `import { sql } from "tssql";\n${body}`;
@@ -35,10 +36,10 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(typer.seen).toEqual(['select id, name from users where id = $1']);
         expect(after(result.text)).toBe(
-            'export const q = (id: number) => sql<{ id: number; name: string }, [number]>`select id, name from users where id = ${id}`;'
+            'export const q = (id: number) => sql<{ id: number; name: string }, [number], "many">`select id, name from users where id = ${id}`;'
         );
         const tagEnd = source.indexOf('sql`') + 3;
-        const inserted = '<{ id: number; name: string }, [number]>'.length;
+        const inserted = '<{ id: number; name: string }, [number], "many">'.length;
         expect(result.mappings).toEqual([
             [0, tagEnd, 0, tagEnd, 0],
             [tagEnd + inserted, source.length - tagEnd, tagEnd, source.length - tagEnd, 0]
@@ -58,9 +59,47 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(after(result.text)).toBe(
             "const pub = sql.fragment<[]>`status = 'published'`;\n" +
-                'sql<{ id: number; body: string | null } | { id: number }, [ReturnType<typeof sql.fragment>, ReturnType<typeof sql.fragment>, number]>' +
+                'sql<{ id: number; body: string | null } | { id: number }, [ReturnType<typeof sql.fragment>, ReturnType<typeof sql.fragment>, number], "many">' +
                 '`select id ${b ? sql<never, []>`, body` : sql<never, []>``} from posts where ${pub} and author_id = ${a}`;'
         );
+    });
+
+    it('writes how many rows the statement returns', async () => {
+        const source = src('sql`select count(*) as n from users`;');
+        const result = await run(
+            source,
+            fakeTyper(() => ok({ n: 'string' }, [], 'one'))
+        );
+        expect(after(result.text)).toBe(
+            'sql<{ n: string }, [], "one">`select count(*) as n from users`;'
+        );
+    });
+
+    it('takes the widest cardinality of the variants: the fewest rows and the most', async () => {
+        const source = src('sql`update t set x = 1 ${c ? sql`returning x` : sql``}`;');
+        const cases: Array<[Cardinality, Cardinality, Cardinality]> = [
+            ['one', 'one', 'one'],
+            ['one', 'zero-or-one', 'zero-or-one'],
+            ['none', 'one', 'zero-or-one'],
+            ['none', 'none', 'none'],
+            ['none', 'many', 'many'],
+            ['zero-or-one', 'many', 'many'],
+            ['one', 'many', 'many']
+        ];
+        for (const [a, b, widest] of cases) {
+            // Either variant may be either answer
+            for (const [returning, plain] of [
+                [a, b],
+                [b, a]
+            ] as const) {
+                const typer = fakeTyper(text =>
+                    ok({}, [], text.includes('returning') ? returning : plain)
+                );
+                expect((await run(source, typer)).text, `${returning} and ${plain}`).toContain(
+                    `], "${widest}">\`update`
+                );
+            }
+        }
     });
 
     it('sends a name that shadows a fragment as a value', async () => {
@@ -71,7 +110,7 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(typer.seen).toEqual(['select id from users where id = $1']);
         expect(result.text).toContain(
-            'sql<{ id: number }, [number]>`select id from users where id = ${where}`'
+            'sql<{ id: number }, [number], "many">`select id from users where id = ${where}`'
         );
     });
 
@@ -87,7 +126,7 @@ describe('transform', () => {
         ]);
         expect(after(result.text)).toBe(
             'const written = sql.fragment<[ReturnType<typeof sql.fragment>]>`exists (${sql<never, []>`select 1 from posts p where p.author_id = users.id`})`;\n' +
-                'sql<{ id: number }, [ReturnType<typeof sql.fragment>]>`select id from users where ${written}`;'
+                'sql<{ id: number }, [ReturnType<typeof sql.fragment>], "many">`select id from users where ${written}`;'
         );
     });
 
@@ -95,6 +134,7 @@ describe('transform', () => {
         const source = src('sql`select id, nmae from users`;');
         const typer = fakeTyper(() => ({
             ok: false,
+            kind: 'semantic',
             message: 'column "nmae" does not exist',
             position: 12
         }));
@@ -114,6 +154,7 @@ describe('transform', () => {
         const source = src('sql`select ${opts.flag} is null`;');
         const typer = fakeTyper(() => ({
             ok: false,
+            kind: 'semantic',
             message: 'could not determine data type of parameter $1'
         }));
         const result = await run(source, typer);
@@ -134,6 +175,7 @@ describe('transform', () => {
             text.includes('bdy')
                 ? {
                       ok: false,
+                      kind: 'semantic',
                       message: 'column "bdy" does not exist',
                       position: text.indexOf('bdy') + 1
                   }
@@ -174,11 +216,12 @@ describe('transform', () => {
                     { name: 'id', type: 'number' },
                     { name: 'id', type: 'number' }
                 ],
-                params: []
+                params: [],
+                cardinality: 'many'
             }))
         );
         expect(dup.diagnostics?.[0]?.messageText).toMatch(/'id' appears more than once/);
-        expect(dup.text).toMatch(/sql<\{ id: number \}, \[\]>/);
+        expect(dup.text).toMatch(/sql<\{ id: number \}, \[\], "many">/);
     });
 
     it('says why nothing is typed when there is no database', async () => {
@@ -206,6 +249,7 @@ describe('transform', () => {
         const source = src("sql`select '😀😀😀' as e, nmae from users`;");
         const typer = fakeTyper(text => ({
             ok: false,
+            kind: 'semantic',
             message: 'column "nmae" does not exist',
             // Postgres counts characters: each of the three emoji is one,
             // and two UTF-16 units
@@ -215,14 +259,15 @@ describe('transform', () => {
         expect(result.diagnostics?.[0]).toMatchObject(at(source, 'nmae'));
     });
 
-    it('reports errors as unused expect directives when asked to', async () => {
+    it('reports a semantic error as an unused expect directive by kind', async () => {
         const source = src('sql`select id, nmae from users`;');
         const typer = fakeTyper(() => ({
             ok: false,
+            kind: 'semantic',
             message: 'column "nmae" does not exist',
             position: 12
         }));
-        const result = await run(source, typer, 'directives');
+        const result = await run(source, typer, 'by-kind');
         expect(result.diagnostics).toBeUndefined();
         expect(result.text).toBe(`${source}\n;`);
         expect(result.diagnosticDirectives).toEqual({
@@ -234,30 +279,81 @@ describe('transform', () => {
             ]
         });
     });
+
+    it('reports a syntax error as a transform diagnostic by kind', async () => {
+        const source = src('sql`select id from users where`;');
+        const typer = fakeTyper(text => ({
+            ok: false,
+            kind: 'syntax',
+            message: 'syntax error at end of input',
+            position: text.length + 1
+        }));
+        const result = await run(source, typer, 'by-kind');
+        expect(result.text).toBe(source);
+        expect(result.diagnosticDirectives).toBeUndefined();
+        expect(result.diagnostics).toHaveLength(1);
+        expect(result.diagnostics?.[0]).toMatchObject({
+            messageText: 'syntax error at end of input',
+            code: Code.Database
+        });
+    });
+
+    it('reports what keeps a statement from being typed as a transform diagnostic by kind', async () => {
+        const source = src(
+            'sql`select ${a ? sql`1` : sql`2`}, ${b ? sql`1` : sql`2`}`;\nsql`select 1`;'
+        );
+        const variants = await transform(source, {
+            modules: ['tssql'],
+            maxVariants: 2,
+            typer: fakeTyper(() => ok({ a: 'number' })),
+            sqlErrors: 'by-kind'
+        });
+        expect(variants.diagnosticDirectives).toBeUndefined();
+        expect(variants.diagnostics?.map(d => d.code)).toEqual([Code.TooManyVariants]);
+
+        const unavailable = await run(
+            source,
+            { unavailable: 'no database', code: Code.NoDatabase },
+            'by-kind'
+        );
+        expect(unavailable.diagnosticDirectives).toBeUndefined();
+        expect(unavailable.diagnostics?.map(d => d.code)).toEqual([
+            Code.NoDatabase,
+            Code.NoDatabase
+        ]);
+    });
 });
 
 describe('report', () => {
     const mapped = { text: 'x', mappings: [] };
-    const errors = [
-        { messageText: 'one', start: 0, length: 1, code: 1 },
-        { messageText: 'two', start: 1, length: 0, code: 2 }
-    ];
+    const one = { messageText: 'one', start: 0, length: 1, code: 1, kind: 'semantic' as const };
+    const two = { messageText: 'two', start: 1, length: 0, code: 2, kind: 'semantic' as const };
+    const semantic = [one, two];
+    const syntax = { messageText: 'three', start: 0, length: 1, code: 1, kind: 'syntax' as const };
+    const failure = { messageText: 'four', start: 0, length: 0, code: 4, kind: 'failure' as const };
+    /** The error as TypeScript gets it: without its kind */
+    const sent = (e: Found): Diagnostic => ({
+        messageText: e.messageText,
+        start: e.start,
+        length: e.length,
+        code: e.code
+    });
 
     it('adds nothing for a file without errors, either way', () => {
         expect(report(mapped, [], 'diagnostics')).toEqual({ ...mapped, extension: '.ts' });
-        expect(report(mapped, [], 'directives')).toEqual({ ...mapped, extension: '.ts' });
+        expect(report(mapped, [], 'by-kind')).toEqual({ ...mapped, extension: '.ts' });
     });
 
-    it('returns transform diagnostics by default', () => {
-        expect(report(mapped, errors, 'diagnostics')).toEqual({
+    it('returns every error as a transform diagnostic with "diagnostics"', () => {
+        expect(report(mapped, [...semantic, syntax, failure], 'diagnostics')).toEqual({
             ...mapped,
             extension: '.ts',
-            diagnostics: errors
+            diagnostics: [...semantic, syntax, failure].map(sent)
         });
     });
 
-    it('gives each error an empty statement of its own, as a directive', () => {
-        expect(report(mapped, errors, 'directives')).toEqual({
+    it('gives each semantic error an empty statement of its own, as a directive', () => {
+        expect(report(mapped, semantic, 'by-kind')).toEqual({
             text: 'x\n;\n;',
             mappings: [],
             extension: '.ts',
@@ -272,5 +368,14 @@ describe('report', () => {
                 ]
             }
         });
+    });
+
+    it('returns syntax errors and failures as transform diagnostics, beside the directives', () => {
+        const result = report(mapped, [syntax, one, failure], 'by-kind');
+        expect(result.diagnostics).toEqual([sent(syntax), sent(failure)]);
+        expect(result.text).toBe('x\n;');
+        expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics).toEqual([
+            { code: 1, messageText: 'one' }
+        ]);
     });
 });

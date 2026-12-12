@@ -41,12 +41,18 @@ describe('tsc', () => {
         expect(await tsc('basic', [], noDatabase)).toEqual({ code: 0, output: '' });
     });
 
+    it("lets a query be run only as its statement's cardinality allows", async () => {
+        // main.ts runs each statement of queries.tssql with what its type allows, and has a
+        // `// @ts-expect-error` over each call that the type refuses
+        expect(await tsc('cardinality', [], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+
     it("keeps a column's note out of the statement's lines and out of the declarations", async () => {
         // queries.tssql has a `// @ts-expect-error` over a statement whose row type has notes
         const out = outDir('module');
         expect(await tsc('extension-type', emit(out), noDatabase)).toEqual({ code: 0, output: '' });
         expect(readFileSync(join(out, 'queries.d.ts'), 'utf8')).toMatch(
-            /^export declare const emails: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*email: string;\s*\}>;$/m
+            /^export declare const emails: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*email: string;\s*\}, "many">;$/m
         );
     });
 
@@ -55,12 +61,16 @@ describe('tsc', () => {
         expect((await tsc('basic', emit(out), noDatabase)).output).toBe('');
         const d = readFileSync(join(out, 'queries.d.ts'), 'utf8');
         expect(d).toMatch(
-            /export declare function getUser\(id: number\): import\("tssql"\)\.Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}>/
+            /export declare function getUser\(id: number\): import\("tssql"\)\.Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}, "zero-or-one">/
         );
         expect(d).toMatch(/status: "draft" \| "published" \| "archived";/);
         expect(d).toMatch(/latest_title: string \| null;\s*n: string;\s*body: string;/);
         expect(d).toMatch(
-            /createUser: \(name: string, email: string \| null\) => import\("tssql"\)\.Query<\{\s*id: number;\s*\}>/
+            /createUser: \(name: string, email: string \| null\) => import\("tssql"\)\.Query<\{\s*id: number;\s*\}, "one">/
+        );
+        // JSON built in the statement, as the static typer works it out
+        expect(d).toMatch(
+            /authorsWithPosts: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*posts: \{\s*id: number;\s*title: string;\s*tags: unknown\[\];\s*views: number;\s*\}\[\];\s*\}, "many">/
         );
     });
 
@@ -108,7 +118,7 @@ describe('tsc', () => {
             "error tssql1100: No file matches 'missing/*.sql'.",
             `error tssql1100: 'typer' must be one of "static", "checked", "pglite".`,
             `error tssql1100: 'driver' must be one of "pg", "postgres", "pglite".`,
-            `error tssql1100: 'sqlErrors' must be one of "directives", "diagnostics".`,
+            `error tssql1100: 'sqlErrors' must be one of "by-kind", "diagnostics".`,
             "error tssql1100: Unknown tssql option 'colour'. Known options: schema, typer, databaseUrlEnv, driver, modules, maxVariants, sqlErrors."
         ]);
     });
@@ -121,51 +131,101 @@ describe('tsc', () => {
     });
 });
 
+// What the user sees of each kind of SQL error, alone and with a type error,
+// in projects under test/fixtures/mixed-errors: tsconfig.json has a type error
+// in main.ts, tsconfig.alone.json leaves main.ts out
+const mixed = (kind: string, config = 'tsconfig.json'): string => `mixed-errors/${kind}/${config}`;
+const lines = (...diagnostics: string[]): string => diagnostics.join('\n');
+const typeError = (kind: string): string =>
+    `${at(`mixed-errors/${kind}`, 'src/main.ts', 'views')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
+const semanticError = (kind: string): string =>
+    `${at(`mixed-errors/${kind}`, 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
+const syntaxError = (kind: string): string =>
+    `${at(`mixed-errors/${kind}`, 'src/queries.tssql', '`;\n\nexport const getPost')}: error tssql1001: syntax error at end of input`;
+const noDatabaseError = `${at('mixed-errors/failure', 'src/queries.tssql', 'sql`')}: error tssql1003: tssql has nothing to type this statement against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or TSSQL_FIXTURE_NEVER_SET in the environment or in .env.`;
+
 describe('tsrs', () => {
     it.each([
         'basic',
+        'cardinality',
         'sql-errors',
         'ts-errors',
-        'mixed-errors',
-        'mixed-errors/tsconfig.diagnostics.json'
+        ...['semantic', 'syntax', 'failure', 'combined'].flatMap(kind => [
+            mixed(kind),
+            mixed(kind, 'tsconfig.alone.json')
+        ]),
+        mixed('semantic', 'tsconfig.diagnostics.json')
     ])('runs the mapper as tsc does, for %s', async project => {
-        const [byTsc, byTsrs] = await Promise.all([
+        const [byTsc, byTsrs, byTscNoCheck, byTsrsNoCheck] = await Promise.all([
             tsc(project, [], noDatabase),
-            tsc(project, ['--fast'], noDatabase, tsrsBin)
+            tsc(project, ['--fast'], noDatabase, tsrsBin),
+            tsc(project, ['--noCheck'], noDatabase),
+            tsc(project, ['--fast', '--noCheck'], noDatabase, tsrsBin)
         ]);
         expect(byTsrs).toEqual(byTsc);
+        expect(byTsrsNoCheck).toEqual(byTscNoCheck);
     });
 });
 
-describe('tsc, with one SQL error and one type error', () => {
-    const sqlError = `${at('mixed-errors', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
-    const typeError = `${at('mixed-errors', 'src/main.ts', 'views')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
-
-    it('prints both by default, with the SQL error as a directive', async () => {
-        const result = await tsc('mixed-errors', [], noDatabase);
-        expect(result).toEqual({ code: 2, output: [typeError, sqlError].join('\n') });
+describe('tsc, with a semantic SQL error', () => {
+    it('prints it with the type error, as a directive', async () => {
+        expect(await tsc(mixed('semantic'), [], noDatabase)).toEqual({
+            code: 2,
+            output: lines(typeError('semantic'), semanticError('semantic'))
+        });
+        expect(await tsc(mixed('semantic', 'tsconfig.alone.json'), [], noDatabase)).toEqual({
+            code: 2,
+            output: semanticError('semantic')
+        });
     });
 
-    it('prints only the SQL error with sqlErrors: "diagnostics"', async () => {
-        const result = await tsc('mixed-errors/tsconfig.diagnostics.json', [], noDatabase);
-        expect(result).toEqual({ code: 2, output: sqlError });
-    });
-
-    // What the default costs: a directive is part of checking, so a run that
-    // skips checking skips the SQL error too
-    it('prints nothing by default under --noCheck, and the SQL error with "diagnostics"', async () => {
-        expect(await tsc('mixed-errors', ['--noCheck'], noDatabase)).toEqual({
+    // What a directive costs: it is part of checking, so a run that skips
+    // checking skips the semantic error too
+    it('prints nothing under --noCheck', async () => {
+        expect(await tsc(mixed('semantic'), ['--noCheck'], noDatabase)).toEqual({
             code: 0,
             output: ''
         });
-        expect(
-            await tsc('mixed-errors/tsconfig.diagnostics.json', ['--noCheck'], noDatabase)
-        ).toEqual({ code: 2, output: sqlError });
     });
 
-    // The mapper's own errors take the same path as a statement's
-    it('prints nothing by default under --noCheck for a project with nothing to type against', async () => {
-        expect(await tsc('no-db', ['--noCheck'], noDatabase)).toEqual({ code: 0, output: '' });
+    it('prints only the SQL error with sqlErrors: "diagnostics", checking or not', async () => {
+        const config = mixed('semantic', 'tsconfig.diagnostics.json');
+        const sqlError = { code: 2, output: semanticError('semantic') };
+        expect(await tsc(config, [], noDatabase)).toEqual(sqlError);
+        expect(await tsc(config, ['--noCheck'], noDatabase)).toEqual(sqlError);
+    });
+});
+
+// A syntax error and a failure are transform diagnostics, which tsc takes for
+// parse errors: it prints them under --noCheck, and no type error beside them,
+// as for a syntax error of TypeScript's own
+describe('tsc, with a SQL syntax error', () => {
+    it('prints only the syntax error, checking or not', async () => {
+        const sqlError = { code: 2, output: syntaxError('syntax') };
+        for (const config of ['tsconfig.json', 'tsconfig.alone.json']) {
+            expect(await tsc(mixed('syntax', config), [], noDatabase), config).toEqual(sqlError);
+            expect(await tsc(mixed('syntax', config), ['--noCheck'], noDatabase), config).toEqual(
+                sqlError
+            );
+        }
+    });
+
+    it('prints a semantic error beside it only once the syntax error is gone', async () => {
+        const sqlError = { code: 2, output: syntaxError('combined') };
+        expect(await tsc(mixed('combined'), [], noDatabase)).toEqual(sqlError);
+        expect(await tsc(mixed('combined'), ['--noCheck'], noDatabase)).toEqual(sqlError);
+    });
+});
+
+describe('tsc, with nothing to type against', () => {
+    it('prints only the failure, checking or not', async () => {
+        const failure = { code: 2, output: noDatabaseError };
+        for (const config of ['tsconfig.json', 'tsconfig.alone.json']) {
+            expect(await tsc(mixed('failure', config), [], noDatabase), config).toEqual(failure);
+            expect(await tsc(mixed('failure', config), ['--noCheck'], noDatabase), config).toEqual(
+                failure
+            );
+        }
     });
 });
 
@@ -174,7 +234,7 @@ describe('tsc, with a SQL error in a file that starts with // @ts-nocheck', () =
     // What follows from the statement failing, in the file that reads its row
     const unknownRow = `${at('nocheck', 'src/main.ts', 'user.id')}: error TS18046: 'user' is of type 'unknown'.`;
 
-    it('drops the SQL error by default: TypeScript reports no directive of such a file', async () => {
+    it('drops a semantic SQL error by default: TypeScript reports no directive of such a file', async () => {
         expect(await tsc('nocheck', [], noDatabase)).toEqual({ code: 2, output: unknownRow });
     });
 
@@ -186,26 +246,23 @@ describe('tsc, with a SQL error in a file that starts with // @ts-nocheck', () =
     });
 });
 
-// "tssql failed on this file" is an error at offset 0 with no length. As a
-// directive, it has an empty range for TypeScript to report it at
+// "tssql failed on this file" is an error at offset 0 with no length
 describe('tsc, with a mapper whose transform throws', () => {
     const failure = 'src/q.tssql(1,1): error tssql1005: tssql failed on this file: boom';
-    const typeError = `${at('failing', 'src/main.ts', 'n:')}: error TS2322: Type 'string' is not assignable to type 'number'.`;
 
     beforeAll(linkFailingMapper);
 
-    it('prints the failure by default, as a directive, with the type error', async () => {
-        expect(await tsc('failing', [], noDatabase)).toEqual({
-            code: 2,
-            output: [typeError, failure].join('\n')
-        });
-    });
-
-    it('prints only the failure with sqlErrors: "diagnostics"', async () => {
-        expect(await tsc('failing/tsconfig.diagnostics.json', [], noDatabase)).toEqual({
-            code: 2,
-            output: failure
-        });
+    it('prints only the failure, whatever sqlErrors says, checking or not', async () => {
+        for (const config of ['failing', 'failing/tsconfig.diagnostics.json']) {
+            expect(await tsc(config, [], noDatabase), config).toEqual({
+                code: 2,
+                output: failure
+            });
+            expect(await tsc(config, ['--noCheck'], noDatabase), config).toEqual({
+                code: 2,
+                output: failure
+            });
+        }
     });
 });
 

@@ -1,0 +1,20 @@
+{
+    // tsc builds the library with the content mapper, as a library that
+    // publishes .tssql files would build: tssql's tests run it, and tssql
+    // strip writes the JavaScript that tsc doesn't
+    "extends": "@snovader/tsconfig/base",
+    "compilerOptions": {
+        "declaration": true,
+        "noEmit": false,
+        "outDir": "dist",
+        "rewriteRelativeImportExtensions": true,
+        "rootDir": "src"
+    },
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": { "schema": "schema.sql" }
+        }
+    ],
+    "include": ["src"]
+}

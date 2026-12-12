@@ -1,7 +1,10 @@
 // Postgres types as TypeScript types, as source text. A row's types are whatever the client
 // decodes, which differs by driver (pg leaves an int8 as a string, PGlite makes it a number), so
-// each driver has a profile. A parameter's type is what every driver accepts for it. This module
-// imports no code: it renders `SqlType` data, wherever it came from.
+// each driver has a profile. A parameter's type is what every driver accepts for it. A json or
+// jsonb column whose shape the typer worked out renders as that shape: every driver parses JSON
+// with JSON.parse. This module imports no code: it renders `SqlType` and `JsonShape` data, wherever
+// it came from.
+import type { JsonShape } from './json.ts';
 import type { ColumnType, ParamType, SqlType } from './typer.ts';
 
 /** The client that decodes the rows. */
@@ -150,9 +153,45 @@ export function inputType(type: SqlType | undefined): string {
     return render(type);
 }
 
+/** A JSON value as JSON.parse gives it: `{ id: number; tags: string[] }`. */
+export function jsonType(shape: JsonShape): string {
+    switch (shape.kind) {
+        case 'unknown':
+            return 'unknown';
+        case 'null':
+        case 'boolean':
+        case 'number':
+            return shape.kind;
+        case 'string':
+            return shape.values == null ? 'string' : union(shape.values);
+        case 'array':
+            return array(jsonType(shape.element));
+        case 'tuple':
+            return `[${shape.elements.map(e => jsonType(e)).join(', ')}]`;
+        case 'object':
+            // An object with no keys: `{}` would take any value but null.
+            return shape.fields.length === 0
+                ? 'Record<string, never>'
+                : `{ ${shape.fields.map(f => `${propertyName(f.name)}: ${jsonType(f.value)}`).join('; ')} }`;
+        case 'record':
+            return `Record<string, ${jsonType(shape.value)}>`;
+        case 'union':
+            return shape.members.map(m => jsonType(m)).join(' | ');
+    }
+}
+
+const identifier = /^[A-Za-z_$][\w$]*$/;
+
+const propertyName = (name: string): string =>
+    identifier.test(name) ? name : JSON.stringify(name);
+
 /** A row's column as the driver decodes it: `string | null`. */
 export function columnType(column: ColumnType, driver: Driver): string {
-    return orNull(outputType(column.type, driver), column.nullable);
+    const type =
+        column.json == null
+            ? outputType(column.type, driver)
+            : jsonType(column.json);
+    return orNull(type, column.nullable);
 }
 
 /** A parameter as a caller passes it: `number | bigint | string`. */

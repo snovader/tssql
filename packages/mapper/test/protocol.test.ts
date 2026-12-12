@@ -333,7 +333,7 @@ describe("the mapper's messages", () => {
             return mapper.transform(params);
         };
 
-        // Transform diagnostics for this project; the default, directives, for mixed-errors
+        // Transform diagnostics for this project; the default, by kind, for mixed-errors
         const basic = await open('basic', { schema: 'schema.sql', sqlErrors: 'diagnostics' });
         expectValid(basic, 'OpenProjectResult');
         // With a schema, so that no DATABASE_URL of the machine's is used
@@ -343,8 +343,8 @@ describe("the mapper's messages", () => {
         });
         expectValid(bad, 'OpenProjectResult');
         expect(bad.optionDiagnostics).toHaveLength(1);
-        const directives = await open('mixed-errors', { schema: '../basic/schema.sql' });
-        expectValid(directives, 'OpenProjectResult');
+        const byKind = await open('mixed-errors/combined', { schema: '../../basic/schema.sql' });
+        expectValid(byKind, 'OpenProjectResult');
 
         const typed = await transform('basic', 'basic', 'src/queries.tssql');
         expectValid(typed, 'TransformResult');
@@ -352,13 +352,19 @@ describe("the mapper's messages", () => {
         const diagnostics = await transform('basic', 'sql-errors', 'src/bad.tssql');
         expectValid(diagnostics, 'TransformResult');
         expect(diagnostics.diagnostics).toHaveLength(3);
-        const directed = await transform('mixed-errors', 'mixed-errors', 'src/queries.tssql');
-        expectValid(directed, 'TransformResult');
-        expect(directed.diagnosticDirectives?.directives).toHaveLength(1);
+        // A semantic error as a directive and a syntax error as a diagnostic, in one result
+        const both = await transform(
+            'mixed-errors/combined',
+            'mixed-errors/combined',
+            'src/queries.tssql'
+        );
+        expectValid(both, 'TransformResult');
+        expect(both.diagnosticDirectives?.directives).toHaveLength(1);
+        expect(both.diagnostics).toHaveLength(1);
         const orphan = await transform('none', 'basic', 'src/main.ts');
         expectValid(orphan, 'TransformResult');
 
-        for (const projectHandle of ['basic', 'bad-options', 'mixed-errors']) {
+        for (const projectHandle of ['basic', 'bad-options', 'mixed-errors/combined']) {
             const params: CloseProjectParams = { projectHandle };
             expectValid(params, 'CloseProjectParams');
             expect(problems(await mapper.closeProject(params), { type: 'null' })).toEqual([]);

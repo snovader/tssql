@@ -1,22 +1,28 @@
-// A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag.
+// A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag:
+// the row, the parameters, and how many rows there are.
 //
 //   sql`select id, name from users where id = ${id}`
-//   sql<{ id: number; name: string }, [number]>`select id, name from users where id = ${id}`
+//   sql<{ id: number; name: string }, [number], "zero-or-one">`select id, name from users where id = ${id}`
 //
 // Every character of the file maps back verbatim, so hover, completion, rename and go-to-definition
 // work in its TypeScript as in any .ts file, and TypeScript checks each `${value}` against the type
 // the database gave its parameter. A statement's errors go through `report` (report.ts), each at its
-// place in the file.
+// place in the file and with its kind: a statement that can't be typed at all (no database, too
+// many variants) is a failure, which no run of TypeScript should drop.
 import {
     Code,
     SpanMapKind,
-    type Diagnostic,
     type SpanMapSegment,
     type TransformResult
 } from './protocol.ts';
-import { report, type SqlErrors } from './report.ts';
+import { report, type Found, type SqlErrors } from './report.ts';
 import { scan, type Template, type ValueSlot } from './scan.ts';
-import type { StatementError, StatementTypes, Typer } from './typer.ts';
+import type {
+    Cardinality,
+    StatementError,
+    StatementTypes,
+    Typer
+} from './typer.ts';
 import {
     choicesOf,
     describePicks,
@@ -58,7 +64,7 @@ export async function transform(
         return identity(source);
     }
 
-    const diagnostics: Diagnostic[] = [];
+    const diagnostics: Found[] = [];
     const insertions: Array<{ at: number; text: string }> = [];
     const assigned = new Set<Template>();
     const roots = new Set(scanned.roots);
@@ -88,7 +94,8 @@ export async function transform(
             diagnostics.push({
                 messageText: options.typer.unavailable,
                 ...tagRange(root),
-                code: options.typer.code
+                code: options.typer.code,
+                kind: 'failure'
             });
             continue;
         }
@@ -97,12 +104,14 @@ export async function transform(
             diagnostics.push({
                 messageText: `This statement has ${count} combinations of optional fragments, more than maxVariants (${options.maxVariants}) allows tssql to check.`,
                 ...tagRange(root),
-                code: Code.TooManyVariants
+                code: Code.TooManyVariants,
+                kind: 'failure'
             });
             continue;
         }
 
         const rows: string[] = [];
+        let cardinality: Cardinality | undefined;
         const params = new Map<ValueSlot, string>();
         const failures: Array<{ failure: StatementError; variant: Variant }> =
             [];
@@ -118,6 +127,7 @@ export async function transform(
             if (!rows.includes(row)) {
                 rows.push(row);
             }
+            cardinality = widest(cardinality, result.cardinality);
             variant.values.forEach((slot, i) => {
                 if (!params.has(slot)) {
                     params.set(slot, result.params.at(i) ?? 'unknown');
@@ -130,6 +140,8 @@ export async function transform(
         }
 
         const row = rows.join(' | ');
+        // A statement has at least one variant, which typed
+        const howMany = JSON.stringify(cardinality ?? 'many');
         const assign = (t: Template, isRoot: boolean): void => {
             // A fragment used by several statements takes its types from the first; a statement used
             // as a subquery types itself.
@@ -148,7 +160,9 @@ export async function transform(
                     text:
                         t.tag === 'fragment'
                             ? `<[${slots.join(', ')}]>`
-                            : `<${isRoot ? row : 'never'}, [${slots.join(', ')}]>`
+                            : isRoot
+                              ? `<${row}, [${slots.join(', ')}], ${howMany}>`
+                              : `<never, [${slots.join(', ')}]>`
                 });
             }
             for (const s of t.slots) {
@@ -168,6 +182,17 @@ export async function transform(
         diagnostics,
         options.sqlErrors
     );
+}
+
+/**
+ * How many rows a statement returns whose variants return `a` or `b` rows: the fewest and the
+ * most of either. Exactly one and none, say, make none or one.
+ */
+function widest(a: Cardinality | undefined, b: Cardinality): Cardinality {
+    if (a == null || a === b) {
+        return b;
+    }
+    return a === 'many' || b === 'many' ? 'many' : 'zero-or-one';
 }
 
 /**
@@ -223,7 +248,7 @@ const doc = (text: string): string =>
 function rowType(
     result: StatementTypes,
     root: Template,
-    diagnostics: Diagnostic[],
+    diagnostics: Found[],
     alias: (body: string) => string
 ): string {
     if (result.columns.length === 0) {
@@ -243,7 +268,8 @@ function rowType(
                 messageText: `The column '${c.name}' appears more than once; a row object keeps only the last one. Give the others an alias.`,
                 start: root.node.start,
                 length: root.tagEnd - root.node.start,
-                code: Code.Database
+                code: Code.Database,
+                kind: 'semantic'
             });
         }
         // Delete first, so the last one also takes the last place, as in the row object. A note
@@ -277,11 +303,11 @@ function placeFailures(
     total: number,
     root: Template,
     source: string
-): Diagnostic[] {
+): Found[] {
     const groups = new Map<
         string,
         {
-            diagnostic: Diagnostic;
+            diagnostic: Found;
             hint?: string;
             variant: Variant;
             count: number;
@@ -329,7 +355,8 @@ function placeFailures(
                     messageText: message,
                     start,
                     length,
-                    code: Code.Database
+                    code: Code.Database,
+                    kind: failure.kind
                 },
                 ...(failure.hint && { hint: failure.hint }),
                 variant,

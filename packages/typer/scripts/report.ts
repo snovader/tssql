@@ -21,7 +21,8 @@ const totals = {
     nullJudged: 0,
     nullWrong: 0,
     ran: 0,
-    unsound: 0
+    unsound: 0,
+    jsonValues: 0
 };
 for (const suite of suites) {
     if (only.length > 0 && !only.includes(suite.name)) {
@@ -48,6 +49,7 @@ for (const suite of suites) {
                 totals.nullWrong++;
             }
         }
+        totals.jsonValues += o.jsonChecked;
         if (o.ran) {
             totals.ran++;
             if (o.unsound.length > 0) {

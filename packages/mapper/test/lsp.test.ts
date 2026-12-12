@@ -165,7 +165,7 @@ describe('the language server', () => {
             position: position('src/queries.tssql', 'getUser', 2)
         });
         expect(result.contents.value).toMatch(
-            /function getUser\(id: number\): Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}>/
+            /function getUser\(id: number\): Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}, "zero-or-one">/
         );
     });
 
@@ -226,6 +226,51 @@ describe('the language server', () => {
                     'column u.nmae does not exist. Perhaps you meant to reference the column "u.name".',
                 start: positionIn(broken, 'u.nmae')
             }
+        ]);
+    });
+});
+
+// The language server checks every open file whatever errors the others have,
+// so it shows each kind of SQL error beside the type error, in either mode
+describe('the language server, by the kind of SQL error', () => {
+    interface Shown {
+        source: string;
+        code: number | string;
+        start: Position;
+    }
+
+    async function diagnostics(kind: string, file: string): Promise<Shown[]> {
+        const path = join(fixtures, 'mixed-errors', kind, file);
+        const content = readFileSync(path, 'utf8');
+        const fileUri = pathToFileURL(path).href;
+        client.notify('textDocument/didOpen', {
+            textDocument: { uri: fileUri, languageId: 'typescript', version: 1, text: content }
+        });
+        const result = await client.request<{
+            items: Array<{ source: string; code: number | string; range: { start: Position } }>;
+        }>('textDocument/diagnostic', { textDocument: { uri: fileUri } });
+        return result.items.map(d => ({ source: d.source, code: d.code, start: d.range.start }));
+    }
+
+    const inFile = (kind: string, file: string, needle: string): Position =>
+        positionIn(readFileSync(join(fixtures, 'mixed-errors', kind, file), 'utf8'), needle);
+    const sql = (kind: string, code: number, needle: string): Shown => ({
+        source: 'tssql',
+        code,
+        start: inFile(kind, 'src/queries.tssql', needle)
+    });
+    const syntaxAt = '`;\n\nexport const getPost';
+
+    it.each([
+        ['semantic', [sql('semantic', 1001, 'nmae')]],
+        ['syntax', [sql('syntax', 1001, syntaxAt)]],
+        ['failure', [sql('failure', 1003, 'sql`')]],
+        // Transform diagnostics come before the type errors, and so before the directives
+        ['combined', [sql('combined', 1001, syntaxAt), sql('combined', 1001, 'nmae')]]
+    ])('shows a %s error, and the type error in the file beside it', async (kind, errors) => {
+        expect(await diagnostics(kind, 'src/queries.tssql')).toEqual(errors);
+        expect(await diagnostics(kind, 'src/main.ts')).toEqual([
+            { source: 'ts', code: 2322, start: inFile(kind, 'src/main.ts', 'views') }
         ]);
     });
 });
