@@ -47,6 +47,28 @@ describe('tsc', () => {
         expect(await tsc('cardinality', [], noDatabase)).toEqual({ code: 0, output: '' });
     });
 
+    it("lets each adapter run only a query typed for its driver's decoding", async () => {
+        // The project's driver is PGlite's. main.ts runs each statement of queries.tssql with
+        // each adapter, and has a `// @ts-expect-error` over each call that the type refuses
+        expect(await tsc('drivers', [], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+
+    it('writes the drivers and the types of SqlType into the declarations', async () => {
+        const out = outDir('module');
+        expect((await tsc('drivers', emit(out), noDatabase)).output).toBe('');
+        const d = readFileSync(join(out, 'queries.d.ts'), 'utf8');
+        expect(d).toMatch(
+            /^export type PostStatus = SqlType<"post_status", "draft" \| "published" \| "archived">;$/m
+        );
+        expect(d).toMatch(/^export type Views = SqlType<"int8", number>;$/m);
+        expect(d).toMatch(/^export type Tags = SqlType<"text\[\]", string\[\]>;$/m);
+        expect(d).toMatch(
+            /viewsOf: \(id: number\) => import\("tssql"\)\.Query<\{\s*views: number;\s*\}, "zero-or-one"> & import\("tssql"\)\.TypedFor<"pglite">;/
+        );
+        // Every driver decodes a text and an enum alike
+        expect(d).toMatch(/status: "draft" \| "published" \| "archived";\s*\}, "many">;/);
+    });
+
     it("keeps a column's note out of the statement's lines and out of the declarations", async () => {
         // queries.tssql has a `// @ts-expect-error` over a statement whose row type has notes
         const out = outDir('module');

@@ -7,13 +7,13 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { drivers, type Driver } from '../source/config.ts';
 import { openPglite } from '../source/describe/pglite.ts';
 import type { Describer } from '../source/describe/types.ts';
+import { drivers } from '../source/drivers.ts';
 import { PostgresTyper } from '../source/postgres/postgres-typer.ts';
 import { SchemaTyper } from '../source/schema/schema-typer.ts';
 import { transform } from '../source/transform.ts';
-import type { Cardinality, Column, StatementResult, Typer } from '../source/typer.ts';
+import type { Cardinality, Column, Driver, StatementResult, Typer } from '../source/typer.ts';
 import { fixtures } from './helpers.ts';
 import { schema, statements } from './statements.ts';
 
@@ -59,7 +59,8 @@ function split(result: StatementResult): { types: StatementResult; nullable: str
             ok: true,
             columns: result.columns.map(c => ({ name: c.name, type: withoutNull(c.type) })),
             params: result.params.map(withoutNull),
-            cardinality: widened(result.cardinality)
+            cardinality: widened(result.cardinality),
+            drivers: result.drivers
         },
         nullable: named.filter(n => n.type.endsWith(' | null')).map(n => n.name)
     };
@@ -244,7 +245,7 @@ describe('PGlite behind the schema-file typer', () => {
         };
         for (const [text, types] of Object.entries(gaveUp)) {
             const result = await typer.statement(text);
-            expect(result, text).toEqual({ ok: true, ...types });
+            expect(result, text).toEqual({ ok: true, ...types, drivers });
             expect(result, text).toEqual(await pglite.statement(text));
         }
         expect(typer.startedPostgres).toBe(true);
@@ -281,13 +282,15 @@ describe('the schema-file typer checking every statement', () => {
             ok: true,
             columns: [{ name: 'id', type: 'number' }],
             params: [],
-            cardinality: 'many'
+            cardinality: 'many',
+            drivers
         });
         expect(await pglite.statement(text)).toEqual({
             ok: true,
             columns: [{ name: 'id', type: 'number | null' }],
             params: [],
-            cardinality: 'many'
+            cardinality: 'many',
+            drivers
         });
         expect(typer.startedPostgres).toBe(true);
         await typer.close();

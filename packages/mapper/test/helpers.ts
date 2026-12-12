@@ -10,8 +10,10 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { drivers } from '../source/drivers.ts';
 import type {
     Cardinality,
+    Driver,
     StatementResult,
     StatementTypes,
     Typer
@@ -129,10 +131,12 @@ export function fakeTyper(
 export const ok = (
     columns: Record<string, string>,
     params: string[] = [],
-    cardinality: Cardinality = 'many'
+    cardinality: Cardinality = 'many',
+    decodedBy: Driver[] = drivers
 ): StatementTypes => ({
     ok: true,
     columns: Object.entries(columns).map(([name, type]) => ({ name, type })),
     params,
-    cardinality
+    cardinality,
+    drivers: decodedBy
 });

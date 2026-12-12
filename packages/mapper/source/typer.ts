@@ -1,9 +1,16 @@
 // What the mapper needs from whatever types SQL: given one statement's text,
 // with `$1`, `$2`, ... for its values, the TypeScript types of its row and of
-// its parameters, and how many rows it returns, or the error that makes it
-// invalid, and what kind of error it is. The mapper talks to typing through
+// its parameters, how many rows it returns, and which drivers decode the row
+// to those types, or the error that makes it invalid, and what kind of error
+// it is. The mapper talks to typing through
 // this interface alone, so that a typer from another package can stand in for
 // the Postgres one. This file imports nothing.
+
+/**
+ * The client that decodes the rows, which decides some of their types: pg and postgres.js leave an
+ * int8 as a string, PGlite makes it a number. The names are those of `tssql`'s `Driver`.
+ */
+export type Driver = 'pg' | 'postgres' | 'pglite';
 
 /** One column of a statement's row */
 export interface Column {
@@ -33,6 +40,11 @@ export interface StatementTypes {
     params: string[];
     /** How many rows it returns; `many` where the typer doesn't know */
     cardinality: Cardinality;
+    /**
+     * The drivers that decode the row to these types: the project's own, and every other that
+     * decodes each column alike. All of them for a row whose types don't depend on the driver.
+     */
+    drivers: Driver[];
 }
 
 /**

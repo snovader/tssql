@@ -1,8 +1,14 @@
+import { drivers } from './drivers.ts';
 // A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag:
-// the row, the parameters, and how many rows there are.
+// the row, the parameters, how many rows there are, and, where the row's types depend on the
+// driver, the drivers that decode it so.
 //
 //   sql`select id, name from users where id = ${id}`
 //   sql<{ id: number; name: string }, [number], "zero-or-one">`select id, name from users where id = ${id}`
+//
+// Each `SqlType<'name'>` gets the type as a second type argument, from the statement
+// `select cast(null as name)`, so that a name is resolved, and its errors reported, as in any
+// statement: `SqlType<'post_status', "draft" | "published">`.
 //
 // Every character of the file maps back verbatim, so hover, completion, rename and go-to-definition
 // work in its TypeScript as in any .ts file, and TypeScript checks each `${value}` against the type
@@ -16,9 +22,15 @@ import {
     type TransformResult
 } from './protocol.ts';
 import { report, type Found, type SqlErrors } from './report.ts';
-import { scan, type Template, type ValueSlot } from './scan.ts';
+import {
+    scan,
+    type Template,
+    type TypeReference,
+    type ValueSlot
+} from './scan.ts';
 import type {
     Cardinality,
+    Driver,
     StatementError,
     StatementTypes,
     Typer
@@ -60,12 +72,27 @@ export async function transform(
     options: TransformOptions
 ): Promise<TransformResult> {
     const scanned = scan(source, options.modules);
-    if (!scanned || scanned.roots.length === 0) {
+    if (
+        !scanned ||
+        (scanned.roots.length === 0 && scanned.types.length === 0)
+    ) {
         return identity(source);
     }
 
     const diagnostics: Found[] = [];
     const insertions: Array<{ at: number; text: string }> = [];
+    for (const reference of scanned.types) {
+        const typed = await sqlType(reference, options.typer, source);
+        if ('type' in typed) {
+            insertions.push({
+                at: reference.argument.end,
+                text: `, ${typed.type}`
+            });
+        } else {
+            diagnostics.push(typed);
+        }
+    }
+
     const assigned = new Set<Template>();
     const roots = new Set(scanned.roots);
     // Row types with notes, declared after the file's last line: see `rowType`
@@ -112,6 +139,7 @@ export async function transform(
 
         const rows: string[] = [];
         let cardinality: Cardinality | undefined;
+        let decodedBy: Driver[] | undefined;
         const params = new Map<ValueSlot, string>();
         const failures: Array<{ failure: StatementError; variant: Variant }> =
             [];
@@ -128,6 +156,9 @@ export async function transform(
                 rows.push(row);
             }
             cardinality = widest(cardinality, result.cardinality);
+            decodedBy = (decodedBy ?? drivers).filter(d =>
+                result.drivers.includes(d)
+            );
             variant.values.forEach((slot, i) => {
                 if (!params.has(slot)) {
                     params.set(slot, result.params.at(i) ?? 'unknown');
@@ -142,6 +173,7 @@ export async function transform(
         const row = rows.join(' | ');
         // A statement has at least one variant, which typed
         const howMany = JSON.stringify(cardinality ?? 'many');
+        const typedFor = typedForArgument(decodedBy ?? drivers);
         const assign = (t: Template, isRoot: boolean): void => {
             // A fragment used by several statements takes its types from the first; a statement used
             // as a subquery types itself.
@@ -161,7 +193,7 @@ export async function transform(
                         t.tag === 'fragment'
                             ? `<[${slots.join(', ')}]>`
                             : isRoot
-                              ? `<${row}, [${slots.join(', ')}], ${howMany}>`
+                              ? `<${row}, [${slots.join(', ')}], ${howMany}${typedFor}>`
                               : `<never, [${slots.join(', ')}]>`
                 });
             }
@@ -182,6 +214,91 @@ export async function transform(
         diagnostics,
         options.sqlErrors
     );
+}
+
+/**
+ * The drivers that decode every variant's row to its types, as a fourth type argument: none where
+ * every driver does, which an adapter of any driver then runs
+ */
+function typedForArgument(decodedBy: Driver[]): string {
+    return decodedBy.length === drivers.length
+        ? ''
+        : `, ${decodedBy.map(d => JSON.stringify(d)).join(' | ')}`;
+}
+
+/** What `select cast(null as name)` wraps the name in */
+const castPrefix = 'select cast(null as ';
+
+/**
+ * The type of a `SqlType<'name'>`, as the driver decodes a value of the SQL type: the type of the
+ * one column of `select cast(null as name)`, without its NULL. Every typer renders a column that
+ * may be NULL as its type and ` | null`, and a NULL cast always may be. Or the error, at the
+ * name where the typer says where it is.
+ */
+async function sqlType(
+    reference: TypeReference,
+    typer: Typer | Unavailable,
+    source: string
+): Promise<{ type: string } | Found> {
+    const whole = {
+        start: reference.argument.start,
+        length: reference.argument.end - reference.argument.start
+    };
+    if ('unavailable' in typer) {
+        return {
+            messageText: typer.unavailable,
+            ...whole,
+            code: typer.code,
+            kind: 'failure'
+        };
+    }
+    if (reference.name == null || reference.name.trim() === '') {
+        return {
+            messageText: `SqlType takes the name of a type of the schema, as a string: SqlType<'post_status'>.`,
+            ...whole,
+            code: Code.SqlTypeName,
+            kind: 'semantic'
+        };
+    }
+
+    const text = `${castPrefix}${reference.name})`;
+    const result = await typer.statement(text);
+    if (result.ok && result.columns.length === 1) {
+        const type = result.columns[0].type;
+        return { type: type.endsWith(' | null') ? type.slice(0, -7) : type };
+    }
+    if (result.ok) {
+        return {
+            messageText: `'${reference.name}' is not the name of one type.`,
+            ...whole,
+            code: Code.SqlTypeName,
+            kind: 'semantic'
+        };
+    }
+
+    // Where the error is in the name, and the literal holds the name as it is
+    const offset =
+        result.position == null
+            ? -1
+            : utf16Offset(text, result.position - 1) - castPrefix.length;
+    const placed =
+        reference.nameStart != null &&
+        offset >= 0 &&
+        offset < reference.name.length
+            ? {
+                  start: reference.nameStart + offset,
+                  length: Math.max(
+                      1,
+                      nameLength(source, reference.nameStart + offset)
+                  )
+              }
+            : whole;
+    return {
+        messageText: `${result.message}${result.hint ? `. ${result.hint}` : ''}`,
+        ...placed,
+        code: Code.Database,
+        kind: result.kind
+    };
 }
 
 /**

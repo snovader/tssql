@@ -60,6 +60,7 @@
   "devDependencies": {
     "@electric-sql/pglite-socket": "0.3.3",
     "@snovader/tsconfig": "^0.1.0",
+    "kysely": "^0.29.9",
     "rolldown": "^1.5.0",
     "tssql": "workspace:*",
     "typescript": "7.1.1-rc"

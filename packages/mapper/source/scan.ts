@@ -3,6 +3,10 @@
 // it: an inline sql`` or sql.fragment``, a `const` declared with one that is the closest
 // declaration of the name in scope, or a `cond ? a : b` between two of those. Every other `${}` is
 // a value, sent as a parameter. The tag is the imported `sql` only where nothing shadows it.
+//
+// It also finds each `SqlType<'name'>`, the type of the schema that the mapper fills in: a
+// reference to `SqlType` imported from the tag's module, under whatever local name, where no type
+// declared in the file has that name.
 /* oxlint-disable typescript/no-explicit-any, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- the walk reads oxc's ESTree nodes by their keys, through the loose `Node` */
 import { parseSync } from 'oxc-parser';
 
@@ -45,9 +49,22 @@ export interface ChoiceSlot {
 }
 export type Slot = ValueSlot | FragmentSlot | ChoiceSlot;
 
+/** A `SqlType<'name'>` with no second type argument, which the mapper fills in */
+export interface TypeReference {
+    node: Node;
+    /** The first type argument, after which the type goes */
+    argument: Node;
+    /** The name of the type, or `undefined` where the argument isn't a string literal */
+    name: string | undefined;
+    /** Where the name starts in the file, where the literal holds it as it is, without escapes */
+    nameStart: number | undefined;
+}
+
 export interface Scan {
     /** Templates that are statements of their own, which the database describes. */
     roots: Template[];
+    /** `SqlType<'name'>` references, in source order */
+    types: TypeReference[];
 }
 
 function unwrap(node: Node | null | undefined): Node | undefined {
@@ -134,15 +151,28 @@ function declarePattern(
     }
 }
 
+/** What `bind` finds in a file */
+interface Bound {
+    /** The scope that each tagged template is in, in source order */
+    scopes: Map<Node, Scope>;
+    /** Every type reference, in source order */
+    typeReferences: Node[];
+    /** The names that a type alias, interface, class, enum or type parameter declares anywhere */
+    typeNames: Set<string>;
+}
+
 /**
- * Binds the file's value names to their scopes and returns the scope each tagged template is in,
- * in source order. Types don't shadow values, so type-level declarations are left out.
+ * Binds the file's value names to their scopes, and finds the scope each tagged template is in.
+ * Types don't shadow values, so type-level declarations are left out of the scopes, and only
+ * collected by name.
  */
 function bind(
     program: Node,
     isTag: (statement: Node, specifier: Node) => boolean
-): Map<Node, Scope> {
+): Bound {
     const scopes = new Map<Node, Scope>();
+    const typeReferences: Node[] = [];
+    const typeNames = new Set<string>();
     const hoisting = (scope: Scope): Scope => {
         let s = scope;
         while (!s.hoists && s.parent) {
@@ -183,6 +213,16 @@ function bind(
             case 'TaggedTemplateExpression':
                 scopes.set(n, scope);
                 break;
+            case 'TSTypeReference':
+                typeReferences.push(n);
+                break;
+            case 'TSTypeAliasDeclaration':
+            case 'TSInterfaceDeclaration':
+                typeNames.add(n.id.name);
+                break;
+            case 'TSTypeParameter':
+                typeNames.add(n.name.name);
+                break;
             case 'ImportDeclaration':
                 for (const s of n.specifiers as Node[]) {
                     declare(scope, s.local.name, { tag: isTag(n, s) });
@@ -222,6 +262,7 @@ function bind(
             case 'ClassExpression': {
                 if (n.id && n.type === 'ClassDeclaration') {
                     declare(scope, n.id.name);
+                    typeNames.add(n.id.name);
                 }
                 const inner = newScope(scope, false);
                 if (n.id) {
@@ -243,6 +284,9 @@ function bind(
                 visit(n.body, newScope(scope, true));
                 return;
             case 'TSEnumDeclaration':
+                declare(scope, n.id.name);
+                typeNames.add(n.id.name);
+                return;
             case 'TSImportEqualsDeclaration':
                 declare(scope, n.id.name);
                 return;
@@ -261,7 +305,73 @@ function bind(
         children(n, scope);
     }
     visit(program, newScope(undefined, true));
-    return scopes;
+    return { scopes, typeReferences, typeNames };
+}
+
+/** The local names of `SqlType`, imported from the tag's modules, as a type or as a value */
+function sqlTypeNames(program: Node, modules: string[]): Set<string> {
+    const names = new Set<string>();
+    for (const statement of program.body as Node[]) {
+        if (
+            statement.type !== 'ImportDeclaration' ||
+            !modules.includes(statement.source.value)
+        ) {
+            continue;
+        }
+        for (const s of statement.specifiers as Node[]) {
+            if (
+                s.type === 'ImportSpecifier' &&
+                (s.imported.name ?? s.imported.value) === 'SqlType'
+            ) {
+                names.add(s.local.name);
+            }
+        }
+    }
+    return names;
+}
+
+/** The references to `SqlType` that the mapper fills in: those with one type argument */
+function sqlTypes(
+    program: Node,
+    modules: string[],
+    { typeReferences, typeNames }: Bound
+): TypeReference[] {
+    const names = sqlTypeNames(program, modules);
+    if (names.size === 0) {
+        return [];
+    }
+
+    const types: TypeReference[] = [];
+    for (const node of typeReferences) {
+        const name = node.typeName as Node;
+        const params = (node.typeArguments?.params ?? []) as Node[];
+        if (
+            name.type !== 'Identifier' ||
+            !names.has(name.name) ||
+            typeNames.has(name.name) ||
+            params.length !== 1
+        ) {
+            continue;
+        }
+        const argument = params[0];
+        const literal =
+            argument.type === 'TSLiteralType' &&
+            typeof argument.literal.value === 'string'
+                ? (argument.literal as Node)
+                : undefined;
+        const value = literal?.value as string | undefined;
+        const raw = literal?.raw as string | undefined;
+        types.push({
+            node,
+            argument,
+            name: value,
+            nameStart:
+                literal && raw?.slice(1, -1) === value
+                    ? literal.start + 1
+                    : undefined
+        });
+    }
+    return types;
 }
 
 /**
@@ -285,7 +395,7 @@ export function scan(source: string, modules: string[]): Scan | undefined {
     // The tag: `import { sql } from "tssql"`, under whatever local name, where no closer
     // declaration of that name shadows it.
     let imported = false;
-    const scopes = bind(program, (statement, s) => {
+    const bound = bind(program, (statement, s) => {
         const tag =
             statement.importKind !== 'type' &&
             modules.includes(statement.source.value) &&
@@ -295,8 +405,10 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         imported ||= tag;
         return tag;
     });
+    const { scopes } = bound;
+    const types = sqlTypes(program, modules, bound);
     if (!imported) {
-        return { roots: [] };
+        return { roots: [], types };
     }
 
     const isTag = (node: Node, name: string): boolean =>
@@ -422,6 +534,7 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         }
     }
     return {
-        roots: built.filter(t => t.tag === 'query' && !inline.has(t.node))
+        roots: built.filter(t => t.tag === 'query' && !inline.has(t.node)),
+        types
     };
 }

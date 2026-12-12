@@ -1,6 +1,7 @@
 // The TypeScript that `transform` writes for a .tssql file, its map back to the
 // file, and where its errors land, over a typer that answers what the test says
 import { describe, expect, it } from 'hypotes';
+import { drivers } from '../source/drivers.ts';
 import { Code, type Diagnostic } from '../source/protocol.ts';
 import { report, type Found } from '../source/report.ts';
 import { transform, type TransformOptions } from '../source/transform.ts';
@@ -100,6 +101,33 @@ describe('transform', () => {
                 );
             }
         }
+    });
+
+    it('writes the drivers that decode the row so, where it depends on the driver', async () => {
+        const source = src('sql`select count(*) as n from users`;');
+        const result = await run(
+            source,
+            fakeTyper(() => ok({ n: 'string' }, [], 'one', ['pg', 'postgres']))
+        );
+        expect(after(result.text)).toBe(
+            'sql<{ n: string }, [], "one", "pg" | "postgres">`select count(*) as n from users`;'
+        );
+    });
+
+    it('writes the drivers that decode every variant so', async () => {
+        const source = src('sql`select id ${c ? sql`, views` : sql``} from posts`;');
+        const typer = fakeTyper(text =>
+            text.includes('views')
+                ? ok({ id: 'number', views: 'number' }, [], 'many', ['pglite'])
+                : ok({ id: 'number' })
+        );
+        expect((await run(source, typer)).text).toContain('], "many", "pglite">`select');
+        // Where every variant's row is every driver's, there is nothing to write
+        const alike = await run(
+            source,
+            fakeTyper(() => ok({ id: 'number' }))
+        );
+        expect(alike.text).toContain('], "many">`select');
     });
 
     it('sends a name that shadows a fragment as a value', async () => {
@@ -217,7 +245,8 @@ describe('transform', () => {
                     { name: 'id', type: 'number' }
                 ],
                 params: [],
-                cardinality: 'many'
+                cardinality: 'many',
+                drivers
             }))
         );
         expect(dup.diagnostics?.[0]?.messageText).toMatch(/'id' appears more than once/);
@@ -320,6 +349,105 @@ describe('transform', () => {
         expect(unavailable.diagnostics?.map(d => d.code)).toEqual([
             Code.NoDatabase,
             Code.NoDatabase
+        ]);
+    });
+});
+
+describe('SqlType', () => {
+    const typesOf = (labels: string): ReturnType<typeof fakeTyper> =>
+        fakeTyper(text =>
+            text === 'select cast(null as post_status)'
+                ? ok({ post_status: `${labels} | null` })
+                : { ok: false, kind: 'semantic', message: `unexpected: ${text}` }
+        );
+
+    it("fills in the type of the schema's type, without its NULL", async () => {
+        const source =
+            "import type { SqlType } from 'tssql';\nexport type PostStatus = SqlType<'post_status'>;";
+        const typer = typesOf('"draft" | "published"');
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual(['select cast(null as post_status)']);
+        expect(after(result.text)).toBe(
+            `export type PostStatus = SqlType<'post_status', "draft" | "published">;`
+        );
+        expect(result.diagnostics).toBeUndefined();
+        // Everything but the type maps back as it is
+        const end = source.indexOf("'>") + 1;
+        expect(result.mappings?.[0]).toEqual([0, end, 0, end, 0]);
+    });
+
+    it('takes SqlType under another name, beside the tag, imported as a value', async () => {
+        const source =
+            "import { sql, SqlType as T } from 'tssql';\ntype S = T<'post_status'>;\nsql`select 1 as one`;";
+        const typer = fakeTyper(text =>
+            text.startsWith('select cast')
+                ? ok({ post_status: '"draft" | null' })
+                : ok({ one: 'number' }, [], 'one')
+        );
+        expect(after((await run(source, typer)).text)).toBe(
+            `type S = T<'post_status', "draft">;\nsql<{ one: number }, [], "one">\`select 1 as one\`;`
+        );
+    });
+
+    it("leaves alone a SqlType that is another module's, a local type's, or already has its type", async () => {
+        const typer = typesOf('"draft"');
+        const sources = [
+            "import type { SqlType } from 'other';\ntype S = SqlType<'post_status'>;",
+            "import type { SqlType } from 'tssql';\ntype F<SqlType> = SqlType;\ntype S = SqlType<'post_status'>;",
+            "import type { SqlType } from 'tssql';\ntype S = SqlType<'post_status', 'draft'>;"
+        ];
+        for (const source of sources) {
+            const result = await run(source, typer);
+            expect(result.text, source).toBe(source);
+            expect(result.diagnostics, source).toBeUndefined();
+        }
+        expect(typer.seen).toEqual([]);
+    });
+
+    it('places an error in the name where the typer says it is', async () => {
+        const source = "import type { SqlType } from 'tssql';\ntype S = SqlType<'post_stauts'>;";
+        const typer = fakeTyper(text => ({
+            ok: false,
+            kind: 'semantic',
+            message: 'type "post_stauts" does not exist',
+            position: text.indexOf('post_stauts') + 1
+        }));
+        const result = await run(source, typer);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'type "post_stauts" does not exist',
+                ...at(source, 'post_stauts'),
+                code: Code.Database
+            }
+        ]);
+        expect(result.text).toBe(source);
+    });
+
+    it("refuses what isn't the name of one type", async () => {
+        const typer = fakeTyper(() => ok({ a: 'number | null', b: 'number | null' }));
+        const cases = [
+            ['type S<N extends string> = SqlType<N>;', 'N'],
+            ["type S = SqlType<''>;", "''"],
+            ["type S = SqlType<'int), (1'>;", "'int), (1'"]
+        ];
+        for (const [body, argument] of cases) {
+            const source = `import type { SqlType } from 'tssql';\n${body}`;
+            const result = await run(source, typer);
+            expect(result.diagnostics, body).toEqual([
+                expect.objectContaining({
+                    ...at(source, `${argument}>`),
+                    length: argument.length,
+                    code: Code.SqlTypeName
+                })
+            ]);
+        }
+    });
+
+    it('says why nothing is typed when there is no database', async () => {
+        const source = "import type { SqlType } from 'tssql';\ntype S = SqlType<'post_status'>;";
+        const result = await run(source, { unavailable: 'no database', code: Code.NoDatabase });
+        expect(result.diagnostics).toEqual([
+            { messageText: 'no database', ...at(source, "'post_status'"), code: Code.NoDatabase }
         ]);
     });
 });
