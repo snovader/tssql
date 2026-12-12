@@ -1,8 +1,15 @@
 // The static typer and Postgres (PGlite) over a suite of the corpus: each statement typed by
 // both, and their answers compared, with the hand-written nullability truth where there is one.
+// Postgres describes a json column as json only, so the shape the static typer gives one is
+// checked by running the statement: every value that comes back must fit it.
 import { readFileSync } from 'node:fs';
 import { compare, PgliteDescriber, type Difference } from '../source/pglite.ts';
-import { Schema, type Typed, type Typing } from '../source/typer.ts';
+import {
+    Schema,
+    type JsonShape,
+    type Typed,
+    type Typing
+} from '../source/typer.ts';
 import type { Case } from './case.ts';
 import type { Suite } from './corpus/index.ts';
 
@@ -15,11 +22,14 @@ export interface Outcome {
     wrongNulls: string[];
     /**
      * What running the statement against the seed rows showed to be wrong in the static answer:
-     * a column called NOT NULL that came back NULL, or a row count the cardinality rules out.
+     * a column called NOT NULL that came back NULL, a row count the cardinality rules out, or a
+     * JSON value that doesn't fit its column's shape.
      */
     unsound: string[];
     /** Whether the statement was run. */
     ran: boolean;
+    /** How many JSON values that came back were held against a shape. */
+    jsonChecked: number;
 }
 
 export interface SuiteRun {
@@ -53,8 +63,9 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
                 postgres,
                 difference: compare(c.sql, own, postgres),
                 wrongNulls: wrongNulls(c, own),
-                unsound: run ?? [],
-                ran: run != null
+                unsound: run?.unsound ?? [],
+                ran: run != null,
+                jsonChecked: run?.jsonChecked ?? 0
             });
         }
         return { schema, outcomes };
@@ -68,7 +79,7 @@ async function execute(
     pg: PgliteDescriber,
     c: Case,
     own: Typed
-): Promise<string[] | undefined> {
+): Promise<{ unsound: string[]; jsonChecked: number } | undefined> {
     let rows: unknown[][];
     await pg.exec('begin');
     try {
@@ -80,9 +91,26 @@ async function execute(
         await pg.exec('rollback');
     }
     const out: string[] = [];
+    let jsonChecked = 0;
     for (const [i, column] of own.columns.entries()) {
         if (!column.nullable && rows.some(r => r[i] === null)) {
             out.push(`column ${i + 1} "${column.name}" is NULL in a row`);
+        }
+        const shape = column.json;
+        if (shape == null) {
+            continue;
+        }
+        for (const row of rows) {
+            if (row[i] === null) {
+                continue;
+            }
+            jsonChecked++;
+            // PGlite hands json over as its text, which a driver parses as JSON.parse does.
+            const misfit = jsonMisfit(JSON.parse(row[i] as string), shape, '');
+            if (misfit != null) {
+                out.push(`column ${i + 1} "${column.name}": ${misfit}`);
+                break;
+            }
         }
     }
     const n = rows.length;
@@ -93,7 +121,93 @@ async function execute(
     ) {
         out.push(`cardinality ${own.cardinality}, but ${n} rows`);
     }
-    return out;
+    return { unsound: out, jsonChecked };
+}
+
+/** Where a JSON value, as JSON.parse gives it, doesn't fit the shape; undefined where it fits. */
+export function jsonMisfit(
+    value: unknown,
+    shape: JsonShape,
+    at: string
+): string | undefined {
+    const wrong = `${JSON.stringify(value)} at ${at === '' ? 'the top' : at} is no ${shape.kind}`;
+    switch (shape.kind) {
+        case 'unknown':
+            return undefined;
+        case 'null':
+            return value === null ? undefined : wrong;
+        case 'boolean':
+        case 'number':
+            return typeof value === shape.kind ? undefined : wrong;
+        case 'string':
+            return typeof value === 'string' &&
+                (shape.values == null || shape.values.includes(value))
+                ? undefined
+                : wrong;
+        case 'array':
+            return Array.isArray(value)
+                ? firstMisfit(
+                      value.map((v, i) => [`${at}[${i}]`, v, shape.element])
+                  )
+                : wrong;
+        case 'tuple':
+            return Array.isArray(value) &&
+                value.length === shape.elements.length
+                ? firstMisfit(
+                      shape.elements.map((e, i) => [`${at}[${i}]`, value[i], e])
+                  )
+                : wrong;
+        case 'object': {
+            if (!isObject(value)) {
+                return wrong;
+            }
+            const keys = Object.keys(value).toSorted().join(', ');
+            const names = shape.fields
+                .map(f => f.name)
+                .toSorted()
+                .join(', ');
+            if (keys !== names) {
+                return `keys ${keys} at ${at === '' ? 'the top' : at}, not ${names}`;
+            }
+            return firstMisfit(
+                shape.fields.map(f => [
+                    `${at}.${f.name}`,
+                    value[f.name],
+                    f.value
+                ])
+            );
+        }
+        case 'record':
+            return isObject(value)
+                ? firstMisfit(
+                      Object.entries(value).map(([k, v]) => [
+                          `${at}.${k}`,
+                          v,
+                          shape.value
+                      ])
+                  )
+                : wrong;
+        case 'union':
+            return shape.members.some(m => jsonMisfit(value, m, at) == null)
+                ? undefined
+                : `${JSON.stringify(value)} at ${at === '' ? 'the top' : at} fits none of ${shape.members.map(m => m.kind).join(', ')}`;
+    }
+}
+
+function firstMisfit(
+    checks: Array<[string, unknown, JsonShape]>
+): string | undefined {
+    for (const [at, value, shape] of checks) {
+        const misfit = jsonMisfit(value, shape, at);
+        if (misfit != null) {
+            return misfit;
+        }
+    }
+    return undefined;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+    return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function wrongNulls(c: Case, own: Typing): string[] {

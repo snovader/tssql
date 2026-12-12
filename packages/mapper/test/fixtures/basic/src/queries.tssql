@@ -23,3 +23,11 @@ export const usersWithLatestPost = () => sql`
 
 export const createUser = (name: string, email: string | null) =>
   sql`insert into users (name, email) values (${name}, ${email}) returning id`;
+
+export const authorsWithPosts = () => sql`
+  select u.id, coalesce(
+    json_agg(json_build_object('id', p.id, 'title', p.title, 'tags', p.tags, 'views', p.views) order by p.id)
+      filter (where p.id is not null),
+    '[]') as posts
+  from users u left join posts p on p.author_id = u.id
+  group by u.id`;

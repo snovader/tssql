@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { q, type Case } from '../case.ts';
 import { cases as blog } from './blog/cases.ts';
+import { cases as json } from './json/cases.ts';
 import { cases as kysely } from './kysely/cases.ts';
 import { cases as landscape } from './landscape/cases.ts';
 import { cases as shop } from './shop/cases.ts';
@@ -120,6 +121,14 @@ export const suites: Suite[] = [
         files: [join(here, 'review', 'schema.sql')],
         cases: jsonCases(join(here, 'review', 'cases-extra.json')),
         seed: join(here, 'review', 'seed.sql')
+    },
+    // JSON built in statements, with seed rows: Postgres describes the values as json only, so
+    // each value that comes back is held against the shape the static typer gives it.
+    {
+        name: 'json',
+        files: [join(here, 'json', 'schema.sql')],
+        cases: json,
+        seed: join(here, 'json', 'seed.sql')
     }
 ];
 

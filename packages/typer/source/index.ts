@@ -6,6 +6,7 @@ export {
     columnType,
     type Driver,
     inputType,
+    jsonType,
     outputType,
     paramType
 } from './render.ts';
@@ -14,6 +15,7 @@ export {
     type ColumnType,
     type Failed,
     type GaveUp,
+    type JsonShape,
     type LoadOptions,
     type ParamType,
     Schema,

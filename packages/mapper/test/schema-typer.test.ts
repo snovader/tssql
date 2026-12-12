@@ -1,6 +1,7 @@
 // The schema-file typer (static first, PGlite behind it) against the PGlite typer it replaces as
 // the default: the same TypeScript for the same statements, apart from the columns and
-// parameters that the static typer knows can't be NULL.
+// parameters that the static typer knows can't be NULL, and the json columns whose shape it works
+// out, which Postgres describes as json alone.
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import type { Describer } from '../source/describe/types.ts';
 import { PostgresTyper } from '../source/postgres/postgres-typer.ts';
 import { SchemaTyper } from '../source/schema/schema-typer.ts';
 import { transform } from '../source/transform.ts';
-import type { StatementResult, Typer } from '../source/typer.ts';
+import type { Column, StatementResult, Typer } from '../source/typer.ts';
 import { fixtures } from './helpers.ts';
 import { schema, statements } from './statements.ts';
 
@@ -20,6 +21,21 @@ const file = join(dir, 'schema.sql');
 writeFileSync(file, schema);
 
 const withoutNull = (type: string): string => type.replace(/ \| null$/, '');
+
+/**
+ * The static typer's columns, with the JSON shape of each column that Postgres calls `unknown`
+ * put back to `unknown`; `shaped` gets the names of those columns.
+ */
+function unshaped(own: Column[], postgres: Column[], shaped: string[]): Column[] {
+    return own.map((c, i) => {
+        const p = postgres[i];
+        if (p == null || withoutNull(p.type) !== 'unknown' || withoutNull(c.type) === 'unknown') {
+            return c;
+        }
+        shaped.push(c.name);
+        return { name: c.name, type: c.type.endsWith(' | null') ? 'unknown | null' : 'unknown' };
+    });
+}
 
 /** The result with every `| null` dropped, and the names of what had one */
 function split(result: StatementResult): { types: StatementResult; nullable: string[] } {
@@ -65,20 +81,42 @@ const narrowed: Record<string, string[]> = {
         ['o']
 };
 
+/** The json columns whose shape the static typer works out, by statement, for every driver. */
+const shapedJson: Record<string, string[]> = {
+    "select array_agg(id) as ids, array_agg(mood) as moods, json_agg(name) as names, jsonb_build_object('a', 1) as o from users":
+        ['names', 'o']
+};
+
 let db: Describer;
 beforeAll(async () => {
     db = await openPglite([file], dir);
 });
 afterAll(() => db.close());
 
-/** Every statement through both typers: the same, NULL apart, and what was narrowed */
-async function compared(driver: Driver): Promise<Record<string, string[]>> {
+/**
+ * Every statement through both typers: the same, NULL and JSON shapes apart, what was narrowed,
+ * and which json columns have a shape.
+ */
+async function compared(
+    driver: Driver
+): Promise<{ narrowed: Record<string, string[]>; shaped: Record<string, string[]> }> {
     const pglite = new PostgresTyper(db, driver);
     const typer = await SchemaTyper.open([file], dir, driver);
     const differences: Record<string, string[]> = {};
+    const shapes: Record<string, string[]> = {};
     for (const text of statements) {
-        const before = split(await pglite.statement(text));
-        const after = split(await typer.statement(text));
+        const postgres = await pglite.statement(text);
+        const own = await typer.statement(text);
+        const shaped: string[] = [];
+        const before = split(postgres);
+        const after = split(
+            own.ok && postgres.ok
+                ? { ...own, columns: unshaped(own.columns, postgres.columns, shaped) }
+                : own
+        );
+        if (shaped.length > 0) {
+            shapes[text] = shaped;
+        }
         expect(after.types, text).toEqual(before.types);
         // Never nullable where the PGlite typer says it isn't
         expect(
@@ -91,13 +129,13 @@ async function compared(driver: Driver): Promise<Record<string, string[]>> {
         }
     }
     await typer.close();
-    return differences;
+    return { narrowed: differences, shaped: shapes };
 }
 
 describe('the schema-file typer against the PGlite typer', () => {
     for (const driver of drivers) {
-        it(`gives the same types and errors for the ${driver} driver, NULL apart`, async () => {
-            expect(await compared(driver)).toEqual(narrowed);
+        it(`gives the same types and errors for the ${driver} driver, NULL and JSON shapes apart`, async () => {
+            expect(await compared(driver)).toEqual({ narrowed, shaped: shapedJson });
         });
     }
 
@@ -246,22 +284,35 @@ describe("the fixtures' .tssql files", () => {
             sqlErrors: 'diagnostics'
         });
 
-    it('map to the same TypeScript and diagnostics as with the PGlite typer', async () => {
+    it('map to the same TypeScript and diagnostics as with the PGlite typer, JSON shapes apart', async () => {
         const pglite = await openPglite([basicSchema], fixtures);
         const driver: Driver = 'pg';
+        const postgres = new PostgresTyper(pglite, driver);
         const typer = await SchemaTyper.open([basicSchema], fixtures, driver);
+        const shaped: string[] = [];
+        const withoutShapes: Typer = {
+            async statement(text) {
+                const own = await typer.statement(text);
+                const theirs = await postgres.statement(text);
+                return own.ok && theirs.ok
+                    ? { ...own, columns: unshaped(own.columns, theirs.columns, shaped) }
+                    : own;
+            }
+        };
         let files = 0;
         for (const project of projects) {
             const src = join(fixtures, project, 'src');
             for (const name of readdirSync(src).filter(f => f.endsWith('.tssql'))) {
                 const content = readFileSync(join(src, name), 'utf8');
-                expect(await mapped(typer, content), `${project}/${name}`).toEqual(
-                    await mapped(new PostgresTyper(pglite, driver), content)
+                expect(await mapped(withoutShapes, content), `${project}/${name}`).toEqual(
+                    await mapped(postgres, content)
                 );
                 files++;
             }
         }
         expect(files).toBe(projects.length);
+        // basic/queries.tssql's authorsWithPosts
+        expect([...new Set(shaped)]).toEqual(['posts']);
         await typer.close();
         await pglite.close();
     });

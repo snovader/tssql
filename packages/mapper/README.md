@@ -109,7 +109,9 @@ in two modes:
   names.
 
 All three render types with `@tssql/typer/render`, so a statement gets the same
-TypeScript from each, NULL apart.
+TypeScript from each, NULL apart, and the shape of JSON that the statement
+builds, which only the static typer works out. Postgres describes such a column
+as json, which is `unknown`.
 
 Schema files that the static typer can't follow to the end, because a DO block
 in them may run DDL (the idempotent

@@ -470,6 +470,11 @@ export class StaticCatalog {
         return this.#builtinTypes.get(oid) ?? this.#types.get(oid);
     }
 
+    /** Whether a type is Postgres' own, rather than the schema files' or an extension's. */
+    isBuiltinType(oid: number): boolean {
+        return this.#builtinTypes.has(oid);
+    }
+
     /** The type behind a domain, through domains over domains. */
     baseType(oid: number): number {
         let t = this.type(oid);

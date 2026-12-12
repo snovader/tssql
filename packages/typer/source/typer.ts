@@ -12,8 +12,10 @@ import {
 } from './catalog.ts';
 import { applySql } from './ddl.ts';
 import { displayType, Inferrer, type Cardinality } from './infer.ts';
+import { isJsonType, type JsonShape } from './json.ts';
 
 export type { Cardinality } from './infer.ts';
+export type { JsonShape } from './json.ts';
 export type { Warning } from './catalog.ts';
 
 /** A schema file: a path to read, or a name and its text. */
@@ -56,6 +58,12 @@ export interface ColumnType {
     name: string;
     type: SqlType;
     nullable: boolean;
+    /**
+     * What a json or jsonb column holds, where the statement builds the value: with
+     * json_build_object, to_json, json_agg, and the like. Absent where it can't be told: a json
+     * column read from a table, say.
+     */
+    json?: JsonShape;
 }
 
 export interface ParamType {
@@ -236,7 +244,10 @@ export class Schema implements StatementTyper {
                 columns: inferred.columns.map(c => ({
                     name: c.name,
                     type: this.sqlType(c.type),
-                    nullable: c.nullable
+                    nullable: c.nullable,
+                    ...(c.json != null &&
+                        c.json.kind !== 'unknown' &&
+                        isJsonType(this.catalog, c.type) && { json: c.json })
                 })),
                 params: inferred.params.map(p => ({
                     type: this.sqlType(p.type),

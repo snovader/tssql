@@ -97,6 +97,17 @@ describe('rendering', () => {
         ]);
     });
 
+    it('JSON built in the statement as its shape, the same for every driver', async () => {
+        const { columns } = await typed(
+            "select json_build_object('id', id, 'home', home, 'at', at) as built, doc from t"
+        );
+        const shape =
+            '{ id: number; home: { lat: number | "NaN" | "Infinity" | "-Infinity" | null; lon: number | "NaN" | "Infinity" | "-Infinity" | null } | null; at: string }';
+        for (const driver of ['pg', 'postgres', 'pglite'] as const) {
+            expect(columns.map(c => columnType(c, driver))).toEqual([shape, 'unknown | null']);
+        }
+    });
+
     it('a type with no data as unknown, and one it has no name for as a string', () => {
         expect(outputType(undefined, 'pg')).toBe('unknown');
         expect(inputType(undefined)).toBe('unknown');
