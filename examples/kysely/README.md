@@ -143,13 +143,12 @@ A mistake in a statement is reported at its place in the `.tssql` file. Write
 `nmae` for `name` in `userByEmail`, and `tsc` prints:
 
 ```text
-src/app.ts(64,23): error TS2339: Property 'name' does not exist on type '{}'.
 src/users.tssql(7,16): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
-src/users.tssql(15,58): error TS2339: Property 'role' does not exist on type 'unknown'.
 ```
 
-A statement with an error has the row `unknown`, so what uses its row fails too:
-here `Role`, and the app's `found?.name`.
+A statement with an error has the row `any`, so what uses its row adds no
+errors: `Role`, and the app's `found?.name`, are `any` until the mistake is
+fixed.
 
 A value of the wrong type is TypeScript's own error. Pass `'admin'` as a role:
 
@@ -157,11 +156,14 @@ A value of the wrong type is TypeScript's own error. Pass `'admin'` as a role:
 src/app.ts(53,60): error TS2345: Argument of type '"admin"' is not assignable to parameter of type '"author" | "editor" | "reader"'.
 ```
 
-A mistake in a migration is reported on each statement in the project, with the
-migration's name, since no statement can be typed without the schema:
+A mistake in a migration is reported once in each `.tssql` file, on its first
+statement, since no statement can be typed without the schema. It names the
+migration, the line of the statement that Postgres refused, and Postgres'
+message:
 
 ```text
-src/posts.tssql(14,6): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+src/posts.tssql(14,6): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:5:1: relation "accounts" does not exist
+src/users.tssql(6,47): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:5:1: relation "accounts" does not exist
 ```
 
 ### 5. Running

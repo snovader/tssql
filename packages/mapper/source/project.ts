@@ -9,10 +9,11 @@
 //
 // Schema files that the static typer can't follow to the end (a DO block that may run DDL) or
 // refuses are typed as with "pglite", and the columns that may be NULL say why when hovered: the
-// protocol's diagnostics are all errors, and nothing is wrong with the project's types.
+// protocol's diagnostics are all errors, and nothing is wrong with the project's types. Schema
+// files that Postgres refuses too make the project Unavailable, with the place of Postgres' error.
 //
-// Opening a project never throws: what goes wrong makes it Unavailable, which each statement
-// reports, and an exception here would leave TypeScript with no project for the file.
+// Opening a project never throws: what goes wrong makes it Unavailable, which each file reports
+// once, and an exception here would leave TypeScript with no project for the file.
 import { createHash } from 'node:crypto';
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -30,7 +31,7 @@ import { transform, type Unavailable } from './transform.ts';
 import type { Typer } from './typer.ts';
 
 /** Bumped when the mapper's output changes, so incremental builds type the files again. */
-const VERSION = 3;
+const VERSION = 4;
 
 const fingerprintSql = `
   select md5(coalesce(string_agg(x, ',' order by x), '')) as fingerprint from (
@@ -231,11 +232,23 @@ function schemaSource(files: string[], root: string, options: Options): Source {
     };
 
     const pglite = async (): Promise<Typer> => {
-        const { openPglite } = await import('./describe/pglite.ts');
-        return postgresTyper(
-            await open(() => openPglite(files, root)),
-            options.driver
-        );
+        const [{ openPglite }, { SchemaError }] = await Promise.all([
+            import('./describe/pglite.ts'),
+            import('@tssql/typer')
+        ]);
+        let db: Describer;
+        try {
+            db = await open(() => openPglite(files, root));
+        } catch (e) {
+            // What each file's statements are told, once: the error names its place
+            throw e instanceof SchemaError
+                ? new Error(
+                      `Postgres refuses the schema files, so tssql types none of the statements: ${e.message}`,
+                      { cause: e }
+                  )
+                : e;
+        }
+        return postgresTyper(db, options.driver);
     };
 
     const load = async (): Promise<Typer> => {
@@ -316,7 +329,7 @@ async function openDatabase(root: string, options: Options): Promise<Opened> {
     if (!url) {
         return {
             source: {
-                unavailable: `tssql has nothing to type this statement against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or ${options.databaseUrlEnv} in the environment or in .env.`,
+                unavailable: `tssql has nothing to type the statements against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or ${options.databaseUrlEnv} in the environment or in .env.`,
                 code: Code.NoDatabase
             },
             identity: ['none'],

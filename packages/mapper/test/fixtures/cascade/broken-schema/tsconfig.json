@@ -1,0 +1,17 @@
+{
+    // Migrations that Postgres refuses, and statements in two files
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        // tssql/pg imports node:crypto
+        "types": ["node"]
+    },
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "schema": "migrations/*.sql"
+            }
+        }
+    ],
+    "include": ["src"]
+}

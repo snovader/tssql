@@ -1,11 +1,13 @@
 // Postgres itself, through PGlite, behind the static typer: a describer that loads the same schema
 // files into an in-process Postgres, a typer that has it confirm every error and give-up of the
 // static typer before showing it, and a verify run that diffs the two over a list of statements.
-// PGlite is an optional peer dependency: only this module imports it, and only when first needed.
+// A schema file that Postgres refuses is placed at a line, where Postgres gives no position, by
+// the statements it completed before the error. PGlite is an optional peer dependency: only this module imports it, and only when first needed.
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { Extension, PGlite } from '@electric-sql/pglite';
-import { SchemaError } from './ddl.ts';
+import { parseSync } from 'libpg-query';
+import { charPosition, SchemaError } from './ddl.ts';
 import { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 import {
     Schema,
@@ -94,15 +96,10 @@ export class PgliteDescriber {
         const pg = await PGlite.create({ extensions });
         for (const { file, sql } of files) {
             try {
-                await pg.exec(sql);
+                await runSchemaFile(pg, sql, file);
             } catch (e) {
                 await pg.close().catch(() => undefined);
-                const err = e as { message: string; position?: string };
-                throw new SchemaError(
-                    err.message,
-                    file,
-                    err.position == null ? undefined : Number(err.position)
-                );
+                throw e;
             }
         }
         if (options.searchPath != null) {
@@ -348,6 +345,97 @@ async function contribExtensions(
         }
     }
     return out;
+}
+
+/**
+ * Runs a schema file in PGlite as `exec` does: one simple query, whose statements Postgres runs
+ * in order, as one implicit transaction up to a COMMIT. Throws SchemaError where Postgres refuses
+ * the file, at Postgres' position. Postgres gives none for an error that it finds while running
+ * a statement, such as a foreign key to a table that doesn't exist: the error is then at the
+ * start of the statement it refused, which the statements it completed before say.
+ */
+export async function runSchemaFile(
+    pg: PGlite,
+    sql: string,
+    file?: string
+): Promise<void> {
+    // execProtocol, unlike exec, doesn't wait for a PGlite that is starting
+    await pg.waitReady;
+    const { messages } = await pg.execProtocol(
+        new Uint8Array(message('Q', cstring(sql))),
+        { throwOnError: false }
+    );
+    const at = messages.findIndex(m => m.name === 'error');
+    if (at === -1) {
+        return;
+    }
+
+    const error = messages[at] as unknown as {
+        message: string;
+        position?: string;
+    };
+    const completed = messages
+        .slice(0, at)
+        .filter(
+            m => m.name === 'commandComplete' || m.name === 'emptyQuery'
+        ).length;
+    const position =
+        error.position == null
+            ? statementStart(sql, completed)
+            : Number(error.position);
+    throw new SchemaError(
+        error.message,
+        file,
+        position == null ? undefined : { sql, position }
+    );
+}
+
+/**
+ * Where the statement at an index of the file starts, 1-based in characters: at its first token,
+ * past the comments before it. Undefined where the parser doesn't split the file as Postgres did.
+ */
+function statementStart(sql: string, index: number): number | undefined {
+    let stmts;
+    try {
+        stmts = parseSync(sql).stmts ?? [];
+    } catch {
+        return undefined;
+    }
+    const stmt = stmts.at(index);
+    if (stmt == null) {
+        return undefined;
+    }
+    return skipTrivia(sql, charPosition(sql, stmt.stmt_location ?? 0) - 1) + 1;
+}
+
+/** The offset of the first character at or after `from` that is neither space nor comment */
+function skipTrivia(sql: string, from: number): number {
+    let i = from;
+    while (i < sql.length) {
+        if (/\s/.test(sql.charAt(i))) {
+            i++;
+        } else if (sql.startsWith('--', i)) {
+            const end = sql.indexOf('\n', i);
+            i = end === -1 ? sql.length : end + 1;
+        } else if (sql.startsWith('/*', i)) {
+            // Block comments nest in Postgres
+            let depth = 0;
+            do {
+                if (sql.startsWith('/*', i)) {
+                    depth++;
+                    i += 2;
+                } else if (sql.startsWith('*/', i)) {
+                    depth--;
+                    i += 2;
+                } else {
+                    i++;
+                }
+            } while (depth > 0 && i < sql.length);
+        } else {
+            break;
+        }
+    }
+    return i;
 }
 
 function message(type: string, body: Buffer): Buffer {

@@ -106,6 +106,39 @@ The language server shows the same in both modes: every SQL error and every type
 error, each at its place. `docs/research/sql-error-reporting.md` in the
 repository has the measurements behind the default.
 
+### One mistake, one error
+
+A statement with an error gets `any` for its row and for how many rows it
+returns, and takes values of any type. TypeScript does the same for a module
+that it can't find: what is imported from it is `any`, and the one error is at
+the import. So the code that uses the row raises no errors of its own, in any
+file, and `tsc` prints only the SQL error:
+
+```text
+src/users.tssql(3,62): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+```
+
+With `unknown`, each use of the row would be an error too
+(`'user' is of type 'unknown'`), and so would a call that needs one row
+(`Query<unknown, "many">` is not a `Query<unknown, "one">`). What `any` costs is
+where TypeScript drops a semantic error, under `--noCheck` or in a file with
+`// @ts-nocheck`: nothing else shows the mistake there, and the declarations
+that `tsc` writes have `Query<any, any>`. A run that checks, or
+`"sqlErrors": "diagnostics"`, shows it.
+
+When nothing can type the statements, the reason is reported once in each
+`.tssql` file, on its first statement, rather than on each: no schema files, no
+database, or schema files that Postgres refuses. Postgres' error then names the
+schema file, its line and its column:
+
+```text
+src/posts.tssql(3,41): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
+```
+
+Postgres gives no position for an error that it finds while running a statement,
+such as a foreign key to a table that doesn't exist. The place is then the start
+of that statement.
+
 ## Typers
 
 The mapper types statements only through the `Typer` interface in

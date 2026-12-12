@@ -1,0 +1,7 @@
+import { sql, type RowOf } from "tssql";
+
+export const userByEmail = (email: string) => sql`select id, nmae, email from users where email = ${email}`;
+
+export type User = RowOf<ReturnType<typeof userByEmail>>;
+
+export const usersNamed = (name: User["name"]) => sql`select id from users where name = ${name}`;
