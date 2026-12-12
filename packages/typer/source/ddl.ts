@@ -39,17 +39,44 @@ import {
     renameTrigger
 } from './triggers.ts';
 
-/** A schema file Postgres would refuse, or one the static catalog cannot follow. */
+/**
+ * A schema file Postgres would refuse, or one the static catalog cannot follow. Its message
+ * names the place first, as compilers do: `migrations/002.sql:6:3: relation "a" does not exist`.
+ */
 export class SchemaError extends Error {
+    /** What is wrong, without the place: Postgres' message. */
+    readonly reason: string;
     /** The file, as the caller named it. */
     readonly file: string | undefined;
-    /** Where in the file: 1-based, in characters. */
+    /** Where in the file: 1-based, in UTF-16 code units, as TypeScript counts. */
     readonly position: number | undefined;
+    /** The line of `position`, 1-based. */
+    readonly line: number | undefined;
+    /** The column of `position`, 1-based, in UTF-16 code units. */
+    readonly column: number | undefined;
 
-    constructor(message: string, file?: string, position?: number) {
-        super(file == null ? message : `${file}: ${message}`);
+    /**
+     * `at` is where in `sql`, the file's text, the error is: 1-based, in UTF-16 code units.
+     * Postgres and its parser count characters: `utf16Position` converts theirs.
+     */
+    constructor(
+        reason: string,
+        file?: string,
+        at?: { sql: string; position: number }
+    ) {
+        const before = at?.sql.slice(0, at.position - 1);
+        const line = before?.split('\n').length;
+        const column =
+            before == null
+                ? undefined
+                : before.length - before.lastIndexOf('\n');
+        const place = [file, line, column].filter(p => p != null).join(':');
+        super(place === '' ? reason : `${place}: ${reason}`);
+        this.reason = reason;
         this.file = file;
-        this.position = position;
+        this.position = at?.position;
+        this.line = line;
+        this.column = column;
     }
 }
 
@@ -67,7 +94,9 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
         throw new SchemaError(
             err.message,
             file,
-            at == null ? undefined : at + 1
+            at == null
+                ? undefined
+                : { sql, position: utf16Position(sql, at + 1) }
         );
     }
     // What a ROLLBACK undoes: everything since the file began or last committed, because a file
@@ -120,7 +149,10 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
             } else if (e instanceof SqlError) {
                 // The parser's locations are offsets in the whole file.
                 const at = e.location ?? s.stmt_location ?? 0;
-                throw new SchemaError(e.message, file, charPosition(sql, at));
+                throw new SchemaError(e.message, file, {
+                    sql,
+                    position: charPosition(sql, at)
+                });
             } else {
                 throw e;
             }
@@ -137,7 +169,20 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
     }
 }
 
-function charPosition(text: string, byteOffset: number): number {
+/**
+ * A 1-based position in characters, as Postgres and its parser place an error, as a 1-based
+ * position in UTF-16 code units: a character outside the Basic Multilingual Plane is two.
+ */
+export function utf16Position(text: string, characters: number): number {
+    let offset = 0;
+    for (let i = 1; i < characters && offset < text.length; i++) {
+        offset += (text.codePointAt(offset) ?? 0) > 0xff_ff ? 2 : 1;
+    }
+    return offset + 1;
+}
+
+/** A byte offset of the parser's as a 1-based position in UTF-16 code units */
+export function charPosition(text: string, byteOffset: number): number {
     return (
         Buffer.from(text, 'utf8').subarray(0, byteOffset).toString('utf8')
             .length + 1

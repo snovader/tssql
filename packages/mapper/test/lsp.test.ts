@@ -311,3 +311,61 @@ describe('the language server, by the kind of SQL error', () => {
         ]);
     });
 });
+
+// One SQL mistake, one error, in the editor too: the projects under
+// test/fixtures/cascade use the rows of statements that don't type
+describe('the language server, with statements that other code uses', () => {
+    interface Shown {
+        code: number | string;
+        start: Position;
+        message: string;
+    }
+
+    async function diagnostics(project: string, file: string): Promise<Shown[]> {
+        const path = join(fixtures, 'cascade', project, file);
+        const fileUri = pathToFileURL(path).href;
+        client.notify('textDocument/didOpen', {
+            textDocument: {
+                uri: fileUri,
+                languageId: 'typescript',
+                version: 1,
+                text: readFileSync(path, 'utf8')
+            }
+        });
+        const result = await client.request<{
+            items: Array<{ code: number | string; range: { start: Position }; message: string }>;
+        }>('textDocument/diagnostic', { textDocument: { uri: fileUri } });
+        return result.items.map(d => ({ code: d.code, start: d.range.start, message: d.message }));
+    }
+
+    const inFile = (project: string, file: string, needle: string): Position =>
+        positionIn(readFileSync(join(fixtures, 'cascade', project, file), 'utf8'), needle);
+
+    it('shows the SQL error, and no error where its row is used', async () => {
+        expect(await diagnostics('sql-error', 'src/users.tssql')).toEqual([
+            {
+                code: 1001,
+                start: inFile('sql-error', 'src/users.tssql', 'nmae'),
+                message:
+                    'column "nmae" does not exist. Perhaps you meant to reference the column "users.name".'
+            }
+        ]);
+        expect(await diagnostics('sql-error', 'src/main.ts')).toEqual([]);
+    });
+
+    it("shows migrations that Postgres refuses once per file, with the migration's line", async () => {
+        const refused = (file: string): Shown => ({
+            code: 1004,
+            start: inFile('broken-schema', file, 'sql`'),
+            message:
+                'Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist'
+        });
+        expect(await diagnostics('broken-schema', 'src/users.tssql')).toEqual([
+            refused('src/users.tssql')
+        ]);
+        expect(await diagnostics('broken-schema', 'src/posts.tssql')).toEqual([
+            refused('src/posts.tssql')
+        ]);
+        expect(await diagnostics('broken-schema', 'src/main.ts')).toEqual([]);
+    });
+});

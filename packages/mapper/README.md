@@ -62,7 +62,8 @@ The type follows `driver`, and has no mark of it: `SqlType<'int8'>` is `string`
 with pg and `number` with PGlite. A name that the schema doesn't have is an
 error at its place, like a statement's. The argument has to be the name of one
 type and nothing more: text that would end the cast, such as
-`'int4) from users where (true'`, is the error tssql1006.
+`'int4) from users where (true'`, is the error tssql1006. A `SqlType` with an
+error is `any`, as the row of a statement with one is.
 
 The mapper fills in `SqlType` only in a `.tssql` file, where it's imported from
 one of `modules`, under any local name or as `t.SqlType` of `import * as t`. It
@@ -99,6 +100,60 @@ TS18125.
 
 The language server loads the mapper only from a `node_modules` inside an open
 workspace folder. Installed elsewhere, it reports TS18124.
+
+## Lint and format
+
+A `.tssql` file is TypeScript under another name. oxfmt can format it, and
+oxlint's type-aware rules can see its types, but each needs a setting. This was
+checked with oxfmt 0.82.0, oxlint 1.97.0 and tsrs 7.1.0-rc.3.
+
+### Format with oxfmt
+
+Tell oxfmt that `.tssql` files are TypeScript, in its configuration:
+
+```ts
+import { defineConfig } from 'oxfmt';
+
+export default defineConfig({
+    associations: [{ files: ['**/*.tssql'], language: 'typescript' }]
+});
+```
+
+oxfmt then formats the file's code, and the expressions in each `${}`. It leaves
+the text of each `` sql`…` `` template as it is written: it doesn't format SQL.
+
+Formatting can move a statement to the next line, as it breaks a long arrow
+function. A `// @ts-expect-error` above it then no longer covers the statement.
+Put the directive on the line just above the template.
+
+### Lint with oxlint
+
+oxlint runs its type-aware rules in `tsrs-lint` when `tsrs` is installed.
+`tsrs-lint` refuses a `tsconfig.json` that lists a content mapper:
+
+```text
+tsconfig.json:20:5: error typescript(tsconfig-error): Invalid tsconfig help: Content mappers require the '--runExternalCode' command line flag to be enabled.
+```
+
+oxlint passes `tsrs-lint` no flags of its own, so `tsrs-lint` takes
+`--runExternalCode` from the environment. Only the value `1` turns it on:
+
+```sh
+TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --type-aware
+```
+
+Set it wherever oxlint runs: in the script that lints, and in CI. Run without
+it, oxlint prints that error alone and exits with 1. An editor's oxlint needs
+the variable in its environment too, which wasn't checked.
+
+As with `tsc --runExternalCode`, this runs the mapper from `node_modules`. The
+rules in `.ts` files then see the types that the mapper gives the `.tssql` files
+that they import.
+
+What doesn't work yet: oxlint reports nothing in a `.tssql` file itself. It
+lints only the extensions that it knows, and has no setting that adds one, so no
+rule runs there. Even with `--type-check`, its type errors and SQL errors show
+only in `tsc`.
 
 ## Options
 
@@ -158,6 +213,39 @@ reporting the directives.
 The language server shows the same in both modes: every SQL error and every type
 error, each at its place. `docs/research/sql-error-reporting.md` in the
 repository has the measurements behind the default.
+
+### One mistake, one error
+
+A statement with an error gets `any` for its row and for how many rows it
+returns, and takes values of any type. TypeScript does the same for a module
+that it can't find: what is imported from it is `any`, and the one error is at
+the import. So the code that uses the row raises no errors of its own, in any
+file, and `tsc` prints only the SQL error:
+
+```text
+src/users.tssql(4,20): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+```
+
+With `unknown`, each use of the row would be an error too
+(`'user' is of type 'unknown'`), and so would a call that needs one row
+(`Query<unknown, "many">` is not a `Query<unknown, "one">`). What `any` costs is
+where TypeScript drops a semantic error, under `--noCheck` or in a file with
+`// @ts-nocheck`: nothing else shows the mistake there, and the declarations
+that `tsc` writes have `Query<any, any>`. A run that checks, or
+`"sqlErrors": "diagnostics"`, shows it.
+
+When nothing can type the statements, the reason is reported once in each
+`.tssql` file, on its first statement or `SqlType`, rather than on each: no
+schema files, no database, or schema files that Postgres refuses. Postgres'
+error then names the schema file, its line and its column:
+
+```text
+src/posts.tssql(4,5): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
+```
+
+Postgres gives no position for an error that it finds while running a statement,
+such as a foreign key to a table that doesn't exist. The place is then the start
+of that statement.
 
 ## Typers
 

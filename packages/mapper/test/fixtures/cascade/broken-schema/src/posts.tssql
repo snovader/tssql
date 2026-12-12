@@ -1,0 +1,6 @@
+import { sql } from 'tssql';
+
+export const postById = (id: number) =>
+    sql`select id, title, status from posts where id = ${id}`;
+
+export const titles = () => sql`select title from posts order by id`;

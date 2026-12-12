@@ -74,6 +74,19 @@ describe('the static catalog', () => {
         expect((error as SchemaError).file).toBe('schema.sql');
         expect((error as SchemaError).message).toContain('column "nope" does not exist');
         expect((error as SchemaError).position).toBe(50);
+        // The message names the place as a compiler does: file, line, column
+        expect((error as SchemaError).message).toBe(
+            'schema.sql:2:25: column "nope" does not exist'
+        );
+        expect((error as SchemaError).reason).toBe('column "nope" does not exist');
+    });
+
+    // The parser counts characters: `xyz` starts the second line, after three characters
+    // outside the BMP on the first
+    it('places a syntax error after characters outside the BMP at its line', async () => {
+        await expect(schemaOf('create table "😀😀😀" (id int);\nxyz;')).rejects.toThrow(
+            'schema.sql:2:1: syntax error at or near "xyz"'
+        );
     });
 
     it('makes a NOT NULL domain non-null, and a generated column of non-null inputs', async () => {
@@ -119,7 +132,7 @@ describe('the static catalog', () => {
         // Without the DO block, the same is the file's error
         await expect(
             Schema.load([{ file: 'd.sql', sql: 'create table u (m mood);' }])
-        ).rejects.toThrow('d.sql: type "mood" does not exist');
+        ).rejects.toThrow('d.sql:1:19: type "mood" does not exist');
     });
 
     it("keeps an extension's type opaque and does not guess its functions", async () => {

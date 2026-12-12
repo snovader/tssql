@@ -14,6 +14,12 @@
 // the database gave its parameter. A statement's errors go through `report` (report.ts), each at its
 // place in the file and with its kind: a statement that can't be typed at all (no database, too
 // many variants) is a failure, which no run of TypeScript should drop.
+//
+// One SQL mistake makes one error. A statement with an error gets `any` for its row and its
+// cardinality (`UNTYPED`), and a `SqlType` with one is `any`, so that the code that uses them adds
+// no errors of its own. When nothing can type the project's statements, such as when Postgres
+// refuses the schema files, the reason is reported once per file, on the first statement or
+// `SqlType` in it.
 
 import { drivers } from './drivers.ts';
 import {
@@ -68,6 +74,27 @@ export function identity(source: string): TransformResult {
     };
 }
 
+/**
+ * The type arguments of a statement whose error the file reports: `any` for its row and how many
+ * rows it returns, and values of any type. TypeScript does the same for a module it can't find:
+ * its imports are `any`, and the one error is at the import. With `unknown`, each use of the row
+ * would be an error too (`'row' is of type 'unknown'`), in every file that uses it, burying the
+ * mistake. What `any` costs: where TypeScript drops the SQL error, under `--noCheck` or in a file
+ * with `// @ts-nocheck`, nothing else shows it either.
+ */
+const UNTYPED = '<any, unknown[], any>';
+
+/** The type of a `SqlType` whose error the file reports: `any`, for the same reason */
+const UNTYPED_SQL_TYPE = 'any';
+
+/** Where a `SqlType`'s argument is, which an error that isn't in the name covers */
+const argumentRange = (
+    reference: TypeReference
+): { start: number; length: number } => ({
+    start: reference.argument.start,
+    length: reference.argument.end - reference.argument.start
+});
+
 export async function transform(
     source: string,
     options: TransformOptions
@@ -82,15 +109,54 @@ export async function transform(
 
     const diagnostics: Found[] = [];
     const insertions: Array<{ at: number; text: string }> = [];
+
+    const tagRange = (t: Template): { start: number; length: number } => ({
+        start: t.node.start,
+        length: t.tagEnd - t.node.start
+    });
+
+    const untyped = (t: Template): void => {
+        if (!t.typed) {
+            insertions.push({ at: t.tagEnd, text: UNTYPED });
+        }
+    };
+
+    const fill = (reference: TypeReference, type: string): void => {
+        insertions.push({ at: reference.argument.end, text: `, ${type}` });
+    };
+
+    const { typer } = options;
+    if ('unavailable' in typer) {
+        // The reason that nothing types the file holds for every statement and `SqlType` in
+        // it: it is said once, on the first of them
+        const places = [
+            ...scanned.types.map(argumentRange),
+            ...scanned.roots.map(tagRange)
+        ];
+        const first = places.reduce((a, b) => (b.start < a.start ? b : a));
+        diagnostics.push({
+            messageText: typer.unavailable,
+            ...first,
+            code: typer.code,
+            kind: 'failure'
+        });
+
+        scanned.types.forEach(reference => fill(reference, UNTYPED_SQL_TYPE));
+        scanned.roots.forEach(untyped);
+        return report(
+            splice(source, insertions, new Map()),
+            diagnostics,
+            options.sqlErrors
+        );
+    }
+
     for (const reference of scanned.types) {
-        const typed = await sqlType(reference, options.typer, source);
+        const typed = await sqlType(reference, typer, source);
         if ('type' in typed) {
-            insertions.push({
-                at: reference.argument.end,
-                text: `, ${typed.type}`
-            });
+            fill(reference, typed.type);
         } else {
             diagnostics.push(typed);
+            fill(reference, UNTYPED_SQL_TYPE);
         }
     }
 
@@ -112,21 +178,7 @@ export async function transform(
         return `{ [K in keyof ${name}]: ${name}[K] }`;
     };
 
-    const tagRange = (t: Template): { start: number; length: number } => ({
-        start: t.node.start,
-        length: t.tagEnd - t.node.start
-    });
-
     for (const root of scanned.roots) {
-        if ('unavailable' in options.typer) {
-            diagnostics.push({
-                messageText: options.typer.unavailable,
-                ...tagRange(root),
-                code: options.typer.code,
-                kind: 'failure'
-            });
-            continue;
-        }
         const count = 2 ** choicesOf(root).length;
         if (count > options.maxVariants) {
             diagnostics.push({
@@ -135,6 +187,7 @@ export async function transform(
                 code: Code.TooManyVariants,
                 kind: 'failure'
             });
+            untyped(root);
             continue;
         }
 
@@ -147,7 +200,7 @@ export async function transform(
         let total = 0;
         for (const variant of variants(root, source)) {
             total++;
-            const result = await options.typer.statement(variant.text);
+            const result = await typer.statement(variant.text);
             if (!result.ok) {
                 failures.push({ failure: result, variant });
                 continue;
@@ -168,6 +221,7 @@ export async function transform(
         }
         if (failures.length > 0) {
             diagnostics.push(...placeFailures(failures, total, root, source));
+            untyped(root);
             continue;
         }
 
@@ -238,21 +292,10 @@ const castPrefix = 'select cast(null as ';
  */
 async function sqlType(
     reference: TypeReference,
-    typer: Typer | Unavailable,
+    typer: Typer,
     source: string
 ): Promise<{ type: string } | Found> {
-    const whole = {
-        start: reference.argument.start,
-        length: reference.argument.end - reference.argument.start
-    };
-    if ('unavailable' in typer) {
-        return {
-            messageText: typer.unavailable,
-            ...whole,
-            code: typer.code,
-            kind: 'failure'
-        };
-    }
+    const whole = argumentRange(reference);
     if (reference.name == null || reference.name.trim() === '') {
         return {
             messageText: `SqlType takes the name of a type of the schema, as a string: SqlType<'post_status'>.`,

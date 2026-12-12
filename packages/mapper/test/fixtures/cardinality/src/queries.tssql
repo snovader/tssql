@@ -1,26 +1,26 @@
-import { sql } from "tssql";
+import { sql } from 'tssql';
 
 // A key pins one user, or none
 export const userById = (id: number) =>
-  sql`select id, name from users where id = ${id}`;
+    sql`select id, name from users where id = ${id}`;
 
 // An aggregate without GROUP BY is one row
 export const userCount = () => sql`select count(*)::int as n from users`;
 
 // A single-row INSERT returns its row
 export const createUser = (name: string) =>
-  sql`insert into users (name) values (${name}) returning id`;
+    sql`insert into users (name) values (${name}) returning id`;
 
 // No RETURNING: no rows
 export const renameUser = (id: number, name: string) =>
-  sql`update users set name = ${name} where id = ${id}`;
+    sql`update users set name = ${name} where id = ${id}`;
 
 export const posts = () => sql`select id, title from posts order by id`;
 
 // One variant pins a key and the other doesn't: any number of rows
 export const usersBy = (id?: number) =>
-  sql`select id from users ${id === undefined ? sql`` : sql`where id = ${id}`}`;
+    sql`select id from users ${id === undefined ? sql`` : sql`where id = ${id}`}`;
 
 // One variant returns its row and the other none: none or one
 export const touch = (id: number, returning: boolean) =>
-  sql`update users set name = name where id = ${id} ${returning ? sql`returning id` : sql``}`;
+    sql`update users set name = name where id = ${id} ${returning ? sql`returning id` : sql``}`;

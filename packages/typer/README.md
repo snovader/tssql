@@ -66,6 +66,23 @@ and the parser raises `windowing_error` (42P20) for a frame that starts after it
 ends. `isSyntaxError` classifies an error that a Postgres returns by the source
 file that raised it, and by SQLSTATE 42601 where the server leaves the file out.
 
+A schema file that is refused throws `SchemaError`. Its message names the place
+first, as a compiler does, and its fields hold the parts: `file`, `line`,
+`column` and `position` (1-based, in UTF-16 code units, as TypeScript counts),
+and `reason`, the message without the place.
+
+```text
+migrations/002_posts.sql:4:1: relation "accounts" does not exist
+```
+
+`runSchemaFile(pg, sql, file)` of `@tssql/typer/pglite` runs one schema file in
+a PGlite, as one query, the way `PgliteDescriber.open` runs each. Postgres gives
+no position for an error that it finds while running a statement, such as a
+foreign key to a table that doesn't exist. `SchemaError` then places it at the
+start of that statement, which the statements Postgres completed before it say.
+The static typer may place the same error at the name, so the corpus compares
+the reasons of the two, not the places.
+
 Where Postgres types a statement in the static typer's place, after an error
 that it doesn't confirm or a give-up, the answer has a note that says so.
 Postgres describes types only, so in that answer every column can be NULL, no

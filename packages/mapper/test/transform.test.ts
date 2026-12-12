@@ -174,8 +174,9 @@ describe('transform', () => {
                 code: Code.Database
             }
         ]);
-        // A statement that doesn't type gets no type arguments
-        expect(result.text).toBe(source);
+        // A statement that doesn't type gets `any` for its row and cardinality, and takes any
+        // values, so that its uses add no errors to its own
+        expect(after(result.text)).toBe('sql<any, unknown[], any>`select id, nmae from users`;');
     });
 
     it('names a parameter as written, and puts its error on it', async () => {
@@ -253,8 +254,10 @@ describe('transform', () => {
         expect(dup.text).toMatch(/sql<\{ id: number \}, \[\], "many">/);
     });
 
-    it('says why nothing is typed when there is no database', async () => {
-        const source = src('sql`select 1`;');
+    it("says why nothing is typed once, on the file's first statement", async () => {
+        const source = src(
+            'export const a = sql`select 1`;\nexport const b = sql`select 2`;\nexport const c = sql`select 3`;'
+        );
         const result = await run(source, { unavailable: 'no database', code: Code.NoDatabase });
         expect(result.diagnostics).toEqual([
             {
@@ -264,6 +267,29 @@ describe('transform', () => {
                 code: Code.NoDatabase
             }
         ]);
+        // Every statement, the first too, is untyped rather than an error at each use
+        expect(after(result.text)).toBe(
+            'export const a = sql<any, unknown[], any>`select 1`;\nexport const b = sql<any, unknown[], any>`select 2`;\nexport const c = sql<any, unknown[], any>`select 3`;'
+        );
+    });
+
+    it('untypes only the statements with an error, and leaves the fragments they share', async () => {
+        const source = src(
+            'const f = sql.fragment`where id = ${1}`;\nsql`select nmae from users ${f}`;\nsql`select id from users ${f}`;'
+        );
+        const typer = fakeTyper(text =>
+            text.includes('nmae')
+                ? { ok: false, kind: 'semantic', message: 'column "nmae" does not exist' }
+                : ok({ id: 'number' }, ['number'])
+        );
+        const result = await run(source, typer);
+        expect(result.diagnostics?.map(d => d.messageText)).toEqual([
+            'column "nmae" does not exist'
+        ]);
+        // The fragment takes its types from the statement that types
+        expect(after(result.text)).toBe(
+            'const f = sql.fragment<[number]>`where id = ${1}`;\nsql<any, unknown[], any>`select nmae from users ${f}`;\nsql<{ id: number }, [ReturnType<typeof sql.fragment>], "many">`select id from users ${f}`;'
+        );
     });
 
     it('leaves explicit type arguments alone but still checks the statement', async () => {
@@ -298,13 +324,14 @@ describe('transform', () => {
         }));
         const result = await run(source, typer, 'by-kind');
         expect(result.diagnostics).toBeUndefined();
-        expect(result.text).toBe(`${source}\n;`);
+        const untyped = src('sql<any, unknown[], any>`select id, nmae from users`;');
+        expect(result.text).toBe(`${untyped}\n;`);
         expect(result.diagnosticDirectives).toEqual({
             unusedExpectDirectiveDiagnostics: [
                 { code: Code.Database, messageText: 'column "nmae" does not exist' }
             ],
             directives: [
-                [...Object.values(at(source, 'nmae')), source.length + 1, source.length + 2, 1, 0]
+                [...Object.values(at(source, 'nmae')), untyped.length + 1, untyped.length + 2, 1, 0]
             ]
         });
     });
@@ -318,7 +345,7 @@ describe('transform', () => {
             position: text.length + 1
         }));
         const result = await run(source, typer, 'by-kind');
-        expect(result.text).toBe(source);
+        expect(after(result.text)).toBe('sql<any, unknown[], any>`select id from users where`;');
         expect(result.diagnosticDirectives).toBeUndefined();
         expect(result.diagnostics).toHaveLength(1);
         expect(result.diagnostics?.[0]).toMatchObject({
@@ -346,10 +373,7 @@ describe('transform', () => {
             'by-kind'
         );
         expect(unavailable.diagnosticDirectives).toBeUndefined();
-        expect(unavailable.diagnostics?.map(d => d.code)).toEqual([
-            Code.NoDatabase,
-            Code.NoDatabase
-        ]);
+        expect(unavailable.diagnostics?.map(d => d.code)).toEqual([Code.NoDatabase]);
     });
 });
 
@@ -420,7 +444,8 @@ describe('SqlType', () => {
                 code: Code.Database
             }
         ]);
-        expect(result.text).toBe(source);
+        // `any`, as the row of a statement with an error, so that its uses add no errors
+        expect(after(result.text)).toBe("type S = SqlType<'post_stauts', any>;");
     });
 
     it("refuses what isn't the name of one type", async () => {
@@ -474,7 +499,9 @@ describe('SqlType', () => {
                 result.diagnostics?.map(d => d.code),
                 name
             ).toEqual([Code.SqlTypeName]);
-            expect(result.text, name).toBe(source);
+            expect(after(result.text), name).toBe(
+                `type S = SqlType<${JSON.stringify(name)}, any>;`
+            );
         }
     });
 
@@ -489,12 +516,40 @@ describe('SqlType', () => {
         }
     });
 
-    it('says why nothing is typed when there is no database', async () => {
-        const source = "import type { SqlType } from 'tssql';\ntype S = SqlType<'post_status'>;";
-        const result = await run(source, { unavailable: 'no database', code: Code.NoDatabase });
-        expect(result.diagnostics).toEqual([
-            { messageText: 'no database', ...at(source, "'post_status'"), code: Code.NoDatabase }
+    it('says why nothing is typed once, on the first SqlType or statement of the file', async () => {
+        const none = { unavailable: 'no database', code: Code.NoDatabase };
+
+        // A file of types alone
+        const types =
+            "import type { SqlType } from 'tssql';\ntype S = SqlType<'post_status'>;\ntype T = SqlType<'int8'>;";
+        const typed = await run(types, none);
+        expect(typed.diagnostics).toEqual([
+            { messageText: 'no database', ...at(types, "'post_status'"), code: Code.NoDatabase }
         ]);
+        expect(after(typed.text)).toBe(
+            "type S = SqlType<'post_status', any>;\ntype T = SqlType<'int8', any>;"
+        );
+
+        // A statement before the type takes the error, and a type before the statement does
+        const statementFirst =
+            "import { sql, type SqlType } from 'tssql';\nsql`select 1`;\ntype S = SqlType<'post_status'>;";
+        expect((await run(statementFirst, none)).diagnostics).toEqual([
+            {
+                messageText: 'no database',
+                start: statementFirst.indexOf('sql`'),
+                length: 'sql'.length,
+                code: Code.NoDatabase
+            }
+        ]);
+        const typeFirst =
+            "import { sql, type SqlType } from 'tssql';\ntype S = SqlType<'post_status'>;\nsql`select 1`;";
+        const result = await run(typeFirst, none);
+        expect(result.diagnostics).toEqual([
+            { messageText: 'no database', ...at(typeFirst, "'post_status'"), code: Code.NoDatabase }
+        ]);
+        expect(after(result.text)).toBe(
+            "type S = SqlType<'post_status', any>;\nsql<any, unknown[], any>`select 1`;"
+        );
     });
 });
 

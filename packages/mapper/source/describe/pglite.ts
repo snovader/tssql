@@ -4,12 +4,14 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { isSyntaxError, type PostgresErrorFields } from '@tssql/typer';
+import { runSchemaFile } from '@tssql/typer/pglite';
 import type { StatementError } from '../typer.ts';
 import type { Described, Describer } from './types.ts';
 
-/** A schema file that PGlite refuses, with the file's name in its message */
-export class PgliteSchemaError extends Error {}
-
+/**
+ * PGlite with the schema files run in it. Throws `SchemaError` of `@tssql/typer` for a file that
+ * Postgres refuses, which names the file, line and column.
+ */
 export async function openPglite(
     files: string[],
     root: string
@@ -26,12 +28,16 @@ export async function openPglite(
 
     for (const file of files) {
         try {
-            await serial(() => pg.exec(readFileSync(file, 'utf8')));
+            await serial(() =>
+                runSchemaFile(
+                    pg,
+                    readFileSync(file, 'utf8'),
+                    relative(root, file)
+                )
+            );
         } catch (e) {
             await pg.close().catch(() => {});
-            throw new PgliteSchemaError(
-                `${relative(root, file)}: ${(e as Error).message}`
-            );
+            throw e;
         }
     }
 

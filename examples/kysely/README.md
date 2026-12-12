@@ -161,31 +161,45 @@ A mistake in a statement is reported at its place in the `.tssql` file. Write
 `nmae` for `name` in `userByEmail`, and `tsc` prints:
 
 ```text
-src/app.ts(55,39): error TS2345: Argument of type 'Query<unknown, "many">' is not assignable to parameter of type 'Query<unknown, "one" | "zero-or-one"> & RunsOn<"pglite">'.
-  Type 'Query<unknown, "many">' is not assignable to type 'Query<unknown, "one" | "zero-or-one">'.
-    Type '"many"' is not assignable to type '"one" | "zero-or-one"'.
-src/app.ts(63,23): error TS2339: Property 'name' does not exist on type '{}'.
 src/users.tssql(8,16): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
 ```
 
-A statement with an error has the row `unknown`, and may return any number of
-rows, so what uses it fails too: here the app's `oneOrNull`, and its
-`found?.name`.
+A statement with an error has the row `any`, so what uses its row adds no
+errors: the app's `found?.name` is `any` until the mistake is fixed.
 
 A value of the wrong type is TypeScript's own error. Pass `'admin'` as a role:
 
 ```text
-src/app.ts(52,60): error TS2345: Argument of type '"admin"' is not assignable to parameter of type '"author" | "editor" | "reader"'.
+src/app.ts(48,60): error TS2345: Argument of type '"admin"' is not assignable to parameter of type '"author" | "editor" | "reader"'.
 ```
 
-A mistake in a migration is reported on each statement and each `SqlType` in the
-project, with the migration's name, since none can be typed without the schema:
+A mistake in a migration is reported once in each `.tssql` file, on its first
+statement or `SqlType`, since none can be typed without the schema. It names the
+migration, the line of the statement that Postgres refused, and Postgres'
+message:
 
 ```text
-src/posts.tssql(14,6): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+src/posts.tssql(14,6): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:5:1: relation "accounts" does not exist
+src/schema.tssql(8,28): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:5:1: relation "accounts" does not exist
+src/users.tssql(7,47): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:5:1: relation "accounts" does not exist
 ```
 
-### 6. Running
+### 6. Lint and format
+
+The repository's `yarn lint:check` and `yarn format:check` cover the example.
+oxfmt formats the `.tssql` files as TypeScript, and leaves the SQL in each
+template as it is. The type-aware lint rules see the types that the mapper gives
+the queries, since the lint scripts set `TSRS_LINT_RUN_EXTERNAL_CODE=1` for
+`tsrs-lint`. Write `ada.name + ada.created_at` as the report's author, and `tsc`
+accepts it, but oxlint knows that `created_at` is a `Date`:
+
+```text
+examples/kysely/src/app.ts:59:28: error typescript(restrict-plus-operands): Invalid operand of type 'Date' for a '+' operation.
+```
+
+The mapper's README has the settings for a project of your own.
+
+### 7. Running
 
 ```sh
 yarn start
@@ -250,7 +264,7 @@ runs with any. A `Kysely` that doesn't name its driver runs only those.
 The database type has no tables: the queries are typed in `.tssql` files, so
 Kysely's own query builder has none to know.
 
-### 7. The editor
+### 8. The editor
 
 The language server of TypeScript 7.1 runs the mapper when the editor starts it
 with `runExternalCode`. It then shows the row on hover, completes inside `${}`,
@@ -266,6 +280,5 @@ example works opened on its own as well as with the repository.
 
 - The app runs its migrations itself, each once, on a new database. A real app
   keeps track of those it ran, with a migration tool.
-- The type check only runs in `tsc`. Type-aware lint rules can't run content
-  mappers, so the repository leaves the example out of `oxlint`.
-- oxfmt doesn't format `.tssql` files.
+- oxlint doesn't lint the `.tssql` files themselves. Their type errors and SQL
+  errors show only in `tsc`.

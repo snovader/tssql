@@ -78,7 +78,9 @@ export async function runScenario(scenario: Scenario): Promise<ScenarioRun> {
                 kind: 'schema-missed-error',
                 detail: pg.message
             });
-        } else if (schema.message !== pg.message) {
+        } else if (schema.reason !== pg.reason) {
+            // Postgres places an error it finds while running a statement at the statement's
+            // start, where the static typer may place it at the name: the messages are compared
             differences.push({
                 kind: 'schema-error-message',
                 detail: `static "${schema.message}", Postgres "${pg.message}"`
