@@ -144,8 +144,8 @@ review does.
   default.
 - The mapper types statements only through the `Typer` interface in `typer.ts`,
   which imports nothing. Every typer renders types with `@tssql/typer/render`,
-  so that a statement gets the same TypeScript from each, NULL and cardinality
-  apart.
+  so that a statement gets the same TypeScript from each, apart from NULL,
+  cardinality, and the shapes of JSON built in a statement.
 - What's known of TypeScript's behavior was measured on a version of it. Name
   the version with the measurement, and the issue or pull request of
   microsoft/TypeScript where there is one. Check a claim about `tsc` or the

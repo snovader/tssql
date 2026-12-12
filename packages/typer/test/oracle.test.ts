@@ -3,6 +3,8 @@
 // must match the hand-written truth; and where a suite has seed rows, the rows a statement
 // returns must fit the static answer.
 import { beforeAll, describe, expect, it } from 'hypotes';
+import { columnType } from '../source/render.ts';
+import type { Typing } from '../source/typer.ts';
 import { suites } from './corpus/index.ts';
 import { known } from './known.ts';
 import { runSuite, short, type Outcome } from './oracle.ts';
@@ -40,6 +42,10 @@ for (const suite of suites) {
                 ) {
                     expect(o.ran, 'not run: the case needs args').toBe(true);
                 }
+                // Where the case says what its json columns render as, they do.
+                if (c.json != null) {
+                    expect(jsonColumns(o.static), `static: ${short(o.static)}`).toEqual(c.json);
+                }
                 // Where the statement's author said whether Postgres refuses it, Postgres agrees.
                 if (c.invalid != null) {
                     expect(o.postgres.kind === 'error', `postgres: ${short(o.postgres)}`).toBe(
@@ -68,4 +74,16 @@ for (const suite of suites) {
             });
         }
     });
+}
+
+/** Each json or jsonb column of a typed statement, as it renders for PGlite. */
+function jsonColumns(t: Typing): Record<string, string> | undefined {
+    if (t.kind !== 'typed') {
+        return undefined;
+    }
+    return Object.fromEntries(
+        t.columns
+            .filter(c => c.type.name === 'json' || c.type.name === 'jsonb')
+            .map(c => [c.name, columnType(c, 'pglite')])
+    );
 }

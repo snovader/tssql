@@ -21,6 +21,11 @@ export interface Case {
     syntax?: boolean;
     /** Values for the statement's parameters, to run it against the suite's seed data. */
     args?: unknown[];
+    /**
+     * The TypeScript each json column renders as for PGlite, written by hand: what the static
+     * typer is meant to work out of the statement. The seed rows check that it holds.
+     */
+    json?: Record<string, string>;
 }
 
 /** A case, its whitespace collapsed as the mapper sends statements. */

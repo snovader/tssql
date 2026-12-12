@@ -136,11 +136,16 @@ in two modes:
   names.
 
 All three render types with `@tssql/typer/render`, so a statement gets the same
-TypeScript from each, NULL and cardinality apart. Only the static typer works
-out that a statement returns one row, or at most one. Postgres says only whether
-a statement returns rows, so a statement that Postgres types returns `"many"`,
-or `"none"`. Over a database that `DATABASE_URL` names, it is always `"many"`:
-postgres.js doesn't tell a statement without rows from rows without columns.
+TypeScript from each, apart from NULL, cardinality, and the shape of JSON that
+the statement builds.
+
+- Only the static typer works out that a statement returns one row, or at most
+  one. Postgres says only whether a statement returns rows, so a statement that
+  Postgres types returns `"many"`, or `"none"`. Over a database that
+  `DATABASE_URL` names, it is always `"many"`: postgres.js doesn't tell a
+  statement without rows from rows without columns.
+- Only the static typer works out the shape of JSON that a statement builds.
+  Postgres describes such a column as json, which is `unknown`.
 
 Schema files that the static typer can't follow to the end, because a DO block
 in them may run DDL (the idempotent

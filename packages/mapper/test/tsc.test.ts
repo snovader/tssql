@@ -68,6 +68,10 @@ describe('tsc', () => {
         expect(d).toMatch(
             /createUser: \(name: string, email: string \| null\) => import\("tssql"\)\.Query<\{\s*id: number;\s*\}, "one">/
         );
+        // JSON built in the statement, as the static typer works it out
+        expect(d).toMatch(
+            /authorsWithPosts: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*posts: \{\s*id: number;\s*title: string;\s*tags: unknown\[\];\s*views: number;\s*\}\[\];\s*\}, "many">/
+        );
     });
 
     it('emits ES modules that import ./queries.js, for a build step to write', async () => {
