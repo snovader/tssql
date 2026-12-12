@@ -1,10 +1,11 @@
 // One TypeScript project's view of tssql: its options and what types its statements, which is its
 // schema files or the database DATABASE_URL names. Schema files are read by the static typer, with
-// PGlite behind it for the statements it calls invalid or can't type; the "typer" option gives
-// every statement to PGlite instead. The typers are loaded with `import()` for the first
-// statement, so that starting the mapper, answering `initialize` and opening a project with a
-// schema stay instant. A project on DATABASE_URL connects when it opens, since its configIdentity
-// is a fingerprint of the database's tables.
+// PGlite behind it for the statements it calls invalid or can't type; the "typer" option has PGlite
+// check every statement as well ("checked"), or gives every statement to PGlite instead
+// ("pglite"). The typers are loaded with `import()` for the first statement, so that starting the
+// mapper, answering `initialize` and opening a project with a schema stay instant. A project on
+// DATABASE_URL connects when it opens, since its configIdentity is a fingerprint of the
+// database's tables.
 //
 // Opening a project never throws: what goes wrong makes it Unavailable, which each statement
 // reports, and an exception here would leave TypeScript with no project for the file.
@@ -139,7 +140,12 @@ export class Project {
                 ]);
                 try {
                     return await open(() =>
-                        SchemaTyper.open(files, root, options.driver)
+                        SchemaTyper.open(
+                            files,
+                            root,
+                            options.driver,
+                            options.typer === 'checked' ? 'all' : 'failures'
+                        )
                     );
                 } catch (e) {
                     if (!(e instanceof SchemaError)) {

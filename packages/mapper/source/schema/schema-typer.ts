@@ -1,7 +1,10 @@
 // One statement's types as TypeScript, from the project's schema files: `@tssql/typer` reads the
 // files and types the statement with no database. Postgres (PGlite) is behind it, started for the
 // first statement that the static typer calls invalid or gives up on, to confirm the error or to
-// type the statement itself. A project whose statements all type never starts it.
+// type the statement itself. A project whose statements all type never starts it. With `confirm:
+// 'all'`, Postgres checks every statement too, and the static typer's answer stands where it
+// agrees.
+import { Schema } from '@tssql/typer';
 import { CheckedTyper } from '@tssql/typer/pglite';
 import { columnType, paramType } from '@tssql/typer/render';
 import type { Driver } from '../config.ts';
@@ -19,14 +22,25 @@ export class SchemaTyper implements Typer {
 
     /**
      * Reads the schema files, in order. Throws `SchemaError` of `@tssql/typer` for a file whose
-     * SQL the static typer finds invalid.
+     * SQL the static typer finds invalid. Postgres confirms the static typer's errors and
+     * give-ups, or with `'all'` every answer.
      */
     static async open(
         files: string[],
         root: string,
-        driver: Driver
+        driver: Driver,
+        confirm: 'failures' | 'all' = 'failures'
     ): Promise<SchemaTyper> {
-        const typer = await CheckedTyper.open(files, { root });
+        const schema = await Schema.load(files, { root });
+        const typer = new CheckedTyper(schema, files, {
+            root,
+            confirm,
+            // What Postgres types gets the Postgres typer's nullability
+            describer: async () => {
+                const { openDescriber } = await import('./pglite-describer.ts');
+                return openDescriber(files, root, schema.catalog.searchPath);
+            }
+        });
         for (const warning of typer.schema.warnings) {
             debug(
                 `schema: ${warning.file === undefined ? '' : `${warning.file}: `}${warning.message}`

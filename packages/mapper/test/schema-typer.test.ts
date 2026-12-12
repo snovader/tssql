@@ -166,11 +166,68 @@ describe('PGlite behind the schema-file typer', () => {
         await typer.close();
     });
 
-    it('types what the static typer gives up on, every column nullable', async () => {
+    it('types what the static typer gives up on, NULL as the PGlite typer has it', async () => {
         const typer = await SchemaTyper.open([file], dir, 'pg');
-        expect(await typer.statement('select json_array(select id from users) as ids')).toEqual({
+        const pglite = new PostgresTyper(db, 'pg');
+        const gaveUp = {
+            'select json_array(select id from users) as ids': {
+                columns: [{ name: 'ids', type: 'unknown | null' }],
+                params: []
+            },
+            // A NOT NULL column stays so
+            'select id, email from users tablesample system (50) where id = $1': {
+                columns: [
+                    { name: 'id', type: 'number' },
+                    { name: 'email', type: 'string | null' }
+                ],
+                params: ['number']
+            },
+            // A parameter that MERGE inserts or sets into a nullable column may be NULL
+            'merge into users u using (select 1 as id) s on u.id = s.id when matched then update set email = $3 when not matched then insert (name, email) values ($1, $2)':
+                { columns: [], params: ['string', 'string | null', 'string | null'] }
+        };
+        for (const [text, types] of Object.entries(gaveUp)) {
+            const result = await typer.statement(text);
+            expect(result, text).toEqual({ ok: true, ...types });
+            expect(result, text).toEqual(await pglite.statement(text));
+        }
+        expect(typer.startedPostgres).toBe(true);
+        await typer.close();
+    });
+});
+
+describe('the schema-file typer checking every statement', () => {
+    // json has no equality operator: the static typer doesn't check what DISTINCT compares
+    const missed = 'select distinct doc from things';
+
+    it('reports an error that only Postgres finds', async () => {
+        const typer = await SchemaTyper.open([file], dir, 'pg', 'all');
+        expect(await typer.statement(missed)).toEqual({
+            ok: false,
+            message: 'could not identify an equality operator for type json',
+            position: 17,
+            hint: 'Reported by Postgres (PGlite): the static typer typed the statement.'
+        });
+        await typer.close();
+        const unchecked = await SchemaTyper.open([file], dir, 'pg');
+        expect((await unchecked.statement(missed)).ok).toBe(true);
+        expect(unchecked.startedPostgres).toBe(false);
+        await unchecked.close();
+    });
+
+    it("starts Postgres for the first statement, and keeps the static typer's nullability", async () => {
+        const typer = await SchemaTyper.open([file], dir, 'pg', 'all');
+        const pglite = new PostgresTyper(db, 'pg');
+        // A CTE, which the PGlite typer doesn't follow
+        const text = 'with x as (select id from users) select id from x';
+        expect(await typer.statement(text)).toEqual({
             ok: true,
-            columns: [{ name: 'ids', type: 'unknown | null' }],
+            columns: [{ name: 'id', type: 'number' }],
+            params: []
+        });
+        expect(await pglite.statement(text)).toEqual({
+            ok: true,
+            columns: [{ name: 'id', type: 'number | null' }],
             params: []
         });
         expect(typer.startedPostgres).toBe(true);

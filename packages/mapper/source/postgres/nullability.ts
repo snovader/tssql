@@ -7,7 +7,7 @@
 // - An expression is non-null where it plainly is: a literal, count(*), exists(), coalesce() with
 //   a non-null argument, an operator over non-null operands.
 // - A parameter may be NULL where the statement handles one: an INSERT or UPDATE of a nullable
-//   column, coalesce($1, ...), `$1 is null`, `is [not] distinct from $1`.
+//   column (MERGE's included), coalesce($1, ...), `$1 is null`, `is [not] distinct from $1`.
 //
 // It errs toward nullable: what it cannot follow (a set operation, a CTE, a subquery in FROM) is nullable.
 /* oxlint-disable typescript/no-explicit-any, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-member-access, typescript/no-unsafe-return -- Postgres' parse tree is read through `node()` as untyped JSON: a node is `{ Kind: body }` with hundreds of kinds */
@@ -319,7 +319,12 @@ export async function nullability(
     const target =
         kind === 'InsertStmt' || kind === 'UpdateStmt'
             ? rels[0]?.table
-            : undefined;
+            : kind === 'MergeStmt'
+              ? await catalog.tableNamed(
+                    body.relation.relname,
+                    body.relation.schemaname
+                )
+              : undefined;
     const nullableColumn = (name: string | undefined): boolean =>
         target !== undefined &&
         name !== undefined &&
@@ -344,9 +349,32 @@ export async function nullability(
             );
         }
     }
+    // MERGE's INSERT and UPDATE actions, for their parameters; its RETURNING isn't followed
+    const merges = (
+        kind === 'MergeStmt' ? (body.mergeWhenClauses ?? []) : []
+    ) as Ast[];
+    for (const action of merges.map(w => node(w)[1])) {
+        if (action?.commandType !== 'CMD_INSERT') {
+            continue;
+        }
+        const list = (action.targetList ?? []) as Ast[];
+        const names =
+            list.length > 0
+                ? list.map(t => node(t)[1]?.name as string)
+                : (target?.columns.map(c => c.name) ?? []);
+        ((action.values ?? []) as unknown[]).forEach((item, i) => {
+            if (nullableColumn(names[i])) {
+                mark(item);
+            }
+        });
+    }
     for (const list of [
         kind === 'UpdateStmt' ? body.targetList : undefined,
-        body.onConflictClause?.targetList
+        body.onConflictClause?.targetList,
+        ...merges
+            .map(w => node(w)[1])
+            .filter(a => a?.commandType === 'CMD_UPDATE')
+            .map(a => a?.targetList)
     ]) {
         for (const t of (list ?? []) as Ast[]) {
             const r = node(t)[1];

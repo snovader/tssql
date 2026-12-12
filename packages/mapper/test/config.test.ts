@@ -25,12 +25,13 @@ describe('parseOptions', () => {
 });
 
 describe('the typer option', () => {
-    it('takes PGlite for every statement, and nothing unknown', () => {
+    it('takes PGlite checking or typing every statement, and nothing unknown', () => {
+        expect(parseOptions({ typer: 'checked' }).options.typer).toBe('checked');
         expect(parseOptions({ typer: 'pglite' }).options.typer).toBe('pglite');
         expect(parseOptions({ typer: 'postgres' }).diagnostics).toEqual([
             {
                 path: ['typer'],
-                messageText: `'typer' must be one of "static", "pglite".`,
+                messageText: `'typer' must be one of "static", "checked", "pglite".`,
                 code: 1100
             }
         ]);

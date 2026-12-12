@@ -1,7 +1,7 @@
 // The static typer with Postgres (PGlite) behind it, and the verify run over both.
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { verify, CheckedTyper } from '../source/pglite.ts';
-import { Schema, type Typing } from '../source/typer.ts';
+import { Schema, type SqlType, type Typing } from '../source/typer.ts';
 import { shopSchema } from './corpus/index.ts';
 
 const schemaSql = [
@@ -70,6 +70,28 @@ describe('CheckedTyper with a stand-in describer', () => {
         expect(starts).toBe(0);
         expect(typer.started).toBe(false);
         expect((await typer.type('select id from t')).kind).toBe('typed');
+    });
+
+    it("keeps the describer's nullability where Postgres types the statement", async () => {
+        const text: SqlType = { name: 'text', schema: 'pg_catalog', kind: 'base', category: 'S' };
+        const typer = await CheckedTyper.open(schemaSql, {
+            describer: () =>
+                Promise.resolve({
+                    type: () =>
+                        Promise.resolve<Typing>({
+                            kind: 'typed',
+                            columns: [{ name: 'name', type: text, nullable: false }],
+                            params: [{ type: text, nullable: true }],
+                            cardinality: 'many'
+                        }),
+                    close: () => Promise.resolve()
+                })
+        });
+        const got = await typer.type('select json_array(select name from t where name = $1)');
+        expect(got.kind === 'typed' && [got.columns[0]?.nullable, got.params[0]?.nullable]).toEqual(
+            [false, true]
+        );
+        await typer.close();
     });
 });
 

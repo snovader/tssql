@@ -7,15 +7,16 @@ export type Driver = 'pg' | 'postgres' | 'pglite';
 export const drivers: Driver[] = ['pg', 'postgres', 'pglite'];
 export const sqlErrors: SqlErrors[] = ['diagnostics', 'directives'];
 /** What types the statements of a project with schema files */
-export type SchemaTyping = 'static' | 'pglite';
-export const schemaTypings: SchemaTyping[] = ['static', 'pglite'];
+export type SchemaTyping = 'static' | 'checked' | 'pglite';
+export const schemaTypings: SchemaTyping[] = ['static', 'checked', 'pglite'];
 
 export interface Options {
     /** Schema files (globs, relative to tsconfig.json) that the statements are typed against, in name order */
     schema: string[] | undefined;
     /**
      * What types the statements against the schema files: the static typer, with PGlite started
-     * only for what it calls invalid or can't type, or PGlite for every statement
+     * only for what it calls invalid or can't type; the static typer with PGlite checking every
+     * statement (`checked`); or PGlite for every statement
      */
     typer: SchemaTyping;
     /** The environment variable that holds the connection string, when `schema` isn't set */

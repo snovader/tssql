@@ -170,6 +170,14 @@ export class PgliteDescriber {
         });
     }
 
+    /**
+     * Runs work on the PGlite instance between the describer's own exchanges: for a caller that
+     * reads the catalog or describes a statement its own way.
+     */
+    use<T>(work: (pg: PGlite) => Promise<T>): Promise<T> {
+        return this.#serial(() => work(this.#pg));
+    }
+
     /** The statement's types as a Typing: nullability conservative, cardinality unknown. */
     async type(sql: string): Promise<Typing> {
         const d = await this.describe(sql);
@@ -335,7 +343,8 @@ export interface CheckedOptions extends LoadOptions {
 /**
  * The static typer, with Postgres behind it: an error or give-up of the static typer is
  * confirmed by PGlite, started on first need, before it is returned. Where PGlite types the
- * statement after all, its types are returned, with every column nullable and a note.
+ * statement after all, its types are returned with a note, and with the describer's nullability:
+ * PgliteDescriber's takes every column to be nullable and no parameter.
  */
 export class CheckedTyper implements StatementTyper {
     readonly schema: Schema;
@@ -460,17 +469,7 @@ export class CheckedTyper implements StatementTyper {
                 : own.kind === 'gave-up'
                   ? `the static typer gave up: ${own.reason}`
                   : `the static typer's types differ: ${compare(sql, own, pg)?.detail ?? ''}`;
-        return {
-            ...pg,
-            columns: pg.columns.map(c => ({
-                name: c.name,
-                type: c.type,
-                nullable: true
-            })),
-            notes: [
-                `typed by Postgres (PGlite): ${why}; every column is taken to be nullable`
-            ]
-        };
+        return { ...pg, notes: [`typed by Postgres (PGlite): ${why}`] };
     }
 }
 

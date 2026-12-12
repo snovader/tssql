@@ -41,7 +41,7 @@ workspace folder. Installed elsewhere, it reports TS18124.
 | Option           | Default          | What it does                                                                                    |
 | ---------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
 | `schema`         | none             | Schema files (globs, relative to tsconfig.json) the statements are typed against, in name order |
-| `typer`          | `"static"`       | What types statements against `schema`: `"static"` or `"pglite"`, described below               |
+| `typer`          | `"static"`       | What types statements against `schema`: `"static"`, `"checked"` or `"pglite"`, described below  |
 | `databaseUrlEnv` | `"DATABASE_URL"` | The environment variable (or `.env` entry) with a connection string, when `schema` isn't set    |
 | `driver`         | `"pg"`           | The client that decodes rows: `"pg"`, `"postgres"` or `"pglite"`, which decides some types      |
 | `modules`        | `["tssql"]`      | The modules whose `sql` export is the tag                                                       |
@@ -74,18 +74,24 @@ default.
 ## Typers
 
 The mapper types statements only through the `Typer` interface in
-`source/typer.ts`, which imports nothing. Three typers implement it:
+`source/typer.ts`, which imports nothing. Three typers implement it, the first
+in two modes:
 
 - With `schema`, the schema-file typer in `source/schema/`: `@tssql/typer` reads
   the schema files and types each statement with no database. PGlite is behind
   it, loaded with the same files for the first statement that the static typer
   calls invalid or can't type. It confirms the error, which is then reported in
-  Postgres' words with its hint, or types the statement itself, with every
-  column nullable and no parameter nullable. A project whose statements all type
-  never loads PGlite, which takes about 0.7 s and 800 MB to start. A statement
-  that the static typer types is not checked by Postgres, so an error that only
-  Postgres would report is not reported. `"typer": "pglite"` checks every
-  statement.
+  Postgres' words with its hint, or types the statement itself; what can be NULL
+  in such a statement is then worked out as the Postgres typer below does. A
+  project whose statements all type never loads PGlite, which takes about 0.7 s
+  and 800 MB to start. A statement that the static typer types is not checked by
+  Postgres, so an error that only Postgres would report is not reported.
+- With `schema` and `"typer": "checked"`, the schema-file typer, with PGlite
+  loaded for the first statement and checking every statement: an error that
+  only Postgres reports is reported, and where Postgres types a statement
+  differently, its types are used. Elsewhere the static typer's answer stands,
+  nullability included. Meant for CI, where the cost of starting PGlite is paid
+  once.
 - With `schema` and `"typer": "pglite"`, the Postgres typer in
   `source/postgres/` over PGlite: Postgres checks and describes every statement,
   and the mapper works out what can be NULL from the statement, less precisely
