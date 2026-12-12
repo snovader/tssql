@@ -4,6 +4,7 @@ import { describe, expect, it } from 'hypotes';
 import { Code } from '../source/protocol.ts';
 import { report } from '../source/report.ts';
 import { transform, type TransformOptions } from '../source/transform.ts';
+import type { Cardinality } from '../source/typer.ts';
 import { fakeTyper, ok } from './helpers.ts';
 
 const src = (body: string): string => `import { sql } from "tssql";\n${body}`;
@@ -35,10 +36,10 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(typer.seen).toEqual(['select id, name from users where id = $1']);
         expect(after(result.text)).toBe(
-            'export const q = (id: number) => sql<{ id: number; name: string }, [number]>`select id, name from users where id = ${id}`;'
+            'export const q = (id: number) => sql<{ id: number; name: string }, [number], "many">`select id, name from users where id = ${id}`;'
         );
         const tagEnd = source.indexOf('sql`') + 3;
-        const inserted = '<{ id: number; name: string }, [number]>'.length;
+        const inserted = '<{ id: number; name: string }, [number], "many">'.length;
         expect(result.mappings).toEqual([
             [0, tagEnd, 0, tagEnd, 0],
             [tagEnd + inserted, source.length - tagEnd, tagEnd, source.length - tagEnd, 0]
@@ -58,9 +59,47 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(after(result.text)).toBe(
             "const pub = sql.fragment<[]>`status = 'published'`;\n" +
-                'sql<{ id: number; body: string | null } | { id: number }, [ReturnType<typeof sql.fragment>, ReturnType<typeof sql.fragment>, number]>' +
+                'sql<{ id: number; body: string | null } | { id: number }, [ReturnType<typeof sql.fragment>, ReturnType<typeof sql.fragment>, number], "many">' +
                 '`select id ${b ? sql<never, []>`, body` : sql<never, []>``} from posts where ${pub} and author_id = ${a}`;'
         );
+    });
+
+    it('writes how many rows the statement returns', async () => {
+        const source = src('sql`select count(*) as n from users`;');
+        const result = await run(
+            source,
+            fakeTyper(() => ok({ n: 'string' }, [], 'one'))
+        );
+        expect(after(result.text)).toBe(
+            'sql<{ n: string }, [], "one">`select count(*) as n from users`;'
+        );
+    });
+
+    it('takes the widest cardinality of the variants: the fewest rows and the most', async () => {
+        const source = src('sql`update t set x = 1 ${c ? sql`returning x` : sql``}`;');
+        const cases: Array<[Cardinality, Cardinality, Cardinality]> = [
+            ['one', 'one', 'one'],
+            ['one', 'zero-or-one', 'zero-or-one'],
+            ['none', 'one', 'zero-or-one'],
+            ['none', 'none', 'none'],
+            ['none', 'many', 'many'],
+            ['zero-or-one', 'many', 'many'],
+            ['one', 'many', 'many']
+        ];
+        for (const [a, b, widest] of cases) {
+            // Either variant may be either answer
+            for (const [returning, plain] of [
+                [a, b],
+                [b, a]
+            ] as const) {
+                const typer = fakeTyper(text =>
+                    ok({}, [], text.includes('returning') ? returning : plain)
+                );
+                expect((await run(source, typer)).text, `${returning} and ${plain}`).toContain(
+                    `], "${widest}">\`update`
+                );
+            }
+        }
     });
 
     it('sends a name that shadows a fragment as a value', async () => {
@@ -71,7 +110,7 @@ describe('transform', () => {
         const result = await run(source, typer);
         expect(typer.seen).toEqual(['select id from users where id = $1']);
         expect(result.text).toContain(
-            'sql<{ id: number }, [number]>`select id from users where id = ${where}`'
+            'sql<{ id: number }, [number], "many">`select id from users where id = ${where}`'
         );
     });
 
@@ -87,7 +126,7 @@ describe('transform', () => {
         ]);
         expect(after(result.text)).toBe(
             'const written = sql.fragment<[ReturnType<typeof sql.fragment>]>`exists (${sql<never, []>`select 1 from posts p where p.author_id = users.id`})`;\n' +
-                'sql<{ id: number }, [ReturnType<typeof sql.fragment>]>`select id from users where ${written}`;'
+                'sql<{ id: number }, [ReturnType<typeof sql.fragment>], "many">`select id from users where ${written}`;'
         );
     });
 
@@ -174,11 +213,12 @@ describe('transform', () => {
                     { name: 'id', type: 'number' },
                     { name: 'id', type: 'number' }
                 ],
-                params: []
+                params: [],
+                cardinality: 'many'
             }))
         );
         expect(dup.diagnostics?.[0]?.messageText).toMatch(/'id' appears more than once/);
-        expect(dup.text).toMatch(/sql<\{ id: number \}, \[\]>/);
+        expect(dup.text).toMatch(/sql<\{ id: number \}, \[\], "many">/);
     });
 
     it('says why nothing is typed when there is no database', async () => {

@@ -1,8 +1,10 @@
 // node-postgres: a query as a `QueryConfig` with a `name`, which makes pg
 // prepare it on the server once per connection. The name is a hash of the
-// text, so that a name never stands for two statements.
+// text, so that a name never stands for two statements. `one`, `oneOrNull`
+// and `none` take only a query whose type allows them, and check the rows.
 
 import { createHash } from 'node:crypto';
+import { atMostOne, exactlyOne, noRows } from './cardinality.ts';
 import type { Query } from './index.ts';
 
 export interface QueryConfig {
@@ -32,6 +34,39 @@ export async function run<Row>(
 ): Promise<Row[]> {
     const result = await client.query(prepared(query));
     return result.rows as Row[];
+}
+
+/**
+ * Runs a query that returns exactly one row, and returns the row. Throws
+ * `CardinalityError` for any other number of rows.
+ */
+export async function one<Row>(
+    client: Queryable,
+    query: Query<Row, 'one'>
+): Promise<Row> {
+    return exactlyOne(await run(client, query), query.text);
+}
+
+/**
+ * Runs a query that returns at most one row, and returns the row, or null.
+ * Throws `CardinalityError` for more rows.
+ */
+export async function oneOrNull<Row>(
+    client: Queryable,
+    query: Query<Row, 'one' | 'zero-or-one'>
+): Promise<Row | null> {
+    return atMostOne(await run(client, query), query.text);
+}
+
+/**
+ * Runs a query that returns no rows, such as an UPDATE without RETURNING.
+ * Throws `CardinalityError` for rows.
+ */
+export async function none(
+    client: Queryable,
+    query: Query<unknown, 'none'>
+): Promise<void> {
+    noRows(await run(client, query), query.text);
 }
 
 /**
