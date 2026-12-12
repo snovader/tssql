@@ -177,6 +177,16 @@ const groups: Array<{
     },
     {
         kind: 'gave-up',
+        why: "not typed statically: a write that a rule rewrites, whose actions aren't followed",
+        statements: [
+            'insert into redirected (name) values ($1) returning id, name',
+            'delete from muted where id = $1 returning id',
+            'insert into logged (id, name) values ($1, $2) on conflict (id) do nothing returning id',
+            'with l as (insert into logged (name) values ($1) returning id) select id from l'
+        ]
+    },
+    {
+        kind: 'gave-up',
         why: 'not typed statically: TABLESAMPLE',
         statements: [
             'select visit_id, staff_id from visits tablesample system (100) repeatable (1) where staff_id is not null',

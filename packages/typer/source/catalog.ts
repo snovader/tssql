@@ -169,6 +169,31 @@ export interface ForeignKey {
     refColumns: string[];
 }
 
+/** A write that triggers and rules are defined on. */
+export type WriteEvent = 'insert' | 'update' | 'delete';
+
+/** A trigger, as far as it can change which rows a write returns, or what they hold. */
+export interface Trigger {
+    name: string;
+    /** FOR EACH ROW: Postgres clones such a trigger into a partitioned table's partitions. */
+    row: boolean;
+    /** The writes it runs before, row by row, where it may skip the row or change it. */
+    before: WriteEvent[];
+    /** Not DISABLEd. A trigger enabled for REPLICA only counts, since a session can be one. */
+    enabled: boolean;
+    /** Postgres' clone of the partitioned table's trigger of the same name. */
+    clone?: true;
+}
+
+/** A rule, which may rewrite a write into other statements. */
+export interface Rule {
+    name: string;
+    event: WriteEvent;
+    /** DO INSTEAD, rather than DO ALSO. */
+    instead: boolean;
+    enabled: boolean;
+}
+
 export interface Relation {
     schema: string;
     name: string;
@@ -190,6 +215,10 @@ export interface Relation {
     partition?: boolean;
     /** A view's query, and the search_path it was created under, to see what it depends on. */
     definition?: { query: unknown; aliases: string[]; searchPath: string[] };
+    /** Its triggers, with those Postgres cloned into it from its partitioned table. */
+    triggers?: Trigger[];
+    /** Its rules on INSERT, UPDATE and DELETE. */
+    rules?: Rule[];
 }
 
 export interface Warning {
