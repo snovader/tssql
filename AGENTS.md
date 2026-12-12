@@ -333,6 +333,9 @@ review does.
 - Run the checks from the repository's root: `yarn format:check`,
   `yarn lint:check`, `yarn typecheck`, and `yarn test`, or `yarn check` for all
   four. `.github/workflows/ci.yml` runs the same checks in CI.
+- Lint through `yarn lint:check` and `yarn lint:write`, which set
+  `TSRS_LINT_RUN_EXTERNAL_CODE=1`. `oxlint` run on its own stops at
+  `examples/kysely/tsconfig.json` with a `tsconfig-error`, and exits with 1.
 - `yarn typecheck` runs tsrs, the Rust port of tsc, over the one project of the
   root's `tsconfig.json`. The mapper's tests run both it and the pinned `tsc`.
 - `yarn test` runs every package's tests, the typer's corpus included. Run one

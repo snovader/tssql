@@ -58,6 +58,8 @@ checked with oxfmt 0.82.0, oxlint 1.97.0 and tsrs 7.1.0-rc.3.
 Tell oxfmt that `.tssql` files are TypeScript, in its configuration:
 
 ```ts
+import { defineConfig } from 'oxfmt';
+
 export default defineConfig({
     associations: [{ files: ['**/*.tssql'], language: 'typescript' }]
 });
@@ -85,6 +87,10 @@ oxlint passes `tsrs-lint` no flags of its own, so `tsrs-lint` takes
 ```sh
 TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --type-aware
 ```
+
+Set it wherever oxlint runs: in the script that lints, and in CI. Run without
+it, oxlint prints that error alone and exits with 1. An editor's oxlint needs
+the variable in its environment too, which wasn't checked.
 
 As with `tsc --runExternalCode`, this runs the mapper from `node_modules`. The
 rules in `.ts` files then see the types that the mapper gives the `.tssql` files
