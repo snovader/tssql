@@ -3,6 +3,13 @@
 // never loads PGlite.
 export { SchemaError } from './ddl.ts';
 export {
+    columnType,
+    type Driver,
+    inputType,
+    outputType,
+    paramType
+} from './render.ts';
+export {
     type Cardinality,
     type ColumnType,
     type Failed,

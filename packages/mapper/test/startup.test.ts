@@ -1,7 +1,10 @@
 // TypeScript gives a content mapper 5 seconds from its start to answer
 // `initialize` (10 from 7.2), and an up-to-date check opens every project
 // without typing a statement. So the process starts without PGlite, a database
-// client or the SQL parser, and loads them for the first statement.
+// client or the SQL parser, and loads the parser for the first statement.
+// PGlite is loaded for the first statement that the static typer calls invalid
+// or can't type, and not at all for a project without one, unless the project
+// has it check every statement ("typer": "checked").
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -53,7 +56,7 @@ describe('starting the mapper', () => {
         expect(elapsed).toBeLessThan(2000);
     });
 
-    it('loads PGlite and the SQL parser for the first statement, not before', async () => {
+    it('loads the SQL parser for the first statement, not before, and PGlite not at all', async () => {
         const { handlers } = await import('../source/server.ts');
         const mapper = handlers();
         mapper.initialize({ positionEncodings: ['utf-16'] });
@@ -70,7 +73,50 @@ describe('starting the mapper', () => {
             content: readFileSync(fileName, 'utf8'),
             projectHandle: 'basic'
         });
-        expect(loaded()).toEqual(['@electric-sql/pglite', 'libpg-query']);
+        expect(loaded()).toEqual(['libpg-query']);
         await mapper.closeProject({ projectHandle: 'basic' });
+    });
+
+    it('loads PGlite for a statement that the static typer calls invalid', async () => {
+        const { handlers } = await import('../source/server.ts');
+        const mapper = handlers();
+        mapper.initialize({ positionEncodings: ['utf-16'] });
+        await mapper.openProject({
+            configFileName: join(fixtures, 'sql-errors', 'tsconfig.json'),
+            projectHandle: 'sql-errors',
+            options: { schema: '../basic/schema.sql' },
+            compilerOptions: {}
+        });
+        expect(loaded()).toEqual(['libpg-query']);
+        const fileName = join(fixtures, 'sql-errors', 'src', 'bad.tssql');
+        await mapper.transform({
+            fileName,
+            content: readFileSync(fileName, 'utf8'),
+            projectHandle: 'sql-errors'
+        });
+        expect(loaded()).toEqual(['@electric-sql/pglite', 'libpg-query']);
+        await mapper.closeProject({ projectHandle: 'sql-errors' });
+    });
+
+    it('loads PGlite for the first statement with "typer": "checked"', async () => {
+        const { handlers } = await import('../source/server.ts');
+        const mapper = handlers();
+        mapper.initialize({ positionEncodings: ['utf-16'] });
+        await mapper.openProject({
+            configFileName: join(fixtures, 'basic', 'tsconfig.json'),
+            projectHandle: 'checked',
+            options: { schema: 'schema.sql', typer: 'checked' },
+            compilerOptions: {}
+        });
+        // What the tests above loaded stays loaded: only what is asked for from here counts
+        resolved.clear();
+        const fileName = join(fixtures, 'basic', 'src', 'queries.tssql');
+        await mapper.transform({
+            fileName,
+            content: readFileSync(fileName, 'utf8'),
+            projectHandle: 'checked'
+        });
+        expect(loaded()).toContain('@electric-sql/pglite');
+        await mapper.closeProject({ projectHandle: 'checked' });
     });
 });

@@ -1,8 +1,11 @@
-// One TypeScript project's view of tssql: its options and what types its statements, which is
-// PGlite loaded with its schema files or the database DATABASE_URL names. PGlite and the typer are
-// loaded with `import()` for the first statement, so that starting the mapper, answering
-// `initialize` and opening a project with a schema stay instant. A project on DATABASE_URL
-// connects when it opens, since its configIdentity is a fingerprint of the database's tables.
+// One TypeScript project's view of tssql: its options and what types its statements, which is its
+// schema files or the database DATABASE_URL names. Schema files are read by the static typer, with
+// PGlite behind it for the statements it calls invalid or can't type; the "typer" option has PGlite
+// check every statement as well ("checked"), or gives every statement to PGlite instead
+// ("pglite"). The typers are loaded with `import()` for the first statement, so that starting the
+// mapper, answering `initialize` and opening a project with a schema stay instant. A project on
+// DATABASE_URL connects when it opens, since its configIdentity is a fingerprint of the
+// database's tables.
 //
 // Opening a project never throws: what goes wrong makes it Unavailable, which each statement
 // reports, and an exception here would leave TypeScript with no project for the file.
@@ -23,7 +26,7 @@ import { transform, type Unavailable } from './transform.ts';
 import type { Typer } from './typer.ts';
 
 /** Bumped when the mapper's output changes, so incremental builds type the files again. */
-const VERSION = 1;
+const VERSION = 2;
 
 const fingerprintSql = `
   select md5(coalesce(string_agg(x, ',' order by x), '')) as fingerprint from (
@@ -106,30 +109,63 @@ export class Project {
                     };
                 }
             }
-            // PGlite starts on the first statement, not here: an up-to-date check opens the project
-            // too. Once the project is closed, it doesn't start at all.
-            let describer: Promise<Describer> | undefined;
+            // The schema is read on the first statement, not here: an up-to-date check opens the
+            // project too. Once the project is closed, nothing starts at all.
             let closed = false;
-            const start = (): Promise<Describer> => {
+            const opened: Array<{ close(): Promise<void> }> = [];
+            const open = async <T extends { close(): Promise<void> }>(
+                start: () => Promise<T>
+            ): Promise<T> => {
                 if (closed) {
-                    return Promise.reject(
-                        new Error('tssql closed this project.')
-                    );
+                    throw new Error('tssql closed this project.');
                 }
-                describer ??= import('./describe/pglite.ts').then(m =>
-                    m.openPglite(files, root)
-                );
-                return describer;
+                const started = await start();
+                opened.push(started);
+                return started;
             };
-            const typer = memo(async () =>
-                postgresTyper(await start(), options.driver)
-            );
+            const pglite = async (): Promise<Typer> => {
+                const { openPglite } = await import('./describe/pglite.ts');
+                return postgresTyper(
+                    await open(() => openPglite(files, root)),
+                    options.driver
+                );
+            };
+            const load = async (): Promise<Typer> => {
+                if (options.typer === 'pglite') {
+                    return pglite();
+                }
+                const [{ SchemaTyper }, { SchemaError }] = await Promise.all([
+                    import('./schema/schema-typer.ts'),
+                    import('@tssql/typer')
+                ]);
+                try {
+                    return await open(() =>
+                        SchemaTyper.open(
+                            files,
+                            root,
+                            options.driver,
+                            options.typer === 'checked' ? 'all' : 'failures'
+                        )
+                    );
+                } catch (e) {
+                    if (!(e instanceof SchemaError)) {
+                        throw e;
+                    }
+                    // Like a statement's error, a schema file's is Postgres' to confirm: it
+                    // reports the error in its own words, or types the statements itself where
+                    // it takes the files after all
+                    debug(`schema: the static typer refused it: ${e.message}`);
+                    return pglite();
+                }
+            };
+            let loading: Promise<Typer> | undefined;
             const source: Source = {
-                typer,
+                typer: () => (loading ??= load()),
                 close: async () => {
                     closed = true;
-                    const opened = await describer?.catch(() => undefined);
-                    await opened?.close();
+                    // What is starting finishes first, so that it is there to close
+                    await loading?.catch(() => undefined);
+                    await Promise.all(opened.map(o => o.close()));
                 }
             };
             return {
@@ -276,9 +312,4 @@ function schemaFiles(
         }
     });
     return files;
-}
-
-function memo<T>(fn: () => Promise<T>): () => Promise<T> {
-    let value: Promise<T> | undefined;
-    return () => (value ??= fn());
 }

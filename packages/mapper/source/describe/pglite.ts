@@ -34,7 +34,7 @@ export async function openPglite(
     }
 
     return {
-        describe: text => serial(() => describe(pg, text)),
+        describe: text => serial(() => describeStatement(pg, text)),
         query: (text, values = []) =>
             serial(async () => (await pg.query(text, values)).rows),
         close: () => serial(() => pg.close())
@@ -42,7 +42,7 @@ export async function openPglite(
 }
 
 /** Parse, Describe and Sync, written out: PGlite's own `describeQuery` drops the columns' tables. */
-async function describe(
+export async function describeStatement(
     pg: PGlite,
     text: string
 ): Promise<Described | StatementError> {

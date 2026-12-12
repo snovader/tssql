@@ -5,25 +5,7 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
-"@electric-sql/pglite-socket@npm:0.2.14":
-  version: 0.2.14
-  resolution: "@electric-sql/pglite-socket@npm:0.2.14"
-  peerDependencies:
-    "@electric-sql/pglite": 0.5.11
-    "@electric-sql/pglite-age": 0.0.12
-    "@electric-sql/pglite-pg_hashids": 0.0.12
-    "@electric-sql/pglite-pg_ivm": 0.0.12
-    "@electric-sql/pglite-pg_textsearch": 0.0.13
-    "@electric-sql/pglite-pg_uuidv7": 0.0.12
-    "@electric-sql/pglite-pgtap": 0.0.12
-    "@electric-sql/pglite-pgvector": 0.0.12
-  bin:
-    pglite-server: dist/scripts/server.js
-  checksum: 10c0/5ccf5e31cd096c70391494e096d68b38f044b8a6d65edf9e88b84f277402efbacff9570bd9a2e8455fddc19b072cb1663a53ee5d9033cd8bb5b777f66479a188
-  languageName: node
-  linkType: hard
-
-"@electric-sql/pglite-socket@npm:^0.3.3":
+"@electric-sql/pglite-socket@npm:0.3.3, @electric-sql/pglite-socket@npm:^0.3.3":
   version: 0.3.3
   resolution: "@electric-sql/pglite-socket@npm:0.3.3"
   peerDependencies:
@@ -38,13 +20,6 @@ __metadata:
   bin:
     pglite-server: dist/scripts/server.js
   checksum: 10c0/76ba8df7a076e2239b712d9f1d65a16d849fb1793794a5c974b4596bd6f40d8890325a10d84258c874aacc729d9411d32332a83e957880665864504e16d39ecb
-  languageName: node
-  linkType: hard
-
-"@electric-sql/pglite@npm:0.5.11":
-  version: 0.5.11
-  resolution: "@electric-sql/pglite@npm:0.5.11"
-  checksum: 10c0/e865146c503cbe9fac4e6ee53f0f75df683aeaaa68743358bd9e7b12372b183d0a23eb51d4189c59499db8ab320fb1ac4b5baf1addb95a757af79add24aa74e0
   languageName: node
   linkType: hard
 
@@ -1157,9 +1132,10 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tssql/mapper@workspace:packages/mapper"
   dependencies:
-    "@electric-sql/pglite": "npm:0.5.11"
-    "@electric-sql/pglite-socket": "npm:0.2.14"
-    libpg-query: "npm:18.1.5"
+    "@electric-sql/pglite": "npm:0.6.3"
+    "@electric-sql/pglite-socket": "npm:0.3.3"
+    "@tssql/typer": "workspace:*"
+    libpg-query: "npm:18.3.0"
     oxc-parser: "npm:0.155.0"
     postgres: "npm:3.4.9"
     tssql: "workspace:*"
@@ -1167,7 +1143,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@tssql/typer@workspace:packages/typer":
+"@tssql/typer@workspace:*, @tssql/typer@workspace:packages/typer":
   version: 0.0.0-use.local
   resolution: "@tssql/typer@workspace:packages/typer"
   dependencies:
@@ -1629,15 +1605,6 @@ __metadata:
   version: 0.29.9
   resolution: "kysely@npm:0.29.9"
   checksum: 10c0/e8b3893bddf7035bb7db8b4e31f15cd1870551f525b4f69791e13ffc481e6f062cdb2f18c9c857da08f09277b62168a77e2d8b0f8e4388242adb4d1b88eae7ba
-  languageName: node
-  linkType: hard
-
-"libpg-query@npm:18.1.5":
-  version: 18.1.5
-  resolution: "libpg-query@npm:18.1.5"
-  dependencies:
-    "@pgsql/types": "npm:^18.0.0"
-  checksum: 10c0/57d07899bd04ac6cf5cacd093212f904c7ee3d54cd53365714918b626c792494311868dfb637363c0c72dbca7d174637bc8844d7ea7fab383ddb6b1f68ed5752
   languageName: node
   linkType: hard
 
@@ -2506,7 +2473,7 @@ __metadata:
     pg: "npm:^8.23.1"
     postgres: "npm:^4.3.0"
     rolldown: "npm:^1.5.0"
-    typescript: "npm:^7.1.1-rc"
+    typescript: "npm:7.1.1-rc"
     vite: "npm:^8.4.2"
   peerDependencies:
     kysely: ">=0.27"
@@ -2534,7 +2501,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"typescript@npm:7.1.1-rc, typescript@npm:^7.1.1-rc":
+"typescript@npm:7.1.1-rc":
   version: 7.1.1-rc
   resolution: "typescript@npm:7.1.1-rc"
   dependencies:
@@ -2608,7 +2575,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"typescript@patch:typescript@npm%3A7.1.1-rc#optional!builtin<compat/typescript>, typescript@patch:typescript@npm%3A^7.1.1-rc#optional!builtin<compat/typescript>":
+"typescript@patch:typescript@npm%3A7.1.1-rc#optional!builtin<compat/typescript>":
   version: 7.1.1-rc
   resolution: "typescript@patch:typescript@npm%3A7.1.1-rc#optional!builtin<compat/typescript>::version=7.1.1-rc&hash=3bafbf"
   dependencies:

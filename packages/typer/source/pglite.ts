@@ -25,7 +25,7 @@ export type Description =
           params: SqlType[];
           returnsRows: boolean;
       }
-    | { kind: 'error'; message: string; position?: number };
+    | { kind: 'error'; message: string; position?: number; hint?: string };
 
 interface PgTypeRow {
     oid: number;
@@ -131,7 +131,7 @@ export class PgliteDescriber {
                 }
             );
             const error = messages.find(m => m.name === 'error') as
-                | { message: string; position?: string }
+                | { message: string; position?: string; hint?: string }
                 | undefined;
             if (error !== undefined) {
                 return {
@@ -139,7 +139,8 @@ export class PgliteDescriber {
                     message: error.message,
                     ...(error.position !== undefined && {
                         position: Number(error.position)
-                    })
+                    }),
+                    ...(error.hint !== undefined && { hint: error.hint })
                 };
             }
             const params =
@@ -167,6 +168,14 @@ export class PgliteDescriber {
                 returnsRows: rows !== undefined
             };
         });
+    }
+
+    /**
+     * Runs work on the PGlite instance between the describer's own exchanges: for a caller that
+     * reads the catalog or describes a statement its own way.
+     */
+    use<T>(work: (pg: PGlite) => Promise<T>): Promise<T> {
+        return this.#serial(() => work(this.#pg));
     }
 
     /** The statement's types as a Typing: nullability conservative, cardinality unknown. */
@@ -357,7 +366,8 @@ export interface CheckedOptions extends LoadOptions {
 /**
  * The static typer, with Postgres behind it: an error or give-up of the static typer is
  * confirmed by PGlite, started on first need, before it is returned. Where PGlite types the
- * statement after all, its types are returned, with every column nullable and a note.
+ * statement after all, its types are returned with a note, and with the describer's nullability:
+ * PgliteDescriber's takes every column to be nullable and no parameter.
  */
 export class CheckedTyper implements StatementTyper {
     readonly schema: Schema;
@@ -365,6 +375,7 @@ export class CheckedTyper implements StatementTyper {
     #describer: Promise<Pick<PgliteDescriber, 'type' | 'close'>> | undefined;
     readonly #cache = new Map<string, Promise<Typing>>();
     readonly #confirmAll: boolean;
+    #closed = false;
 
     constructor(
         schema: Schema,
@@ -417,7 +428,12 @@ export class CheckedTyper implements StatementTyper {
         return structuredClone(await cached);
     }
 
+    /**
+     * Closes PGlite if it was started, and keeps it from starting: a statement that needs
+     * Postgres from here on is rejected, while one the static typer types is still answered.
+     */
     async close(): Promise<void> {
+        this.#closed = true;
         const describer = this.#describer;
         this.#describer = undefined;
         if (describer !== undefined) {
@@ -430,6 +446,12 @@ export class CheckedTyper implements StatementTyper {
         const own = this.schema.type(sql);
         if (own.kind === 'typed' && !this.#confirmAll) {
             return own;
+        }
+        if (this.#closed) {
+            // Nothing would close a PGlite started now.
+            throw new Error(
+                'the typer is closed: Postgres (PGlite) is not started for this statement'
+            );
         }
         this.#describer ??= this.#start();
         let describer: Pick<PgliteDescriber, 'type' | 'close'>;
@@ -470,17 +492,7 @@ export class CheckedTyper implements StatementTyper {
                 : own.kind === 'gave-up'
                   ? `the static typer gave up: ${own.reason}`
                   : `the static typer's types differ: ${compare(sql, own, pg)?.detail ?? ''}`;
-        return {
-            ...pg,
-            columns: pg.columns.map(c => ({
-                name: c.name,
-                type: c.type,
-                nullable: true
-            })),
-            notes: [
-                `typed by Postgres (PGlite): ${why}; every column is taken to be nullable`
-            ]
-        };
+        return { ...pg, notes: [`typed by Postgres (PGlite): ${why}`] };
     }
 }
 

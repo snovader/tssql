@@ -6,10 +6,19 @@ import type { SqlErrors } from './report.ts';
 export type Driver = 'pg' | 'postgres' | 'pglite';
 export const drivers: Driver[] = ['pg', 'postgres', 'pglite'];
 export const sqlErrors: SqlErrors[] = ['directives', 'diagnostics'];
+/** What types the statements of a project with schema files */
+export type SchemaTyping = 'static' | 'checked' | 'pglite';
+export const schemaTypings: SchemaTyping[] = ['static', 'checked', 'pglite'];
 
 export interface Options {
-    /** Schema files (globs, relative to tsconfig.json) loaded into PGlite, in name order */
+    /** Schema files (globs, relative to tsconfig.json) that the statements are typed against, in name order */
     schema: string[] | undefined;
+    /**
+     * What types the statements against the schema files: the static typer, with PGlite started
+     * only for what it calls invalid or can't type; the static typer with PGlite checking every
+     * statement (`checked`); or PGlite for every statement
+     */
+    typer: SchemaTyping;
     /** The environment variable that holds the connection string, when `schema` isn't set */
     databaseUrlEnv: string;
     /** Which client decodes the rows, which decides their types: an int8 is a string in pg */
@@ -24,6 +33,7 @@ export interface Options {
 
 const known = [
     'schema',
+    'typer',
     'databaseUrlEnv',
     'driver',
     'modules',
@@ -110,6 +120,15 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
         }
     }
 
+    let typer: SchemaTyping = 'static';
+    if (input.typer !== undefined) {
+        if (isOneOf(schemaTypings, input.typer)) {
+            typer = input.typer;
+        } else {
+            bad(['typer'], `'typer' must be one of ${quoted(schemaTypings)}.`);
+        }
+    }
+
     let errors: SqlErrors = 'directives';
     if (input.sqlErrors !== undefined) {
         if (isOneOf(sqlErrors, input.sqlErrors)) {
@@ -125,6 +144,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     return {
         options: {
             schema,
+            typer,
             databaseUrlEnv,
             driver,
             modules,

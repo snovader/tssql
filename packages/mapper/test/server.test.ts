@@ -114,4 +114,74 @@ describe('the server', () => {
             messageText: 'tssql closed this project.'
         });
     });
+
+    it("doesn't start PGlite for an invalid statement once the project is closed", async () => {
+        const { project } = await Project.open({
+            configFileName: join(fixtures, 'basic', 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        // The static typer is loaded, and PGlite isn't yet
+        const typed = await project.transform(content);
+        expect(typed.diagnostics).toBeUndefined();
+        expect(typed.diagnosticDirectives).toBeUndefined();
+        await project.close();
+        // The server answers a transform that rejects with an error for the file
+        await expect(
+            project.transform(
+                'import { sql } from "tssql";\nexport const q = () => sql`select nmae from users`;'
+            )
+        ).rejects.toThrow(/the typer is closed/);
+    });
+
+    it("reports a schema file's syntax error in Postgres' words, for either typer", async () => {
+        const dir = projectDir({
+            'schema.sql': 'create table t (id int);\ncreate tabel u (id int);'
+        });
+        for (const typer of ['static', 'pglite']) {
+            const { project } = await Project.open({
+                configFileName: join(dir, 'tsconfig.json'),
+                projectHandle: 'p',
+                options: { schema: 'schema.sql', typer },
+                compilerOptions: {}
+            });
+            const result = await project.transform(content);
+            expect(
+                result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0],
+                typer
+            ).toMatchObject({
+                code: Code.Unavailable,
+                messageText: 'schema.sql: syntax error at or near "tabel"'
+            });
+            await project.close();
+        }
+    });
+
+    it('says that Postgres refuses the schema files when a statement needs it', async () => {
+        // The static typer takes a type it doesn't know for the extension's, and PGlite doesn't
+        // have the extension
+        const schema = readFileSync(join(fixtures, 'basic', 'schema.sql'), 'utf8');
+        const dir = projectDir({
+            'schema.sql': `${schema}\ncreate extension nope;\ncreate table u (id nope);`
+        });
+        const { project } = await Project.open({
+            configFileName: join(dir, 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        const typed = await project.transform(content);
+        expect(typed.diagnostics).toBeUndefined();
+        expect(typed.diagnosticDirectives).toBeUndefined();
+        const bad = await project.transform(
+            'import { sql } from "tssql";\nexport const q = () => sql`select nmae from users`;'
+        );
+        expect(
+            bad.diagnosticDirectives?.unusedExpectDirectiveDiagnostics.map(d => d.messageText)
+        ).toEqual([
+            'column "nmae" does not exist. Not confirmed by Postgres (PGlite), which refused the schema files: schema.sql: extension "nope" is not available.'
+        ]);
+        await project.close();
+    });
 });

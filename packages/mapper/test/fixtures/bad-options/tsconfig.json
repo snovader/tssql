@@ -8,6 +8,7 @@
                     "../basic/schema.sql",
                     "missing/*.sql"
                 ],
+                "typer": "postgres",
                 "driver": "mysql",
                 "sqlErrors": "loud",
                 "colour": "blue"

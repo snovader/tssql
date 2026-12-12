@@ -1,7 +1,7 @@
 // The static typer with Postgres (PGlite) behind it, and the verify run over both.
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { verify, CheckedTyper } from '../source/pglite.ts';
-import { Schema, type Typing } from '../source/typer.ts';
+import { Schema, type SqlType, type Typing } from '../source/typer.ts';
 import { shopSchema } from './corpus/index.ts';
 
 const schemaSql = [
@@ -61,6 +61,38 @@ describe('CheckedTyper with a stand-in describer', () => {
         await typer.close();
         expect(typer.started).toBe(false);
     });
+
+    it('does not start Postgres once it is closed, and still gives the static answers', async () => {
+        starts = 0;
+        const typer = await CheckedTyper.open(schemaSql, { describer });
+        await typer.close();
+        await expect(typer.type('select nope from t')).rejects.toThrow(/the typer is closed/u);
+        expect(starts).toBe(0);
+        expect(typer.started).toBe(false);
+        expect((await typer.type('select id from t')).kind).toBe('typed');
+    });
+
+    it("keeps the describer's nullability where Postgres types the statement", async () => {
+        const text: SqlType = { name: 'text', schema: 'pg_catalog', kind: 'base', category: 'S' };
+        const typer = await CheckedTyper.open(schemaSql, {
+            describer: () =>
+                Promise.resolve({
+                    type: () =>
+                        Promise.resolve<Typing>({
+                            kind: 'typed',
+                            columns: [{ name: 'name', type: text, nullable: false }],
+                            params: [{ type: text, nullable: true }],
+                            cardinality: 'many'
+                        }),
+                    close: () => Promise.resolve()
+                })
+        });
+        const got = await typer.type('select json_array(select name from t where name = $1)');
+        expect(got.kind === 'typed' && [got.columns[0]?.nullable, got.params[0]?.nullable]).toEqual(
+            [false, true]
+        );
+        await typer.close();
+    });
 });
 
 describe('CheckedTyper over PGlite', () => {
@@ -72,11 +104,12 @@ describe('CheckedTyper over PGlite', () => {
         await typer.close();
     });
 
-    it('returns a confirmed error with Postgres’ message and position', async () => {
+    it('returns a confirmed error with Postgres’ message, position and hint', async () => {
         expect(await typer.type('select nope from orders')).toEqual({
             kind: 'error',
             message: 'column "nope" does not exist',
-            position: 8
+            position: 8,
+            hint: 'Perhaps you meant to reference the column "orders.note".'
         });
     });
 

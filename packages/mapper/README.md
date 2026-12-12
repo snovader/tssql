@@ -38,14 +38,15 @@ workspace folder. Installed elsewhere, it reports TS18124.
 
 ## Options
 
-| Option           | Default          | What it does                                                                                  |
-| ---------------- | ---------------- | --------------------------------------------------------------------------------------------- |
-| `schema`         | none             | Schema files (globs, relative to tsconfig.json) loaded into PGlite, in name order             |
-| `databaseUrlEnv` | `"DATABASE_URL"` | The environment variable (or `.env` entry) with a connection string, when `schema` isn't set  |
-| `driver`         | `"pg"`           | The client that decodes rows: `"pg"`, `"postgres"` or `"pglite"`, which decides some types    |
-| `modules`        | `["tssql"]`      | The modules whose `sql` export is the tag                                                     |
-| `maxVariants`    | `64`             | How many combinations of optional fragments one statement may have                            |
-| `sqlErrors`      | `"directives"`   | How a statement's errors reach TypeScript: `"directives"` or `"diagnostics"`, described below |
+| Option           | Default          | What it does                                                                                    |
+| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------- |
+| `schema`         | none             | Schema files (globs, relative to tsconfig.json) the statements are typed against, in name order |
+| `typer`          | `"static"`       | What types statements against `schema`: `"static"`, `"checked"` or `"pglite"`, described below  |
+| `databaseUrlEnv` | `"DATABASE_URL"` | The environment variable (or `.env` entry) with a connection string, when `schema` isn't set    |
+| `driver`         | `"pg"`           | The client that decodes rows: `"pg"`, `"postgres"` or `"pglite"`, which decides some types      |
+| `modules`        | `["tssql"]`      | The modules whose `sql` export is the tag                                                       |
+| `maxVariants`    | `64`             | How many combinations of optional fragments one statement may have                              |
+| `sqlErrors`      | `"directives"`   | How a statement's errors reach TypeScript: `"directives"` or `"diagnostics"`, described below   |
 
 ## SQL errors and type errors
 
@@ -81,8 +82,36 @@ repository has the measurements behind the default.
 ## Typers
 
 The mapper types statements only through the `Typer` interface in
-`source/typer.ts`, which imports nothing. The Postgres typer in
-`source/postgres/` implements it over PGlite or a running database. The mapper
-answers `initialize` at once: PGlite and the SQL parser load with the first
-statement. A project on `DATABASE_URL` connects when it opens, to fingerprint
-the database's tables for TypeScript's incremental builds.
+`source/typer.ts`, which imports nothing. Three typers implement it, the first
+in two modes:
+
+- With `schema`, the schema-file typer in `source/schema/`: `@tssql/typer` reads
+  the schema files and types each statement with no database. PGlite is behind
+  it, loaded with the same files for the first statement that the static typer
+  calls invalid or can't type. It confirms the error, which is then reported in
+  Postgres' words with its hint, or types the statement itself; what can be NULL
+  in such a statement is then worked out as the Postgres typer below does. A
+  project whose statements all type never loads PGlite, which takes about 0.7 s
+  and 800 MB to start. A statement that the static typer types is not checked by
+  Postgres, so an error that only Postgres would report is not reported.
+- With `schema` and `"typer": "checked"`, the schema-file typer, with PGlite
+  loaded for the first statement and checking every statement: an error that
+  only Postgres reports is reported, and where Postgres types a statement
+  differently, its types are used. Elsewhere the static typer's answer stands,
+  nullability included. Meant for CI, where the cost of starting PGlite is paid
+  once.
+- With `schema` and `"typer": "pglite"`, the Postgres typer in
+  `source/postgres/` over PGlite: Postgres checks and describes every statement,
+  and the mapper works out what can be NULL from the statement, less precisely
+  than the static typer does. A schema file that the static typer refuses is
+  typed this way too.
+- Without `schema`, the Postgres typer over the database that `DATABASE_URL`
+  names.
+
+All three render types with `@tssql/typer/render`, so a statement gets the same
+TypeScript from each, NULL apart.
+
+The mapper answers `initialize` at once: the schema files are read and the SQL
+parser loads with the first statement. A project on `DATABASE_URL` connects when
+it opens, to fingerprint the database's tables for TypeScript's incremental
+builds.

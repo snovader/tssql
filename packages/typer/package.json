@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./source/index.ts",
-    "./pglite": "./source/pglite.ts"
+    "./pglite": "./source/pglite.ts",
+    "./render": "./source/render.ts"
   },
   "engines": {
     "node": ">=26"
