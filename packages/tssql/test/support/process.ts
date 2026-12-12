@@ -2,16 +2,20 @@
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 /** The package's directory */
 export const packageDirectory: string = join(import.meta.dirname, '../..');
 
-/** The tsc of the workspace's pinned `typescript` */
+/**
+ * The tsc of the workspace's pinned `typescript`, found through the package
+ * itself: Yarn's pnpm linker writes no node_modules/.bin
+ */
 export const tscBin: string = join(
-    packageDirectory,
-    '../../node_modules/.bin/tsc'
+    dirname(createRequire(import.meta.url).resolve('typescript/package.json')),
+    'bin/tsc'
 );
 
 /** The directory of a fixture */

@@ -216,9 +216,10 @@ and reports SQL errors as you type. It rereads the migrations when they change.
 
 It loads a content mapper only from a `node_modules` inside a folder that the
 editor has open. Installed elsewhere, imports of `.tssql` files fail with
-TS2307. This example's `package.json` sets Yarn's `installConfig.hoistingLimits`
-to `workspaces`, so that its own `node_modules` holds the mapper, and the
-example works opened on its own as well as with the repository.
+TS2307. The repository installs with Yarn's `pnpm` linker, which links each
+workspace's dependencies into its own `node_modules`. The example's holds a link
+to the mapper, so the example works opened on its own as well as with the
+repository.
 
 ## What it doesn't do
 
