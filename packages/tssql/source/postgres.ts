@@ -1,6 +1,9 @@
-// postgres.js: runs a query as a prepared statement through `sql.unsafe`
+// postgres.js: runs a query as a prepared statement through `sql.unsafe`.
+// `one`, `oneOrNull` and `none` take only a query whose type allows them, and
+// check the rows.
 
 import type postgres from 'postgres';
+import { atMostOne, exactlyOne, noRows } from './cardinality.ts';
 import type { Query } from './index.ts';
 
 /**
@@ -17,4 +20,37 @@ export async function run<Row>(sql: Unsafe, query: Query<Row>): Promise<Row[]> {
     const rows = await sql.unsafe(query.text, values, { prepare: true });
     // A plain array, without the result's `count`, `command` and `columns`
     return [...rows] as Row[];
+}
+
+/**
+ * Runs a query that returns exactly one row, and returns the row. Throws
+ * `CardinalityError` for any other number of rows.
+ */
+export async function one<Row>(
+    sql: Unsafe,
+    query: Query<Row, 'one'>
+): Promise<Row> {
+    return exactlyOne(await run(sql, query), query.text);
+}
+
+/**
+ * Runs a query that returns at most one row, and returns the row, or null.
+ * Throws `CardinalityError` for more rows.
+ */
+export async function oneOrNull<Row>(
+    sql: Unsafe,
+    query: Query<Row, 'one' | 'zero-or-one'>
+): Promise<Row | null> {
+    return atMostOne(await run(sql, query), query.text);
+}
+
+/**
+ * Runs a query that returns no rows, such as an UPDATE without RETURNING.
+ * Throws `CardinalityError` for rows.
+ */
+export async function none(
+    sql: Unsafe,
+    query: Query<unknown, 'none'>
+): Promise<void> {
+    noRows(await run(sql, query), query.text);
 }

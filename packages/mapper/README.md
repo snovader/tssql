@@ -2,8 +2,19 @@
 
 The TypeScript 7.1 content mapper behind `.tssql` files. A `.tssql` file is a
 TypeScript module whose `sql` templates the mapper types: it gives each
-`` sql`…` `` call the row and parameter types that its statement has, as type
-arguments, so that TypeScript checks the row's uses and every `${value}`.
+`` sql`…` `` call the row and parameter types that its statement has, and how
+many rows it returns, as type arguments, so that TypeScript checks the row's
+uses and every `${value}`:
+
+```ts
+sql<{ id: number; name: string }, [number], "zero-or-one">`select id, name from users where id = ${id}`;
+```
+
+The third argument is `tssql`'s `Cardinality`: `"one"`, `"zero-or-one"`,
+`"many"` or `"none"`, for a statement that returns no rows. It decides which of
+the adapters' functions run the query, as `tssql`'s README describes. A
+statement with optional fragments gets the widest of its variants': one variant
+of exactly one row and another of none make `"zero-or-one"`.
 
 ## Use
 
@@ -125,7 +136,11 @@ in two modes:
   names.
 
 All three render types with `@tssql/typer/render`, so a statement gets the same
-TypeScript from each, NULL apart.
+TypeScript from each, NULL and cardinality apart. Only the static typer works
+out that a statement returns one row, or at most one. Postgres says only whether
+a statement returns rows, so a statement that Postgres types returns `"many"`,
+or `"none"`. Over a database that `DATABASE_URL` names, it is always `"many"`:
+postgres.js doesn't tell a statement without rows from rows without columns.
 
 Schema files that the static typer can't follow to the end, because a DO block
 in them may run DDL (the idempotent
@@ -156,3 +171,12 @@ The mapper answers `initialize` at once. A project's schema files are read when
 it opens, to fingerprint them; they are parsed, and the SQL parser loads, with
 the first statement. A project on `DATABASE_URL` connects when it opens, to
 fingerprint the database's tables for TypeScript's incremental builds.
+
+## Developing
+
+`yarn build` bundles the package into `dist/` with rolldown and writes the
+declarations with `tsc`. The manifest's command runs `mapper.js`, which imports
+`#main`. In the workspace, the package's exports and `#main` name the source.
+Those of its `publishConfig` name `dist/`, which `yarn pack` and
+`yarn npm publish` use, since Yarn publishes the manifest as it is. npm would
+pack the source's, so `prepack` refuses any package manager but Yarn.

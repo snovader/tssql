@@ -1,8 +1,9 @@
 // What the mapper needs from whatever types SQL: given one statement's text,
 // with `$1`, `$2`, ... for its values, the TypeScript types of its row and of
-// its parameters, or the error that makes it invalid, and what kind of error it is. The mapper talks to
-// typing through this interface alone, so that a typer from another package
-// can stand in for the Postgres one. This file imports nothing.
+// its parameters, and how many rows it returns, or the error that makes it
+// invalid, and what kind of error it is. The mapper talks to typing through
+// this interface alone, so that a typer from another package can stand in for
+// the Postgres one. This file imports nothing.
 
 /** One column of a statement's row */
 export interface Column {
@@ -16,6 +17,13 @@ export interface Column {
     note?: string;
 }
 
+/**
+ * How many rows a statement returns: exactly one, none or one, any number, or none at all, as
+ * for an UPDATE without RETURNING. The names are those of `tssql`'s `Cardinality`, which the
+ * mapper writes them into.
+ */
+export type Cardinality = 'one' | 'zero-or-one' | 'many' | 'none';
+
 /** A statement that types */
 export interface StatementTypes {
     ok: true;
@@ -23,6 +31,8 @@ export interface StatementTypes {
     columns: Column[];
     /** The types of `$1`, `$2`, ..., as source text */
     params: string[];
+    /** How many rows it returns; `many` where the typer doesn't know */
+    cardinality: Cardinality;
 }
 
 /**

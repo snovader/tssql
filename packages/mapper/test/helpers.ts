@@ -11,6 +11,7 @@ import {
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import type {
+    Cardinality,
     StatementResult,
     StatementTypes,
     Typer
@@ -127,9 +128,11 @@ export function fakeTyper(
 
 export const ok = (
     columns: Record<string, string>,
-    params: string[] = []
+    params: string[] = [],
+    cardinality: Cardinality = 'many'
 ): StatementTypes => ({
     ok: true,
     columns: Object.entries(columns).map(([name, type]) => ({ name, type })),
-    params
+    params,
+    cardinality
 });

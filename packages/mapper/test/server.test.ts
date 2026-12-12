@@ -226,7 +226,7 @@ describe('the server', () => {
         // The row type is declared after the file's last line, so the note's line breaks move
         // nothing in the statement
         expect(result.text).toContain(
-            'export const q = () => sql<{ [K in keyof __tssql_row_0]: __tssql_row_0[K] }, []>`select'
+            'export const q = () => sql<{ [K in keyof __tssql_row_0]: __tssql_row_0[K] }, [], "many">`select'
         );
         expect(result.text).toContain(
             '`;\ntype __tssql_row_0 = { id: number; name: string; mood: "ok" | "sad"; \n/** tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn\'t, since the static typer can\'t follow the schema files: schema.sql: a DO block runs DDL that the static catalog cannot follow. */\nbio: string | null };'
@@ -254,7 +254,7 @@ describe('the server', () => {
         expect(result.diagnosticDirectives).toBeUndefined();
         expect(result.diagnostics).toBeUndefined();
         expect(result.text).toContain(
-            'sql<{ [K in keyof __tssql_row_0]: __tssql_row_0[K] }, []>`select'
+            'sql<{ [K in keyof __tssql_row_0]: __tssql_row_0[K] }, [], "many">`select'
         );
         expect(result.text).toContain(
             `\ntype __tssql_row_0 = { id: number; \n${note}\nemail: string; \n${note}\naliases: string[] | null };`
@@ -268,7 +268,7 @@ describe('the server', () => {
             compilerOptions: {}
         });
         expect((await checked.project.transform(text)).text).toContain(
-            'sql<{ id: number; email: string; aliases: string[] | null }, []>'
+            'sql<{ id: number; email: string; aliases: string[] | null }, [], "many">'
         );
         await checked.project.close();
     });
@@ -287,7 +287,9 @@ describe('the server', () => {
         const result = await project.transform(
             'import { sql } from "tssql";\ntype __tssql_row_0 = 1;\nexport const q = () => sql`select email from u`;'
         );
-        expect(result.text).toContain('sql<{ [K in keyof __tssql_row_1]: __tssql_row_1[K] }, []>');
+        expect(result.text).toContain(
+            'sql<{ [K in keyof __tssql_row_1]: __tssql_row_1[K] }, [], "many">'
+        );
         // A word joiner before the @: after a space, it would start a tag
         expect(result.text).toContain('/** tssql: type "x \u2060@acme y" is defined nowhere');
         await project.close();

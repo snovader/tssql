@@ -27,6 +27,8 @@ export async function openPostgres(url: string): Promise<Describer> {
         async describe(text): Promise<Described | StatementError> {
             try {
                 const d = await sql.unsafe(text).describe();
+                // postgres.js takes NoData for a RowDescription without columns, so whether
+                // the statement returns rows is left out
                 return {
                     ok: true,
                     params: [...d.types],

@@ -144,7 +144,8 @@ review does.
   default.
 - The mapper types statements only through the `Typer` interface in `typer.ts`,
   which imports nothing. Every typer renders types with `@tssql/typer/render`,
-  so that a statement gets the same TypeScript from each, NULL apart.
+  so that a statement gets the same TypeScript from each, NULL and cardinality
+  apart.
 - What's known of TypeScript's behavior was measured on a version of it. Name
   the version with the measurement, and the issue or pull request of
   microsoft/TypeScript where there is one. Check a claim about `tsc` or the
@@ -229,9 +230,12 @@ review does.
   `test/fixtures`, and `test/lsp.test.ts` drives the language server. The
   fixtures are projects of their own, which the workspace's type check and lint
   leave out: some have errors on purpose.
-- Test the runtime as it's published, where that is what's claimed:
-  `test/package.test.ts` packs the package and installs the tarball, and
-  `test/loaders.test.ts` builds a fixture with each bundler.
+- Test the packages as they're published, where that is what's claimed:
+  `tssql`'s `test/package.test.ts` packs the three packages and installs the
+  tarballs, and `test/loaders.test.ts` builds a fixture with each bundler.
+  Packing builds a package in place, and test files run at once, so no other
+  test packs a package. `test/strip.test.ts` builds its fixture library with tsc
+  and the mapper.
 - A test that needs a Postgres starts PGlite, in the process or over a socket.
   No test needs a database that the machine provides.
 - Prefer checks against an oracle to expected values written by hand, as the
@@ -261,18 +265,26 @@ review does.
   `@tssql/typer/render`.
 - Name TypeScript files and their folders in kebab-case, as `postgres-typer.ts`,
   whatever they export.
-- In this repository, each package's exports name its source. `tssql` is the one
-  package with a build: `yarn build` there bundles each entry point into `dist/`
-  with rolldown, and tsc writes the declarations, with `tsconfig.dist.json`. Its
+- In this repository, each package's exports name its source. Each package has a
+  build for publishing: `yarn build` bundles each entry point into `dist/` with
+  rolldown, and tsc writes the declarations, with `tsconfig.dist.json`. Its
   published exports, in `publishConfig`, name the bundle. A new entry point goes
-  in `rolldown.config.ts`, in both exports, and in `tsconfig.dist.json`.
-- Pack and publish only with Yarn, which replaces the exports with those of
-  `publishConfig`, as `scripts/require-yarn.ts` checks. The packages are at
-  version 0.0.0 and unpublished: don't publish, tag, or change a version unless
-  asked to.
+  in `rolldown.config.ts`, in both exports, and in `tsconfig.dist.json`. What a
+  module loads with `import()` stays a chunk of its own, so the bundle loads no
+  more at first than the source. The typer's build copies `builtins.json` into
+  `dist/`.
+- Each package has a copy of the repository's `LICENSE`, which Yarn packs
+  whatever `files` says. `tssql`'s `test/package.test.ts` checks that the copies
+  match it, so change them together.
+- Pack and publish only with Yarn, which replaces the exports and imports with
+  those of `publishConfig`, as `scripts/require-yarn.ts` checks. The packages
+  are at version 0.0.0 and unpublished: don't publish, tag, or change a version
+  unless asked to.
 - The mapper's manifest, under `typescript.contentMapper` in its `package.json`,
   is part of its API: the extension, the output extension, and the command that
-  TypeScript starts.
+  TypeScript starts. Yarn publishes the manifest as it is, so the command runs
+  `mapper.js`, which imports `#main`: the package's imports name the source, and
+  those of its `publishConfig` the bundle.
 
 ## Documentation
 
