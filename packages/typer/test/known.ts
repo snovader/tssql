@@ -148,6 +148,19 @@ const groups: Array<{
     },
     {
         kind: 'gave-up',
+        why: 'not typed statically: JSON_ARRAY(query)',
+        statements: ['select json_array(select id from users) as ids']
+    },
+    {
+        kind: 'gave-up',
+        why: 'not typed statically: a field of an anonymous record',
+        statements: [
+            "select (row(1, 'a')).f1",
+            "select (pair).f1 from (select row(1, 'a') as pair) pairs"
+        ]
+    },
+    {
+        kind: 'gave-up',
         why: 'not typed statically: JSON_TABLE',
         statements: [
             "select jt.* from patients p, json_table(p.profile, '$.tags[*]' columns (ord for ordinality, tag text path '$', missing int path '$.nope')) jt",
@@ -249,6 +262,13 @@ export const knownDdl: Record<
             kind: 'gave-up',
             sql: 'select longest(word) from w',
             why: 'the old aggregate syntax is skipped, and a statement that uses the aggregate gives up'
+        }
+    ],
+    'a function with %TYPE in its signature is not followed': [
+        {
+            kind: 'gave-up',
+            sql: 'select same_id(id) from t',
+            why: '%TYPE is skipped, and a statement that calls the function gives up'
         }
     ],
     sequences: [

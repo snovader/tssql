@@ -26,5 +26,9 @@ export const cases: Case[] = [
     q(
         'select u.id, p.title, u.moods from users u left join posts p on p.author_id = u.id where u.id = $1',
         ['title']
-    )
+    ),
+    // What the README lists among the statements that the static typer gives up on
+    q('select json_array(select id from users) as ids'),
+    q("select (row(1, 'a')).f1"),
+    q("select (pair).f1 from (select row(1, 'a') as pair) pairs")
 ];

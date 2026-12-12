@@ -2195,6 +2195,22 @@ function createFunction(
     if (b.is_procedure) {
         return;
     }
+    try {
+        followFunction(cat, b);
+    } catch (e) {
+        if (e instanceof GiveUp) {
+            // A signature that isn't followed, as one with %TYPE: a call of the name gives up
+            cat.skip(namesOf(cat, b.funcname).name);
+        }
+        throw e;
+    }
+}
+
+/** CREATE FUNCTION, as the catalog records it: its arguments, defaults and result. */
+function followFunction(
+    cat: StaticCatalog,
+    b: Body<'CreateFunctionStmt'>
+): void {
     const { schema, name } = namesOf(cat, b.funcname);
     const params = (b.parameters ?? []).map(
         x => get(x, 'FunctionParameter') ?? {}

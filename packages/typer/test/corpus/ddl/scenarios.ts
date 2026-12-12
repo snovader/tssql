@@ -1004,6 +1004,13 @@ export const scenarios: Scenario[] = [
         statements: ['select longest(word) from w']
     },
     {
+        name: 'a function with %TYPE in its signature is not followed',
+        ddl: `
+            create table t (id int primary key);
+            create function same_id(x t.id%type) returns int language sql as 'select x';`,
+        statements: ['select same_id(id) from t']
+    },
+    {
         name: 'triggers and rules do not change types',
         ddl: `
             create table t (id int primary key, a text, changed timestamptz);
