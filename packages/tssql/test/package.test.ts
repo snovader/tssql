@@ -260,6 +260,15 @@ describe('with the content mapper and the typer, packed and installed beside it'
         expect(existsSync(join(modules, '@tssql/typer/dist/builtins.json'))).toBe(true);
     });
 
+    it('publishes the scoped packages as public, which npm would restrict', () => {
+        for (const name of ['@tssql/mapper', '@tssql/typer']) {
+            const { publishConfig } = JSON.parse(
+                readFileSync(join(modules, name, 'package.json'), 'utf8')
+            ) as { publishConfig: { access?: string } };
+            expect(publishConfig.access).toBe('public');
+        }
+    });
+
     it("holds the repository's licence in each package", () => {
         const licence = readFileSync(join(packageDirectory, '../../LICENSE'), 'utf8');
         for (const name of ['tssql', '@tssql/mapper', '@tssql/typer']) {

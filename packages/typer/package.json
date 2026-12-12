@@ -18,6 +18,7 @@
     "node": ">=26"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./dist/index.d.ts",
