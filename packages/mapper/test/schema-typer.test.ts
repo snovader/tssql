@@ -1,6 +1,7 @@
 // The schema-file typer (static first, PGlite behind it) against the PGlite typer it replaces as
 // the default: the same TypeScript for the same statements, apart from the columns and
-// parameters that the static typer knows can't be NULL.
+// parameters that the static typer knows can't be NULL, and the statements that it knows return
+// at most one row.
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import type { Describer } from '../source/describe/types.ts';
 import { PostgresTyper } from '../source/postgres/postgres-typer.ts';
 import { SchemaTyper } from '../source/schema/schema-typer.ts';
 import { transform } from '../source/transform.ts';
-import type { StatementResult, Typer } from '../source/typer.ts';
+import type { Cardinality, StatementResult, Typer } from '../source/typer.ts';
 import { fixtures } from './helpers.ts';
 import { schema, statements } from './statements.ts';
 
@@ -21,7 +22,14 @@ writeFileSync(file, schema);
 
 const withoutNull = (type: string): string => type.replace(/ \| null$/, '');
 
-/** The result with every `| null` dropped, and the names of what had one */
+/** What Postgres says of how many rows a statement returns: whether it returns any */
+const widened = (cardinality: Cardinality): Cardinality =>
+    cardinality === 'none' ? 'none' : 'many';
+
+/**
+ * The result with every `| null` dropped and its cardinality widened to Postgres' (`many` for
+ * rows, `none` for none), and the names of what had a `| null`
+ */
 function split(result: StatementResult): { types: StatementResult; nullable: string[] } {
     if (!result.ok) {
         return { types: result, nullable: [] };
@@ -34,7 +42,8 @@ function split(result: StatementResult): { types: StatementResult; nullable: str
         types: {
             ok: true,
             columns: result.columns.map(c => ({ name: c.name, type: withoutNull(c.type) })),
-            params: result.params.map(withoutNull)
+            params: result.params.map(withoutNull),
+            cardinality: widened(result.cardinality)
         },
         nullable: named.filter(n => n.type.endsWith(' | null')).map(n => n.name)
     };
@@ -96,7 +105,7 @@ async function compared(driver: Driver): Promise<Record<string, string[]>> {
 
 describe('the schema-file typer against the PGlite typer', () => {
     for (const driver of drivers) {
-        it(`gives the same types and errors for the ${driver} driver, NULL apart`, async () => {
+        it(`gives the same types and errors for the ${driver} driver, NULL and cardinality apart`, async () => {
             expect(await compared(driver)).toEqual(narrowed);
         });
     }
@@ -172,7 +181,8 @@ describe('PGlite behind the schema-file typer', () => {
         const gaveUp = {
             'select json_array(select id from users) as ids': {
                 columns: [{ name: 'ids', type: 'unknown | null' }],
-                params: []
+                params: [],
+                cardinality: 'many'
             },
             // A NOT NULL column stays so
             'select id, email from users tablesample system (50) where id = $1': {
@@ -180,11 +190,17 @@ describe('PGlite behind the schema-file typer', () => {
                     { name: 'id', type: 'number' },
                     { name: 'email', type: 'string | null' }
                 ],
-                params: ['number']
+                params: ['number'],
+                // Postgres doesn't say that the key makes it at most one row
+                cardinality: 'many'
             },
             // A parameter that MERGE inserts or sets into a nullable column may be NULL
             'merge into users u using (select 1 as id) s on u.id = s.id when matched then update set email = $3 when not matched then insert (name, email) values ($1, $2)':
-                { columns: [], params: ['string', 'string | null', 'string | null'] }
+                {
+                    columns: [],
+                    params: ['string', 'string | null', 'string | null'],
+                    cardinality: 'none'
+                }
         };
         for (const [text, types] of Object.entries(gaveUp)) {
             const result = await typer.statement(text);
@@ -223,12 +239,14 @@ describe('the schema-file typer checking every statement', () => {
         expect(await typer.statement(text)).toEqual({
             ok: true,
             columns: [{ name: 'id', type: 'number' }],
-            params: []
+            params: [],
+            cardinality: 'many'
         });
         expect(await pglite.statement(text)).toEqual({
             ok: true,
             columns: [{ name: 'id', type: 'number | null' }],
-            params: []
+            params: [],
+            cardinality: 'many'
         });
         expect(typer.startedPostgres).toBe(true);
         await typer.close();
@@ -246,16 +264,23 @@ describe("the fixtures' .tssql files", () => {
             sqlErrors: 'diagnostics'
         });
 
-    it('map to the same TypeScript and diagnostics as with the PGlite typer', async () => {
+    it('map to the same TypeScript and diagnostics as with the PGlite typer, cardinality apart', async () => {
         const pglite = await openPglite([basicSchema], fixtures);
         const driver: Driver = 'pg';
         const typer = await SchemaTyper.open([basicSchema], fixtures, driver);
+        // The fixtures' statements, in the cardinality that Postgres gives them
+        const asPostgres: Typer = {
+            async statement(text) {
+                const result = await typer.statement(text);
+                return result.ok ? { ...result, cardinality: widened(result.cardinality) } : result;
+            }
+        };
         let files = 0;
         for (const project of projects) {
             const src = join(fixtures, project, 'src');
             for (const name of readdirSync(src).filter(f => f.endsWith('.tssql'))) {
                 const content = readFileSync(join(src, name), 'utf8');
-                expect(await mapped(typer, content), `${project}/${name}`).toEqual(
+                expect(await mapped(asPostgres, content), `${project}/${name}`).toEqual(
                     await mapped(new PostgresTyper(pglite, driver), content)
                 );
                 files++;

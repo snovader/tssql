@@ -165,7 +165,7 @@ describe('the language server', () => {
             position: position('src/queries.tssql', 'getUser', 2)
         });
         expect(result.contents.value).toMatch(
-            /function getUser\(id: number\): Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}>/
+            /function getUser\(id: number\): Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}, "zero-or-one">/
         );
     });
 

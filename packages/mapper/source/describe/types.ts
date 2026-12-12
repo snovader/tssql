@@ -17,6 +17,11 @@ export interface Described {
     ok: true;
     params: number[];
     columns: DescribedColumn[];
+    /**
+     * Whether the statement returns rows, which may have no columns, as `select from t`'s do;
+     * absent where the describer can't tell
+     */
+    returnsRows?: boolean;
 }
 
 export interface Describer {

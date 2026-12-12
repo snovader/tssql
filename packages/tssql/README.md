@@ -14,15 +14,15 @@ Requires Node.js 24 or later. Only Node 26 is tested.
 
 ## Exports
 
-| Import            | What it is                                                        | Needs      |
-| ----------------- | ----------------------------------------------------------------- | ---------- |
-| `tssql`           | `sql`, `sql.fragment`, `isFragment`, `Query`, `Fragment`, `RowOf` |            |
-| `tssql/kysely`    | `compile(query)` and `execute(db, query)`                         | `kysely`   |
-| `tssql/pg`        | `prepared(query)`, `run(client, query)` and `statementName`       | `pg`       |
-| `tssql/postgres`  | `run(sql, query)`                                                 | `postgres` |
-| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports       |            |
-| `tssql/vite`      | `tssql()`, a Vite plugin                                          | `vite` 8   |
-| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries                   |            |
+| Import            | What it is                                                                                           | Needs      |
+| ----------------- | ---------------------------------------------------------------------------------------------------- | ---------- |
+| `tssql`           | `sql`, `sql.fragment`, `isFragment`, `Query`, `Fragment`, `RowOf`, `Cardinality`, `CardinalityError` |            |
+| `tssql/kysely`    | `compile(query)`, `execute(db, query)`, `one`, `oneOrNull` and `none`                                | `kysely`   |
+| `tssql/pg`        | `prepared(query)`, `run(client, query)`, `one`, `oneOrNull`, `none` and `statementName`              | `pg`       |
+| `tssql/postgres`  | `run(sql, query)`, `one`, `oneOrNull` and `none`                                                     | `postgres` |
+| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports                                          |            |
+| `tssql/vite`      | `tssql()`, a Vite plugin                                                                             | `vite` 8   |
+| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries                                                      |            |
 
 The drivers and Vite are optional peer dependencies. The package has no
 dependencies of its own.
@@ -49,6 +49,59 @@ pg and postgres.js keep a prepared statement for each text on each connection
 until it closes. A query whose text varies, such as one that splices a fragment
 per item of a list, prepares a statement for every length it's run with. Pass
 the list as one value instead: `where id = any(${ids})`.
+
+### How many rows
+
+The content mapper writes into each query's type how many rows its statement
+returns, its `Cardinality`, as `Query<Row, 'zero-or-one'>`. Each adapter has a
+function for each, which takes only a query whose type allows it:
+
+| Cardinality     | The statement                                           | Its function | Which returns |
+| --------------- | ------------------------------------------------------- | ------------ | ------------- |
+| `'one'`         | `select count(*) …`, `insert … values (…) returning …`  | `one`        | `Row`         |
+| `'zero-or-one'` | `select … where id = ${id}`, by a primary or unique key | `oneOrNull`  | `Row \| null` |
+| `'many'`        | any other that returns rows                             | `run`        | `Row[]`       |
+| `'none'`        | `update …` without `returning`                          | `none`       | nothing       |
+
+`oneOrNull` also takes a query of exactly one row. `run`, which is `execute` in
+`tssql/kysely`, takes a query of any cardinality and returns its rows.
+
+```ts
+import { one, oneOrNull, run } from 'tssql/pg';
+import { userById, userCount, activeUsers } from './queries.tssql';
+
+const user = await oneOrNull(pool, userById(id)); // User | null
+const { n } = await one(pool, userCount());
+const users = await run(pool, activeUsers(true)); // User[]
+
+// TypeScript refuses it: a user by key may not exist
+await one(pool, userById(id));
+```
+
+The caller picks the function because a type doesn't reach the run time: a
+`.tssql` file runs with its types stripped, so the query object doesn't know its
+cardinality.
+
+The function checks the rows against it. Where they contradict it, it throws a
+`CardinalityError`, whose message gives what was expected, how many rows came
+and the statement's text, without its values:
+
+- `one`, for any number of rows but one
+- `oneOrNull`, for more than one
+- `none`, for any
+
+The type comes from the schema files, so the database may disagree with it. A
+trigger can skip the row that an INSERT returns, for example. A type written by
+hand may also be wrong. Throwing rather than returning the first row keeps a
+wrong type from going unnoticed.
+
+Only the mapper's static typer works out `'one'` and `'zero-or-one'`. A
+statement that Postgres types is `'many'` or `'none'`, as `@tssql/mapper`'s
+README says.
+
+Without the content mapper, a query is `Query<Row, 'many'>`, which only `run`
+takes. A function declared to return `Query<Row>` returns a query of any
+cardinality, which only `run` takes too. Declare `Query<Row, 'one'>` to keep it.
 
 ## Running `.tssql` files
 

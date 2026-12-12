@@ -88,6 +88,28 @@ describe('the packed package, installed from its tarball', () => {
         ]);
     });
 
+    // kysely isn't installed: the project installs the tarball alone
+    it('throws the CardinalityError of tssql from the adapters, which are entry points of their own', () => {
+        const script = [
+            "import { sql, CardinalityError } from 'tssql';",
+            "import * as pg from 'tssql/pg';",
+            "import * as postgres from 'tssql/postgres';",
+            'const query = sql`select 1`;',
+            'const none = { query: async () => ({ rows: [] }), unsafe: async () => [] };',
+            'for (const adapter of [pg, postgres]) {',
+            '    const error = await adapter.one(none, query).catch(e => e);',
+            '    console.log(error instanceof CardinalityError, error.message);',
+            '}'
+        ].join('\n');
+        const { status, stdout, stderr } = node(['--input-type=module', '--eval', script], {
+            cwd: project
+        });
+        expect(stderr).toBe('');
+        expect(status).toBe(0);
+        const thrown = 'true tssql: expected exactly one row, got 0 rows, from: select 1';
+        expect(stdout.trim().split('\n')).toEqual([thrown, thrown]);
+    });
+
     it('runs .tssql files with tssql/register, with or without --no-strip-types', () => {
         const script = "import { byId } from './src/queries.tssql'; console.log(byId(1).text);";
         for (const flags of [[], ['--no-strip-types']]) {

@@ -1,10 +1,16 @@
 // The runtime behind `.tssql` files: a `sql` tag that builds a parameterized
 // statement. It works on its own. In a `.tssql` file, the content mapper
-// supplies `<Row, Params>` at each `sql` call, so that the row type and every
-// `${value}` are checked against the database.
+// supplies `<Row, Params, Cardinality>` at each `sql` call, so that the row
+// type, how many rows there are and every `${value}` are checked against the
+// database.
+
+import type { Cardinality } from './cardinality.ts';
+
+export { CardinalityError, type Cardinality } from './cardinality.ts';
 
 const PARTS = Symbol.for('tssql.parts');
 declare const ROW: unique symbol;
+declare const CARDINALITY: unique symbol;
 
 /**
  * The pieces of a template: the text between interpolations and what was
@@ -20,24 +26,39 @@ export interface Fragment {
     [PARTS]: Parts;
 }
 
-/** A complete statement: `text` has `$1`, `$2`, ... placeholders for `values` */
-export interface Query<Row = unknown> extends Fragment {
+/**
+ * A complete statement: `text` has `$1`, `$2`, ... placeholders for `values`.
+ * `Query<Row>` leaves the cardinality open, so that it takes a query of any.
+ */
+export interface Query<
+    Row = unknown,
+    C extends Cardinality = Cardinality
+> extends Fragment {
     text: string;
     values: unknown[];
     /** Type only: the row that the database returns, as the content mapper inferred it */
     [ROW]?: Row;
+    /** Type only: how many rows the database returns, as the content mapper inferred it */
+    [CARDINALITY]?: C;
 }
 
 /** The row type of a query: `RowOf<ReturnType<typeof getUser>>` */
 export type RowOf<Q> = Q extends Query<infer Row> ? Row : never;
 
 export interface SqlTag {
-    /** A statement. In a `.tssql` file, the content mapper fills in `Row` and `P`. */
-    // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- the content mapper passes the parameters' types as an explicit type argument
-    <Row = unknown, P extends unknown[] = unknown[]>(
+    /**
+     * A statement. In a `.tssql` file, the content mapper fills in `Row`, `P`
+     * and `C`. Without it, the statement may return any number of rows.
+     */
+    <
+        Row = unknown,
+        // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- the content mapper passes the parameters' types as an explicit type argument
+        P extends unknown[] = unknown[],
+        C extends Cardinality = 'many'
+    >(
         strings: TemplateStringsArray,
         ...values: P
-    ): Query<Row>;
+    ): Query<Row, C>;
     /** A fragment to interpolate into statements, typed through the statements that use it */
     // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- the content mapper passes the parameters' types as an explicit type argument
     fragment<P extends unknown[] = unknown[]>(

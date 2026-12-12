@@ -95,7 +95,9 @@ export class SchemaTyper implements Typer {
                         })
                     };
                 }),
-                params: typing.params.map(paramType)
+                params: typing.params.map(paramType),
+                // Where Postgres typed the statement, the describer's: `many`, or `none`
+                cardinality: typing.cardinality
             };
         }
         if (typing.kind === 'error') {

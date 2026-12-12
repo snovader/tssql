@@ -41,12 +41,18 @@ describe('tsc', () => {
         expect(await tsc('basic', [], noDatabase)).toEqual({ code: 0, output: '' });
     });
 
+    it("lets a query be run only as its statement's cardinality allows", async () => {
+        // main.ts runs each statement of queries.tssql with what its type allows, and has a
+        // `// @ts-expect-error` over each call that the type refuses
+        expect(await tsc('cardinality', [], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+
     it("keeps a column's note out of the statement's lines and out of the declarations", async () => {
         // queries.tssql has a `// @ts-expect-error` over a statement whose row type has notes
         const out = outDir('module');
         expect(await tsc('extension-type', emit(out), noDatabase)).toEqual({ code: 0, output: '' });
         expect(readFileSync(join(out, 'queries.d.ts'), 'utf8')).toMatch(
-            /^export declare const emails: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*email: string;\s*\}>;$/m
+            /^export declare const emails: \(\) => import\("tssql"\)\.Query<\{\s*id: number;\s*email: string;\s*\}, "many">;$/m
         );
     });
 
@@ -55,12 +61,12 @@ describe('tsc', () => {
         expect((await tsc('basic', emit(out), noDatabase)).output).toBe('');
         const d = readFileSync(join(out, 'queries.d.ts'), 'utf8');
         expect(d).toMatch(
-            /export declare function getUser\(id: number\): import\("tssql"\)\.Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}>/
+            /export declare function getUser\(id: number\): import\("tssql"\)\.Query<\{\s*id: number;\s*name: string;\s*email: string \| null;\s*created_at: Date;\s*\}, "zero-or-one">/
         );
         expect(d).toMatch(/status: "draft" \| "published" \| "archived";/);
         expect(d).toMatch(/latest_title: string \| null;\s*n: string;\s*body: string;/);
         expect(d).toMatch(
-            /createUser: \(name: string, email: string \| null\) => import\("tssql"\)\.Query<\{\s*id: number;\s*\}>/
+            /createUser: \(name: string, email: string \| null\) => import\("tssql"\)\.Query<\{\s*id: number;\s*\}, "one">/
         );
     });
 
@@ -124,6 +130,7 @@ describe('tsc', () => {
 describe('tsrs', () => {
     it.each([
         'basic',
+        'cardinality',
         'sql-errors',
         'ts-errors',
         'mixed-errors',

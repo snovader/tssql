@@ -75,9 +75,10 @@ export async function describeStatement(
                 | { dataTypeIDs?: number[] }
                 | undefined
         )?.dataTypeIDs ?? [];
+    const rows = messages.find(m => m.name === 'rowDescription');
     const fields =
         (
-            messages.find(m => m.name === 'rowDescription') as
+            rows as
                 | {
                       fields?: Array<{
                           name: string;
@@ -91,6 +92,8 @@ export async function describeStatement(
     return {
         ok: true,
         params,
+        // NoData, rather than a RowDescription, for a statement that returns no rows
+        returnsRows: rows != null,
         columns: fields.map(f => ({
             name: f.name,
             type: f.dataTypeID,

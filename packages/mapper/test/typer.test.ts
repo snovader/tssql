@@ -92,6 +92,21 @@ describe('types', () => {
         ]);
     });
 
+    it('how many rows: none where the database says so, any number otherwise', async () => {
+        const typer = new PostgresTyper(db, 'pg');
+        const cardinality = async (text: string): Promise<unknown> => {
+            const result = await typer.statement(text);
+            return result.ok && result.cardinality;
+        };
+        expect(await cardinality('update users set name = $1 where id = $2')).toBe('none');
+        expect(await cardinality('update users set name = $1 where id = $2 returning id')).toBe(
+            'many'
+        );
+        // Rows of no columns are rows
+        expect(await cardinality('select from users')).toBe('many');
+        expect(await cardinality('select count(*) from users')).toBe('many');
+    });
+
     it('an error, where the database places it', async () => {
         expect(await new PostgresTyper(db, 'pg').statement('select nmae from users')).toEqual({
             ok: false,
@@ -211,7 +226,13 @@ describe('a running Postgres, through postgres.js', () => {
                 { name: 'title', type: 'string | null' },
                 { name: 'moods', type: '("happy" | "sad")[]' }
             ],
-            params: ['number']
+            params: ['number'],
+            cardinality: 'many'
+        });
+        // postgres.js reads no rows as rows of no columns: it can't tell an UPDATE from
+        // `select from users`
+        expect(await typer.statement('update users set name = $1')).toMatchObject({
+            cardinality: 'many'
         });
         expect(await typer.statement('select nmae from users')).toMatchObject({
             ok: false,

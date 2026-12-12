@@ -1,7 +1,8 @@
-// A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag.
+// A .tssql file as TypeScript sees it: the file itself, with type arguments after each sql tag:
+// the row, the parameters, and how many rows there are.
 //
 //   sql`select id, name from users where id = ${id}`
-//   sql<{ id: number; name: string }, [number]>`select id, name from users where id = ${id}`
+//   sql<{ id: number; name: string }, [number], "zero-or-one">`select id, name from users where id = ${id}`
 //
 // Every character of the file maps back verbatim, so hover, completion, rename and go-to-definition
 // work in its TypeScript as in any .ts file, and TypeScript checks each `${value}` against the type
@@ -16,7 +17,12 @@ import {
 } from './protocol.ts';
 import { report, type SqlErrors } from './report.ts';
 import { scan, type Template, type ValueSlot } from './scan.ts';
-import type { StatementError, StatementTypes, Typer } from './typer.ts';
+import type {
+    Cardinality,
+    StatementError,
+    StatementTypes,
+    Typer
+} from './typer.ts';
 import {
     choicesOf,
     describePicks,
@@ -103,6 +109,7 @@ export async function transform(
         }
 
         const rows: string[] = [];
+        let cardinality: Cardinality | undefined;
         const params = new Map<ValueSlot, string>();
         const failures: Array<{ failure: StatementError; variant: Variant }> =
             [];
@@ -118,6 +125,7 @@ export async function transform(
             if (!rows.includes(row)) {
                 rows.push(row);
             }
+            cardinality = widest(cardinality, result.cardinality);
             variant.values.forEach((slot, i) => {
                 if (!params.has(slot)) {
                     params.set(slot, result.params.at(i) ?? 'unknown');
@@ -130,6 +138,8 @@ export async function transform(
         }
 
         const row = rows.join(' | ');
+        // A statement has at least one variant, which typed
+        const howMany = JSON.stringify(cardinality ?? 'many');
         const assign = (t: Template, isRoot: boolean): void => {
             // A fragment used by several statements takes its types from the first; a statement used
             // as a subquery types itself.
@@ -148,7 +158,9 @@ export async function transform(
                     text:
                         t.tag === 'fragment'
                             ? `<[${slots.join(', ')}]>`
-                            : `<${isRoot ? row : 'never'}, [${slots.join(', ')}]>`
+                            : isRoot
+                              ? `<${row}, [${slots.join(', ')}], ${howMany}>`
+                              : `<never, [${slots.join(', ')}]>`
                 });
             }
             for (const s of t.slots) {
@@ -168,6 +180,17 @@ export async function transform(
         diagnostics,
         options.sqlErrors
     );
+}
+
+/**
+ * How many rows a statement returns whose variants return `a` or `b` rows: the fewest and the
+ * most of either. Exactly one and none, say, make none or one.
+ */
+function widest(a: Cardinality | undefined, b: Cardinality): Cardinality {
+    if (a == null || a === b) {
+        return b;
+    }
+    return a === 'many' || b === 'many' ? 'many' : 'zero-or-one';
 }
 
 /**

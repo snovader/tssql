@@ -1,6 +1,7 @@
 // One statement's types as TypeScript: the database describes it, the catalog names its types,
-// the statement itself says what can be NULL. Answers are cached by the statement's text, which is
-// what makes typing on every keystroke in an editor cheap.
+// the statement itself says what can be NULL. How many rows it returns is `many`, or `none` where
+// the database says it returns none: Postgres doesn't say more. Answers are cached by the
+// statement's text, which is what makes typing on every keystroke in an editor cheap.
 import type { Driver } from '../config.ts';
 import type { Describer } from '../describe/types.ts';
 import type { StatementResult, Typer } from '../typer.ts';
@@ -58,7 +59,9 @@ export class PostgresTyper implements Typer {
                 (oid, i) =>
                     inputType(oid, this.#catalog) +
                     (nulls.params[i] ? ' | null' : '')
-            )
+            ),
+            // Postgres says only whether there are rows, not how many
+            cardinality: described.returnsRows === false ? 'none' : 'many'
         };
     }
 }
