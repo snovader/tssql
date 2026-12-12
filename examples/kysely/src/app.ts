@@ -4,9 +4,8 @@
 // migrations.
 
 import type { Kysely } from 'kysely';
-import { execute } from 'tssql/kysely';
+import { execute, one, oneOrNull } from 'tssql/kysely';
 import { createPost, postById, publishPost, searchPosts } from './posts.tssql';
-import { one, optional } from './rows.ts';
 import { authorStats, createUser, userByEmail } from './users.tssql';
 
 export interface Report {
@@ -41,7 +40,7 @@ async function writePosts(
         );
 
         if (draft.publish) {
-            await one(db, publishPost(post.id));
+            await oneOrNull(db, publishPost(post.id));
         }
         ids.push(post.id);
     }
@@ -53,10 +52,10 @@ export async function run(db: Kysely<unknown>): Promise<Report> {
     await one(db, createUser('Brian', 'brian@example.com', 'reader'));
     const ids = await db.transaction().execute(trx => writePosts(trx, ada.id));
 
-    const found = await optional(db, userByEmail('brian@example.com'));
+    const found = await oneOrNull(db, userByEmail('brian@example.com'));
     const feed = await execute(db, searchPosts({ authorId: ada.id }));
     const tagged = await execute(db, searchPosts({ tag: 'sql' }));
-    const post = await optional(db, postById(ids[1]));
+    const post = await oneOrNull(db, postById(ids[1]));
     const stats = await execute(db, authorStats());
 
     return {
