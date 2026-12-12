@@ -11,7 +11,7 @@ export interface User {
 }
 
 export function activeUsers(active: boolean): Query<User> {
-    return sql<User>`select id, name as ${quoted('name')} from users where active = ${active} -- from './format.ts'`;
+    return sql`select id, name from users where active = ${active} and name <> ${quoted('name')} -- from './format.ts'`;
 }
 
 export async function loadFormat(): Promise<typeof import('./format.ts')> {

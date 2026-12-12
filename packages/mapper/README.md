@@ -140,3 +140,12 @@ The mapper answers `initialize` at once. A project's schema files are read when
 it opens, to fingerprint them; they are parsed, and the SQL parser loads, with
 the first statement. A project on `DATABASE_URL` connects when it opens, to
 fingerprint the database's tables for TypeScript's incremental builds.
+
+## Developing
+
+`yarn build` bundles the package into `dist/` with rolldown and writes the
+declarations with `tsc`. The manifest's command runs `mapper.js`, which imports
+`#main`. In the workspace, the package's exports and `#main` name the source.
+Those of its `publishConfig` name `dist/`, which `yarn pack` and
+`yarn npm publish` use, since Yarn publishes the manifest as it is. npm would
+pack the source's, so `prepack` refuses any package manager but Yarn.

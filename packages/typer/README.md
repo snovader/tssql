@@ -135,3 +135,11 @@ up on.
   files defines is taken for an extension's where the files create one, with a
   warning; otherwise it is the file's error. Each warning in `Schema.warnings`
   names the file it comes from.
+
+## Developing
+
+`yarn build` bundles the package into `dist/` with rolldown, with
+`builtins.json` beside it, and writes the declarations with `tsc`. The exports
+of `package.json` name the source, and those of its `publishConfig` name
+`dist/`, which `yarn pack` and `yarn npm publish` use; npm would pack the
+source's, so `prepack` refuses any package manager but Yarn.

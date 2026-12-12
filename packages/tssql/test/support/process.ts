@@ -8,6 +8,12 @@ import { join } from 'node:path';
 /** The package's directory */
 export const packageDirectory: string = join(import.meta.dirname, '../..');
 
+/** The tsc of the workspace's pinned `typescript` */
+export const tscBin: string = join(
+    packageDirectory,
+    '../../node_modules/.bin/tsc'
+);
+
 /** The directory of a fixture */
 export function fixture(name: string): string {
     return join(packageDirectory, 'test/fixtures', name);
