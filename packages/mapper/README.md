@@ -366,8 +366,10 @@ npx tssql doctor apps/web   # another project
 It checks the config, where the mapper is installed, the package's scripts, VS
 Code's settings and where declarations go. Then it starts the mapper as
 TypeScript does, and prints what the process wrote to stderr, which TypeScript
-doesn't show. It exits with 1 when it finds an error. It can't see how an editor
-starts TypeScript, or which Node the editor runs the mapper on.
+doesn't show. Where the mapper runs, it prints each option that the mapper
+refuses, which `tsc` leaves out beside an error on the `.tssql` files. It exits
+with 1 when it finds an error. It can't see how an editor starts TypeScript, or
+which Node the editor runs the mapper on.
 
 When the mapper doesn't load, TypeScript can't type a `.tssql` file, and each
 import of one fails with TS2307. The cause is on `tsconfig.json`: last in

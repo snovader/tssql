@@ -258,10 +258,20 @@ describe('tssql doctor', () => {
                     '{\n    // Off\n    "js/ts.contentMappers.enabled": false,\n}\n'
             }
         });
-        const { status, stdout } = doctor(join(root, 'app'));
-        expect(status).toBe(1);
-        expect(stdout).toContain(
-            'error: ../.vscode/settings.json sets "js/ts.contentMappers.enabled" to false, so VS Code runs no content mapper in ../: it reports TS18068'
+        // Above the package, it applies only where VS Code has that folder open
+        const above = doctor(join(root, 'app'));
+        expect(above.status).toBe(0);
+        expect(above.stdout).toContain(
+            'warning: ../.vscode/settings.json sets "js/ts.contentMappers.enabled" to false, so VS Code opened on ../ runs no content mapper: it reports TS18068'
+        );
+
+        const own = setUp({
+            files: { '.vscode/settings.json': '{ "js/ts.contentMappers.enabled": false }' }
+        });
+        const inPackage = doctor(own);
+        expect(inPackage.status).toBe(1);
+        expect(inPackage.stdout).toContain(
+            'error: .vscode/settings.json sets "js/ts.contentMappers.enabled" to false, so VS Code opened on ./ runs no content mapper: it reports TS18068'
         );
     });
 
@@ -309,8 +319,94 @@ describe('tssql doctor', () => {
         expect(lines(stdout).slice(1, 4)).toEqual([
             'error: @tssql/mapper doesn\'t run. Its process ended before it answered, with exit code 1. TypeScript reports TS18069, "The content mapper process failed", on each .tssql file, and drops what the process wrote to stderr:',
             "    SyntaxError: Unexpected token 'with'",
-            "  fix: `node` on PATH is v20.0.0 (/old/bin/node), and the mapper's package names Node >=26. An editor may run the mapper on a Node of its own, which this doesn't check."
+            "  fix: If Node can't run the mapper, put a Node that it supports first on the PATH. `node` on PATH is v20.0.0 (/old/bin/node), and the mapper's package names Node >=26. An editor may run the mapper on a Node of its own, which this doesn't check."
         ]);
+    });
+
+    it('names another fix for a mapper that answers a request with an error', () => {
+        // A stand-in for the mapper, which refuses whatever it's asked
+        const refusing = [
+            "process.stdin.on('data', () => {",
+            "    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Unknown method' } });",
+            "    process.stdout.write('Content-Length: ' + body.length + '\\r\\n\\r\\n' + body);",
+            '});',
+            ''
+        ].join('\n');
+        const project = setUp({
+            installIn: [],
+            files: {
+                'node_modules/@tssql/mapper/package.json': JSON.stringify({
+                    name: '@tssql/mapper',
+                    version: '9.9.9',
+                    type: 'module',
+                    typescript: { contentMapper: { exec: ['node', 'refusing.js'] } }
+                }),
+                'node_modules/@tssql/mapper/refusing.js': refusing
+            }
+        });
+
+        const { status, stdout } = doctor(project);
+        expect(status).toBe(1);
+        expect(stdout).toContain(
+            "error: @tssql/mapper doesn't run. It refused 'initialize': Unknown method. TypeScript reports TS18069"
+        );
+        expect(stdout).toContain(
+            "  fix: Install the same version of tssql and @tssql/mapper: the doctor speaks the mapper's protocol as its own version knows it."
+        );
+    });
+
+    it('says what a mapper that runs refuses in its options, and why it types no statement', () => {
+        // tsc reports the statements untyped, and not the option that causes it
+        const missing = setUp({
+            files: {
+                'tsconfig.json': JSON.stringify({
+                    ...TSCONFIG,
+                    contentMappers: [
+                        { package: '@tssql/mapper', options: { schema: 'missing.sql' } }
+                    ]
+                })
+            }
+        });
+        expect(tsc(missing)).toBe(
+            'src/users.tssql(3,41): error tssql1004: tssql found no schema files: see "schema" in the tssql entry of contentMappers in tsconfig.json.'
+        );
+
+        const { status, stdout } = doctor(missing);
+        expect(status).toBe(1);
+        expect(lines(stdout).filter(line => !line.startsWith('@tssql/mapper 0.0.0'))).toEqual([
+            'tssql doctor: tsconfig.json',
+            "error: @tssql/mapper refuses an option of its entry in tsconfig.json: No file matches 'missing.sql'. TypeScript reports tssql1100 on tsconfig.json, or only what follows from it on the .tssql files.",
+            '  fix: Correct the option in the @tssql/mapper entry of "contentMappers" in tsconfig.json. The mapper\'s README lists the options.',
+            'error: @tssql/mapper runs, but can\'t type the project\'s statements: tssql found no schema files: see "schema" in the tssql entry of contentMappers in tsconfig.json. TypeScript reports tssql1004 on each .tssql file that has a statement.',
+            '  fix: Fix what the message names: the options in the @tssql/mapper entry of "contentMappers" in tsconfig.json, the schema files, or the database.',
+            '2 errors, 0 warnings.'
+        ]);
+    });
+
+    it('says what the mapper refuses in an option that leaves the statements typed', () => {
+        const project = setUp({
+            files: {
+                'tsconfig.json': JSON.stringify({
+                    ...TSCONFIG,
+                    contentMappers: [
+                        {
+                            package: '@tssql/mapper',
+                            options: { schema: 'schema.sql', maxVariants: 'many' }
+                        }
+                    ]
+                })
+            }
+        });
+        expect(tsc(project)).toMatch(
+            /^tsconfig\.json\(\d+,\d+\): error tssql1100: 'maxVariants' must be a positive integer\.$/
+        );
+
+        const { status, stdout } = doctor(project);
+        expect(status).toBe(1);
+        expect(stdout).toContain(
+            "error: @tssql/mapper refuses an option of its entry in tsconfig.json: 'maxVariants' must be a positive integer. TypeScript reports tssql1100 on tsconfig.json"
+        );
+        expect(lines(stdout).at(-1)).toBe('1 error, 0 warnings.');
     });
 
     it('says when there is no node to start the mapper with', () => {

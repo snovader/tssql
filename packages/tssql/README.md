@@ -295,20 +295,24 @@ error: The script "typecheck" runs `tsc -p .`, without --runExternalCode, which 
 
 It reads the project's `tsconfig.json`, and the configs it extends, and checks:
 
-| What                  | It reports                                                                                          |
-| --------------------- | --------------------------------------------------------------------------------------------------- |
-| `contentMappers`      | an error where no entry names `@tssql/mapper`                                                       |
-| The mapper's package  | an error where TypeScript can't resolve it, from the config that lists it                           |
-| Where it's installed  | a warning where it's above the package's folder, which an editor opened on the package doesn't load |
-| The package's scripts | an error for each `tsc` or `tsrs` on the project without `--runExternalCode`                        |
-| VS Code's settings    | an error where a `.vscode/settings.json` in or above the package turns content mappers off          |
-| Where declarations go | an error where they'd go to a package of another `"type"`                                           |
-| The mapper's process  | an error where it doesn't start or doesn't answer, with what it wrote to stderr                     |
+| What                  | It reports                                                                                                              |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `contentMappers`      | an error where no entry names `@tssql/mapper`                                                                           |
+| The mapper's package  | an error where TypeScript can't resolve it, from the config that lists it                                               |
+| Where it's installed  | a warning where it's above the package's folder, which an editor opened on the package doesn't load                     |
+| The package's scripts | an error for each `tsc` or `tsrs` on the project without `--runExternalCode`                                            |
+| VS Code's settings    | an error where the package's `.vscode/settings.json` turns content mappers off, and a warning for one in a folder above |
+| Where declarations go | an error where they'd go to a package of another `"type"`                                                               |
+| The mapper's process  | an error where it doesn't start or doesn't answer, with what it wrote to stderr                                         |
+| What the mapper says  | an error for each option that it refuses, and where it can't type a statement, as with no schema files                  |
 
 It starts the mapper as TypeScript does, with the `node` on the `PATH`, opens
-the project, and transforms an empty `.tssql` file. A project on a database URL
-connects to the database, as for `tsc`. It doesn't check how an editor starts
-TypeScript, or which Node the editor runs the mapper on.
+the project, and transforms a `.tssql` file of one statement, `select 1`. A
+project on a database URL connects to the database, as for `tsc`. The fix that
+it names for a mapper that doesn't run depends on how it fails: a process that
+ends, one that doesn't answer, or one that answers with an error. It doesn't
+check how an editor starts TypeScript, or which Node the editor runs the mapper
+on.
 
 Each message names what TypeScript reports for the problem. The mapper's README
 lists those messages. The command exits with 1 when it finds an error, and with

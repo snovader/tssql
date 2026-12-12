@@ -46,6 +46,24 @@ it. tsrs printed what tsc printed in every case.
   7.1.1-rc. microsoft/TypeScript#65849 adds the flag; until then an editor
   allows external code only with the `runExternalCode` initialization option.
 
+## Options that the mapper refuses
+
+The mapper answers `openProject` with a diagnostic for each option that it
+refuses, tssql1100, and types what it can.
+
+| Options                         | tsc                                              |
+| ------------------------------- | ------------------------------------------------ |
+| `schema` that matches no file   | tssql1004 on the `.tssql` file, and no tssql1100 |
+| A misspelt `schema`             | tssql1003 on the `.tssql` file, and no tssql1100 |
+| `typer` that isn't one of three | tssql1100 on tsconfig.json                       |
+| `maxVariants` that is no number | tssql1100 on tsconfig.json                       |
+
+- In the four cases measured, tsc printed tssql1100 only where no `.tssql` file
+  had an error.
+- The mapper transforms a module without statements with no error in each case.
+  `tssql doctor` transforms one statement, `select 1`, and prints both the
+  options that the mapper refuses and what it says of the statement.
+
 ## The editor
 
 On microsoft/TypeScript's `main` on 2026-12-12, VS Code's extension:

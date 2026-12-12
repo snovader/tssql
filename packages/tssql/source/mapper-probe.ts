@@ -22,15 +22,41 @@ export interface Probe {
     timeout: number;
 }
 
+/** What the mapper says of the project, once it runs */
+export interface MapperProblem {
+    /** tssql's code for it, shown as `tssql<code>` */
+    code: number;
+    /** The mapper's message */
+    message: string;
+    /** Whether it's about the entry's options, or about typing a statement */
+    about: 'options' | 'statements';
+}
+
+/**
+ * How a mapper fails to run: its command doesn't start, its process ends, it
+ * doesn't answer in time, or it answers a request with an error
+ */
+export type Failure = 'start' | 'exit' | 'timeout' | 'refused';
+
 export type ProbeResult =
-    | { ok: true }
+    | {
+          ok: true;
+          /** What keeps the mapper, which runs, from typing the project's statements */
+          problems: MapperProblem[];
+      }
     | {
           ok: false;
+          failure: Failure;
           /** What went wrong, as a sentence */
           reason: string;
           /** What the process wrote to stderr */
           stderr: string;
       };
+
+interface MapperDiagnostic {
+    code: number;
+    messageText: string;
+}
 
 interface Response {
     id?: number;
@@ -41,9 +67,19 @@ interface Response {
 const HANDLE = 'tssql-doctor';
 
 /**
- * Starts the mapper, initializes it, opens the project, transforms an empty
- * module, and closes the project, as TypeScript would for a project with one
- * empty `.tssql` file. Never throws: a failure is the result.
+ * A module of one statement that any schema types. A project's options show
+ * what's wrong with them only where a statement is typed: measured on
+ * 2026-12-12, the mapper transforms a module without statements with no error
+ * for a `schema` that matches no file.
+ */
+const MODULE =
+    "import { sql } from 'tssql';\n\nexport const probe = sql`select 1`;\n";
+
+/**
+ * Starts the mapper, initializes it, opens the project, transforms a module
+ * of one statement, and closes the project, as TypeScript would for a project
+ * with one such `.tssql` file. Never throws: a failure is the result, and so
+ * is what a mapper that runs says of the project's options and statements.
  */
 export async function probeMapper(probe: Probe): Promise<ProbeResult> {
     const [command = '', ...args] = probe.exec;
@@ -56,6 +92,7 @@ export async function probeMapper(probe: Probe): Promise<ProbeResult> {
     } catch (error) {
         return {
             ok: false,
+            failure: 'start',
             reason: startFailure(probe.exec, error as Error),
             stderr: ''
         };
@@ -66,31 +103,40 @@ export async function probeMapper(probe: Probe): Promise<ProbeResult> {
         await connection.request('initialize', {
             positionEncodings: ['utf-16']
         });
-        await connection.request('openProject', {
+        const opened = (await connection.request('openProject', {
             configFileName: probe.configFile,
             projectHandle: HANDLE,
             options: probe.options,
             compilerOptions: {}
-        });
+        })) as { optionDiagnostics?: MapperDiagnostic[] } | null;
         const transformed = (await connection.request('transform', {
             fileName: join(dirname(probe.configFile), `${HANDLE}.tssql`),
-            content: 'export {};\n',
+            content: MODULE,
             projectHandle: HANDLE
-        })) as { diagnostics?: Array<{ messageText: string }> } | null;
-        const failure = transformed?.diagnostics?.[0];
-        if (failure) {
-            throw new Error(
-                `It failed to transform an empty .tssql file: ${failure.messageText}`
-            );
-        }
+        })) as { diagnostics?: MapperDiagnostic[] } | null;
         await connection.request('closeProject', { projectHandle: HANDLE });
-        return { ok: true };
+
+        return {
+            ok: true,
+            problems: [
+                ...problems(opened?.optionDiagnostics, 'options'),
+                ...problems(transformed?.diagnostics, 'statements')
+            ]
+        };
     } catch (error) {
-        const reason =
-            error instanceof StartError
-                ? startFailure(probe.exec, error.cause as Error)
-                : (error as Error).message;
-        return { ok: false, reason, stderr: connection.stderr() };
+        const failed =
+            error instanceof ProbeError
+                ? error
+                : new ProbeError('refused', (error as Error).message);
+        return {
+            ok: false,
+            failure: failed.failure,
+            reason:
+                failed.failure === 'start'
+                    ? startFailure(probe.exec, failed.cause as Error)
+                    : failed.message,
+            stderr: connection.stderr()
+        };
     } finally {
         connection.close();
     }
@@ -100,7 +146,31 @@ function startFailure(exec: string[], error: Error): string {
     return `TypeScript's command for it, \`${exec.join(' ')}\`, doesn't start: ${error.message}.`;
 }
 
-class StartError extends Error {}
+/** A message with a full stop, where it has no closing punctuation */
+function sentence(message: string): string {
+    return /[.!?]$/.test(message) ? message : `${message}.`;
+}
+
+function problems(
+    diagnostics: MapperDiagnostic[] | undefined,
+    about: MapperProblem['about']
+): MapperProblem[] {
+    return (diagnostics ?? []).map(({ code, messageText }) => ({
+        code,
+        message: messageText,
+        about
+    }));
+}
+
+/** Why a request got no result */
+class ProbeError extends Error {
+    readonly failure: Failure;
+
+    constructor(failure: Failure, message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.failure = failure;
+    }
+}
 
 interface Pending {
     resolve(response: Response): void;
@@ -130,12 +200,13 @@ class Connection {
         // Writing to a process that has ended fails, as its exit says
         child.stdin?.on('error', () => {});
         child.on('error', error => {
-            this.#end(new StartError(error.message, { cause: error }));
+            this.#end(new ProbeError('start', error.message, { cause: error }));
         });
         // After its output closes, so that stderr is whole
         child.on('close', (code, signal) => {
             this.#end(
-                new Error(
+                new ProbeError(
+                    'exit',
                     `Its process ended before it answered, ${signal ? `on ${signal}` : `with exit code ${code}`}.`
                 )
             );
@@ -163,7 +234,8 @@ class Connection {
             const timer = setTimeout(() => {
                 this.#pending.delete(id);
                 reject(
-                    new Error(
+                    new ProbeError(
+                        'timeout',
                         `It didn't answer '${method}' within ${this.#timeout / 1000} seconds.`
                     )
                 );
@@ -173,8 +245,9 @@ class Connection {
                     clearTimeout(timer);
                     if (response.error) {
                         reject(
-                            new Error(
-                                `It refused '${method}': ${response.error.message}`
+                            new ProbeError(
+                                'refused',
+                                `It refused '${method}': ${sentence(response.error.message)}`
                             )
                         );
                     } else {

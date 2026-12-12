@@ -11,7 +11,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { probeMapper } from './mapper-probe.ts';
+import {
+    probeMapper,
+    type Failure,
+    type MapperProblem
+} from './mapper-probe.ts';
 import { parseJsonc, readTsConfig, type TsConfig } from './tsconfig.ts';
 
 export const MAPPER = '@tssql/mapper';
@@ -58,6 +62,8 @@ interface Context {
 /** The mapper as the project names it and the package manager installed it */
 interface Mapper {
     entry: Record<string, unknown>;
+    /** The config that lists the entry: the project's, or one that it extends */
+    declaring: string;
     /** The package's directory, as node_modules has it: a link, where the package manager links */
     directory: string;
     /** The node_modules that holds it */
@@ -123,8 +129,12 @@ export async function diagnose(
             version: mapper.manifest.version ?? 'unknown',
             node: node ?? 'unknown'
         };
+        const config = show.path(mapper.declaring);
+        findings.push(
+            ...probed.problems.map(problem => notTyping(problem, config))
+        );
     } else {
-        findings.push(notRunning(probed.reason, probed.stderr, mapper, node));
+        findings.push(notRunning(probed, mapper, node));
     }
     return diagnosis;
 }
@@ -220,6 +230,7 @@ function findMapper(context: Context, findings: Finding[]): Mapper | undefined {
     }
     return {
         entry,
+        declaring,
         directory,
         nodeModules: dirname(dirname(directory)),
         manifest,
@@ -353,7 +364,11 @@ function checksWithoutMappers(
     return projects.some(project => configFile(resolve(cwd, project)) === file);
 }
 
-/** VS Code's settings, in the package's folder or a folder above it, that turn content mappers off */
+/**
+ * VS Code's settings, in the package's folder or a folder above it, that turn
+ * content mappers off: an error in the package's own folder, and a warning
+ * above it
+ */
 function turnedOffInVsCode({ packageRoot, show }: Context): Finding[] {
     const findings: Finding[] = [];
     for (const directory of ancestors(packageRoot)) {
@@ -361,9 +376,11 @@ function turnedOffInVsCode({ packageRoot, show }: Context): Finding[] {
         if (readJson(settings)?.['js/ts.contentMappers.enabled'] !== false) {
             continue;
         }
+        // The settings of a folder above apply only where VS Code has that
+        // folder open, as a mapper above the package loads only there
         findings.push({
-            level: 'error',
-            message: `${show.path(settings)} sets "js/ts.contentMappers.enabled" to false, so VS Code runs no content mapper in ${show.folder(directory)}: it reports TS18068, "Content mappers require the '--runExternalCode' command line flag", on tsconfig.json, and TS2307 on each import of a .tssql file.`,
+            level: directory === packageRoot ? 'error' : 'warning',
+            message: `${show.path(settings)} sets "js/ts.contentMappers.enabled" to false, so VS Code opened on ${show.folder(directory)} runs no content mapper: it reports TS18068, "Content mappers require the '--runExternalCode' command line flag", on tsconfig.json, and TS2307 on each import of a .tssql file.`,
             fix: `Remove the setting from ${show.path(settings)}. VS Code runs content mappers only in a trusted workspace, too.`
         });
     }
@@ -406,21 +423,62 @@ function moduleType(packageJson: string | undefined): 'module' | 'commonjs' {
         : 'commonjs';
 }
 
+/** What a mapper that runs says of the project: an option it refuses, or why it types no statement */
+function notTyping(
+    { about, code, message }: MapperProblem,
+    config: string
+): Finding {
+    const said = /[.!?]$/.test(message) ? message : `${message}.`;
+    const entry = `the ${MAPPER} entry of "contentMappers" in ${config}`;
+    if (about === 'options') {
+        return {
+            level: 'error',
+            message: `${MAPPER} refuses an option of its entry in ${config}: ${said} TypeScript reports tssql${code} on ${config}, or only what follows from it on the .tssql files.`,
+            fix: `Correct the option in ${entry}. The mapper's README lists the options.`
+        };
+    }
+    return {
+        level: 'error',
+        message: `${MAPPER} runs, but can't type the project's statements: ${said} TypeScript reports tssql${code} on each .tssql file that has a statement.`,
+        fix: `Fix what the message names: the options in ${entry}, the schema files, or the database.`
+    };
+}
+
 function notRunning(
-    reason: string,
-    stderr: string,
+    {
+        failure,
+        reason,
+        stderr
+    }: { failure: Failure; reason: string; stderr: string },
     mapper: Mapper,
     node: string | undefined
 ): Finding {
-    const engines = mapper.manifest.engines?.node;
     return {
         level: 'error',
         message: `${MAPPER} doesn't run. ${reason} TypeScript reports TS18069, "The content mapper process failed", on each .tssql file${stderr.trim() ? ', and drops what the process wrote to stderr:' : '.'}`,
         output: stderr,
         fix: node
-            ? `\`node\` on PATH is ${node}${engines ? `, and the mapper's package names Node ${engines}` : ''}. An editor may run the mapper on a Node of its own, which this doesn't check.`
+            ? fixFor(failure, node, mapper.manifest.engines?.node)
             : 'Install Node.js, so that `node` is on the PATH of the program that runs TypeScript.'
     };
+}
+
+/** What to do about a mapper that `node` starts, by how it fails */
+function fixFor(
+    failure: Failure,
+    node: string,
+    engines: string | undefined
+): string {
+    const versions = `\`node\` on PATH is ${node}${engines ? `, and the mapper's package names Node ${engines}` : ''}.`;
+    switch (failure) {
+        case 'start':
+        case 'exit':
+            return `If Node can't run the mapper, put a Node that it supports first on the PATH. ${versions} An editor may run the mapper on a Node of its own, which this doesn't check.`;
+        case 'timeout':
+            return `If the project is on a database URL, check that the database answers: the mapper connects to it. Run tssql doctor with TSSQL_DEBUG=1 to see what the mapper logs. ${versions}`;
+        case 'refused':
+            return `Install the same version of tssql and ${MAPPER}: the doctor speaks the mapper's protocol as its own version knows it.`;
+    }
 }
 
 /** The version and path of the Node that the command `node` starts, from a directory, as TypeScript starts it */
