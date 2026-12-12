@@ -272,10 +272,18 @@ and reports SQL errors as you type. It rereads the migrations when they change.
 
 It loads a content mapper only from a `node_modules` inside a folder that the
 editor has open. Installed elsewhere, imports of `.tssql` files fail with
-TS2307. The repository installs with Yarn's `pnpm` linker, which links each
-workspace's dependencies into its own `node_modules`. The example's holds a link
-to the mapper, so the example works opened on its own as well as with the
-repository.
+TS2307, and `tsconfig.json` has TS18124. The repository installs with Yarn's
+`pnpm` linker, which links each workspace's dependencies into its own
+`node_modules`. The example's holds a link to the mapper, so the example works
+opened on its own as well as with the repository. The mapper's
+[README](../../packages/mapper/README.md#monorepos) compares the ways for each
+package manager.
+
+`yarn doctor` runs `tssql doctor`, which says what keeps the mapper from typing
+the example, if anything does. A project of your own runs `npx tssql doctor`.
+The script names the command's file, since `yarn tssql` fails here: Yarn 4.18.1
+with the `pnpm` linker looks for the command of a workspace that has peer
+dependencies under `.yarn/__virtual__`, which it doesn't write.
 
 ## What it doesn't do
 

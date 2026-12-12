@@ -98,8 +98,43 @@ TypeScript emits no JavaScript for a mapped file. The declarations must land in
 a package of the same module type as the `.tssql` file, or TypeScript reports
 TS18125.
 
-The language server loads the mapper only from a `node_modules` inside an open
-workspace folder. Installed elsewhere, it reports TS18124.
+TypeScript resolves the package from the folder of the config that lists it,
+which may be one that the project's config extends. It starts the mapper as the
+manifest says, with `node mapper.js`, in the package's folder.
+
+### The editor
+
+The language server of TypeScript 7.1 runs content mappers only where the editor
+allows external code:
+
+- VS Code allows it in a trusted workspace, unless the setting
+  `js/ts.contentMappers.enabled` is false.
+- Another editor sends `"runExternalCode": true` in the server's
+  `initializationOptions`. The 7.1 RC's `tsc --lsp` takes no `--runExternalCode`
+  flag.
+
+It loads a mapper only from a `node_modules` inside a folder that the editor has
+open. Installed elsewhere, it reports TS18124.
+
+### Monorepos
+
+A package manager that hoists dependencies installs the mapper in the
+repository's `node_modules`, outside the package. `tsc` finds it there, and so
+does an editor that has the repository open. An editor that has only the package
+open doesn't load it. To open a package alone, have its own `node_modules` hold
+the mapper:
+
+| Package manager           | By default              | So that the package holds the mapper                                                          |
+| ------------------------- | ----------------------- | --------------------------------------------------------------------------------------------- |
+| pnpm                      | links it in the package | nothing to do, unless `node-linker=hoisted` is set                                            |
+| npm                       | hoists it               | `install-strategy=linked` in `.npmrc`                                                         |
+| Yarn, node-modules linker | hoists it               | `nodeLinker: pnpm` in `.yarnrc.yml`, or `"installConfig": { "hoistingLimits": "workspaces" }` |
+
+Yarn's `hoistingLimits` copies every dependency of the package into its
+`node_modules`: 69 MB for `examples/kysely`, which used it. Its
+`nodeLinker: pnpm` and npm's `install-strategy=linked` link them instead, but
+change how the whole repository installs. A link counts as inside the package:
+the language server looks at where `node_modules` is, not at where it links to.
 
 ## Lint and format
 
@@ -317,6 +352,55 @@ The mapper answers `initialize` at once. A project's schema files are read when
 it opens, to fingerprint them; they are parsed, and the SQL parser loads, with
 the first statement. A project on `DATABASE_URL` connects when it opens, to
 fingerprint the database's tables for TypeScript's incremental builds.
+
+## Troubleshooting
+
+`tssql doctor`, the command of the `tssql` package, says what keeps the mapper
+from typing a project, and how to fix it:
+
+```sh
+npx tssql doctor            # the project of ./tsconfig.json
+npx tssql doctor apps/web   # another project
+```
+
+It checks the config, where the mapper is installed, the package's scripts, VS
+Code's settings and where declarations go. Then it starts the mapper as
+TypeScript does, and prints what the process wrote to stderr, which TypeScript
+doesn't show. Where the mapper runs, it prints each option that the mapper
+refuses, which `tsc` leaves out beside an error on the `.tssql` files. It exits
+with 1 when it finds an error. It can't see how an editor starts TypeScript, or
+which Node the editor runs the mapper on.
+
+When the mapper doesn't load, TypeScript can't type a `.tssql` file, and each
+import of one fails with TS2307. The cause is on `tsconfig.json`: last in
+`tsc`'s output, and in an editor's list of problems rather than in the open
+file.
+
+| Message                                                                                                                                 | Where                                          | Cause                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| TS2307: Cannot find module './queries.tssql' or its corresponding type declarations.                                                    | each import of a `.tssql` file                 | The mapper didn't load: one of the causes below. Alone, with nothing on `tsconfig.json`: `contentMappers` names no `@tssql/mapper`. |
+| TS18068: Content mappers require the '--runExternalCode' command line flag to be enabled.                                               | `tsconfig.json`                                | `tsc` or `tsrs` without `--runExternalCode`; in an editor, external code not allowed, as [the editor](#the-editor) says.            |
+| TS18075: The content mapper package '@tssql/mapper' could not be resolved.                                                              | the config that lists the mapper               | No `node_modules/@tssql/mapper` in that config's folder or one above it.                                                            |
+| TS18124: The content mapper package '@tssql/mapper' is outside the open workspace and will not be loaded.                               | `tsconfig.json`, in an editor                  | The mapper is in a `node_modules` above the open folder, as a hoisting package manager puts it: see [Monorepos](#monorepos).        |
+| TS18125: The content mapper '@tssql/mapper' returned virtual extension '.ts', whose module format does not match declaration output ... | each `.tssql` file                             | `declaration` with an `outDir` or `declarationDir` in a package of another `"type"` than the `.tssql` files'.                       |
+| TS18069: The content mapper '@tssql/mapper' failed to transform this file. The content mapper process failed ...                        | each `.tssql` file                             | The mapper's process didn't start, or ended: no `node` on the `PATH`, or a Node that can't run it. `tssql doctor` shows why.        |
+| TS2305: Module '"./queries.tssql"' has no exported member 'getUser'.                                                                    | each import from a `.tssql` file, in an editor | As TS18069, which is on the `.tssql` file.                                                                                          |
+| TS18120: Content mapper output extension mapping from '.tssql' to '.js' requires 'rewriteRelativeImportExtensions' to be enabled.       | `tsconfig.json`                                | `rewriteRelativeImportExtensions` is off.                                                                                           |
+
+A mapper that dies writes why to stderr, which `tsc` drops. The language server
+logs it, in lines that start `[content mapper: @tssql/mapper] stderr:`, when the
+editor starts it with trace logging.
+
+Once the mapper runs, its own errors have the code `tssql`:
+
+| Code      | Cause                                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------------------------- |
+| tssql1001 | Postgres, or the static typer for it, refuses the statement, as [SQL errors](#sql-errors-and-type-errors) says |
+| tssql1002 | The statement has more combinations of optional fragments than `maxVariants`                                   |
+| tssql1003 | Nothing to type the statement against: no `schema`, and no database URL                                        |
+| tssql1004 | The schema files couldn't be loaded, or the database couldn't be reached                                       |
+| tssql1005 | A bug in tssql                                                                                                 |
+| tssql1100 | An invalid option in the mapper's entry in `tsconfig.json`                                                     |
 
 ## Developing
 
