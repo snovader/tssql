@@ -23,6 +23,7 @@ Requires Node.js 24 or later. Only Node 26 is tested.
 | `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports                                                                                            |            |
 | `tssql/vite`      | `tssql()`, a Vite plugin                                                                                                                               | `vite` 8   |
 | `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries                                                                                                        |            |
+| `tssql` (command) | `tssql doctor [project]`, which says why `.tssql` files aren't typed                                                                                   |            |
 
 The drivers and Vite are optional peer dependencies. The package has no
 dependencies of its own.
@@ -270,6 +271,48 @@ under `rootDir` to the same path under `outDir`, with `.js` for `.tssql`, as
 Pass `tsc`'s `rootDir` and `outDir`. It skips `node_modules` and hidden
 directories, and follows symbolic links. Where it finds no `.tssql` file, it
 says so and succeeds.
+
+## Checking the setup
+
+`tssql doctor` says what keeps the content mapper from typing a project's
+`.tssql` files, and how to fix it:
+
+```sh
+npx tssql doctor            # the project of ./tsconfig.json
+npx tssql doctor apps/web   # a folder with a tsconfig.json, or the file
+```
+
+```text
+tssql doctor: tsconfig.json
+
+@tssql/mapper 0.0.0, in node_modules/@tssql/mapper, runs under node v26.13.1 (/opt/homebrew/Cellar/node/26.13.1_4/bin/node).
+
+error: The script "typecheck" runs `tsc -p .`, without --runExternalCode, which TypeScript needs to run a content mapper. It reports TS2307 on each import of a .tssql file, and TS18068, "Content mappers require the '--runExternalCode' command line flag", last.
+  fix: Add --runExternalCode to the command in "typecheck".
+
+1 error, 0 warnings.
+```
+
+It reads the project's `tsconfig.json`, and the configs it extends, and checks:
+
+| What                  | It reports                                                                                          |
+| --------------------- | --------------------------------------------------------------------------------------------------- |
+| `contentMappers`      | an error where no entry names `@tssql/mapper`                                                       |
+| The mapper's package  | an error where TypeScript can't resolve it, from the config that lists it                           |
+| Where it's installed  | a warning where it's above the package's folder, which an editor opened on the package doesn't load |
+| The package's scripts | an error for each `tsc` or `tsrs` on the project without `--runExternalCode`                        |
+| VS Code's settings    | an error where a `.vscode/settings.json` in or above the package turns content mappers off          |
+| Where declarations go | an error where they'd go to a package of another `"type"`                                           |
+| The mapper's process  | an error where it doesn't start or doesn't answer, with what it wrote to stderr                     |
+
+It starts the mapper as TypeScript does, with the `node` on the `PATH`, opens
+the project, and transforms an empty `.tssql` file. A project on a database URL
+connects to the database, as for `tsc`. It doesn't check how an editor starts
+TypeScript, or which Node the editor runs the mapper on.
+
+Each message names what TypeScript reports for the problem. The mapper's README
+lists those messages. The command exits with 1 when it finds an error, and with
+0 when it finds only warnings, or nothing.
 
 ## Developing
 

@@ -15,14 +15,22 @@ interface Position {
 interface Message {
     id?: number;
     method?: string;
-    params?: { items?: unknown[] };
+    params?: { items?: unknown[]; uri?: string; diagnostics?: Published[] };
     result?: unknown;
     error?: unknown;
+}
+
+/** A diagnostic that the server publishes, as it does for tsconfig.json */
+interface Published {
+    code: number | string;
+    message: string;
 }
 
 class Client {
     readonly #server: ChildProcess;
     readonly #pending = new Map<number, (message: Message) => void>();
+    readonly #published = new Map<string, Published[]>();
+    readonly #publishWaiters = new Map<string, () => void>();
     #seq = 0;
     #buffer = Buffer.alloc(0);
 
@@ -66,6 +74,12 @@ class Client {
             if (pending && message.id != null) {
                 pending(message);
                 this.#pending.delete(message.id);
+            } else if (
+                message.method === 'textDocument/publishDiagnostics' &&
+                message.params?.uri
+            ) {
+                this.#published.set(message.params.uri, message.params.diagnostics ?? []);
+                this.#publishWaiters.get(message.params.uri)?.();
             } else if (message.id != null && message.method) {
                 // Requests from the server (configuration, capability
                 // registration) get empty answers
@@ -88,6 +102,16 @@ class Client {
                 done((m.result ?? m.error) as T);
             });
         });
+    }
+
+    /** The diagnostics the server last published for a file, once it has published some */
+    async published(fileUri: string): Promise<Published[]> {
+        while (!this.#published.get(fileUri)?.length) {
+            await new Promise<void>(done => {
+                this.#publishWaiters.set(fileUri, done);
+            });
+        }
+        return this.#published.get(fileUri) ?? [];
     }
 
     notify(method: string, params: object): void {
@@ -367,5 +391,81 @@ describe('the language server, with statements that other code uses', () => {
             refused('src/posts.tssql')
         ]);
         expect(await diagnostics('broken-schema', 'src/main.ts')).toEqual([]);
+    });
+});
+
+// What an editor shows when the language server doesn't load the mapper: on
+// the .ts file only that the .tssql file isn't there, and the cause on
+// tsconfig.json, which it publishes whether the file is open or not
+describe('the language server, without the mapper', () => {
+    const basic = join(fixtures, 'basic');
+
+    async function shown(
+        folder: string,
+        runExternalCode: boolean
+    ): Promise<{
+        config: Published[];
+        main: Array<{ code: number | string; message: string }>;
+    }> {
+        const editor = new Client(basic);
+        try {
+            await editor.request('initialize', {
+                processId: process.pid,
+                rootUri: pathToFileURL(folder).href,
+                capabilities: { textDocument: { publishDiagnostics: {} } },
+                initializationOptions: { runExternalCode },
+                workspaceFolders: [{ uri: pathToFileURL(folder).href, name: 'folder' }]
+            });
+            editor.notify('initialized', {});
+            const main = join(basic, 'src/main.ts');
+            editor.notify('textDocument/didOpen', {
+                textDocument: {
+                    uri: pathToFileURL(main).href,
+                    languageId: 'typescript',
+                    version: 1,
+                    text: readFileSync(main, 'utf8')
+                }
+            });
+            const config = await editor.published(pathToFileURL(join(basic, 'tsconfig.json')).href);
+            const pulled = await editor.request<{
+                items: Array<{ code: number | string; message: string }>;
+            }>('textDocument/diagnostic', { textDocument: { uri: pathToFileURL(main).href } });
+            return {
+                config: config.map(d => ({ code: d.code, message: d.message })),
+                main: pulled.items.map(d => ({ code: d.code, message: d.message }))
+            };
+        } finally {
+            await editor.close();
+        }
+    }
+
+    const cannotFind = {
+        code: 2307,
+        message: "Cannot find module './queries.tssql' or its corresponding type declarations."
+    };
+
+    it('reports TS18124 for a mapper in a node_modules outside the open folder', async () => {
+        // basic opened alone: the mapper is linked in fixtures/node_modules, above it
+        const { config, main } = await shown(basic, true);
+        expect(config).toEqual([
+            {
+                code: 18124,
+                message:
+                    "The content mapper package '@tssql/mapper' is outside the open workspace and will not be loaded."
+            }
+        ]);
+        expect(main).toEqual([cannotFind]);
+    });
+
+    it('reports TS18068 when the editor does not allow external code', async () => {
+        const { config, main } = await shown(fixtures, false);
+        expect(config).toEqual([
+            {
+                code: 18068,
+                message:
+                    "Content mappers require the '--runExternalCode' command line flag to be enabled."
+            }
+        ]);
+        expect(main).toEqual([cannotFind]);
     });
 });

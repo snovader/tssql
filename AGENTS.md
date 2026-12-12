@@ -9,7 +9,8 @@ intent, not a requirement to preserve every detail.
 - The workspace has three packages, each with a README that says what it does
   for its users:
   - `packages/tssql` is the runtime: the `sql` tag, the adapters for Kysely, pg
-    and postgres.js, and the ways to run and publish `.tssql` files.
+    and postgres.js, the ways to run and publish `.tssql` files, and
+    `tssql doctor`, which says why the mapper doesn't type a project.
   - `packages/mapper` is the TypeScript content mapper that types the `sql`
     templates of `.tssql` files.
   - `packages/typer` types Postgres statements from SQL schema files, with no

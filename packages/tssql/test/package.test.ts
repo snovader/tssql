@@ -1,8 +1,9 @@
 // Packs the package as it's published, installs the tarball with npm, and
 // uses it with plain Node from node_modules; then packs the content mapper and
-// the typer too, installs the three, and runs tsc with the mapper on a project
-// of .tssql files. Packing builds a package in place, and test files run at
-// once, so this file packs each package of the workspace, and no other does.
+// the typer too, installs the three, and runs tsc and `tssql doctor` with the
+// mapper on a project of .tssql files. Packing builds a package in place, and
+// test files run at once, so this file packs each package of the workspace,
+// and no other does.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -321,6 +322,17 @@ describe('with the content mapper and the typer, packed and installed beside it'
                 ''
             ].join('\n')
         );
+    });
+
+    it('finds nothing wrong with the project with its command, which starts the built mapper', () => {
+        const { status, stdout } = node([join(modules, 'tssql/dist/cli.js'), 'doctor'], {
+            cwd: project
+        });
+        expect(stdout).toMatch(
+            /^@tssql\/mapper 0\.0\.0, in node_modules\/@tssql\/mapper, runs under node v\d+\.\d+\.\d+ \(.+\)\.$/m
+        );
+        expect(stdout).toMatch(/\nNo problems found\.\n$/);
+        expect(status).toBe(0);
     });
 
     it('types a statement with the typer under plain Node, from its data in dist', () => {
