@@ -86,31 +86,74 @@ function extendsOf(raw: Record<string, unknown>): string[] {
         : [];
 }
 
-/** The config that an `extends` names, as TypeScript finds it: a path, or a package's file */
+/**
+ * The config that an `extends` names, as TypeScript finds it: a path, or a
+ * package's file. Measured on typescript@7.1.1-rc, a package's config is what
+ * its `exports` name, the file itself with `.json`, the file that "tsconfig"
+ * in its package.json names, or its tsconfig.json, and never its "main".
+ */
 function resolveExtends(spec: string, from: string): string {
-    if (spec.startsWith('.') || isAbsolute(spec)) {
-        const path = resolve(dirname(from), spec);
-        const found = [path, `${path}.json`].find(candidate =>
-            existsSync(candidate)
-        );
-        if (found) {
-            return found;
-        }
-    } else {
-        const require = createRequire(from);
-        for (const candidate of [
-            spec,
-            `${spec}.json`,
-            `${spec}/tsconfig.json`
-        ]) {
-            try {
-                return require.resolve(candidate);
-            } catch {
-                // The next form, as TypeScript tries them
-            }
-        }
+    const found =
+        spec.startsWith('.') || isAbsolute(spec)
+            ? fileOf(resolve(dirname(from), spec))
+            : packageConfig(createRequire(from), spec);
+    if (!found) {
+        throw new Error(`${from} extends '${spec}', which names no file`);
     }
-    throw new Error(`${from} extends '${spec}', which names no file`);
+    return found;
+}
+
+/** The file at a path, as it is or with `.json` */
+function fileOf(path: string): string | undefined {
+    return [path, `${path}.json`].find(candidate => existsSync(candidate));
+}
+
+/** The config that a package, or a path in one, names */
+function packageConfig(
+    require: NodeJS.Require,
+    spec: string
+): string | undefined {
+    return (
+        resolveJson(require, spec) ??
+        resolveJson(require, `${spec}.json`) ??
+        tsconfigField(require, spec) ??
+        resolveJson(require, `${spec}/tsconfig.json`)
+    );
+}
+
+/** The JSON file that Node resolves a specifier to, if it resolves to one: a "main" names JavaScript */
+function resolveJson(
+    require: NodeJS.Require,
+    spec: string
+): string | undefined {
+    try {
+        const found = require.resolve(spec);
+        return found.endsWith('.json') ? found : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** The file that "tsconfig" names in the package.json of a package, or of a folder of one */
+function tsconfigField(
+    require: NodeJS.Require,
+    spec: string
+): string | undefined {
+    const manifest = resolveJson(require, `${spec}/package.json`);
+    if (!manifest) {
+        return undefined;
+    }
+    try {
+        const field = asObject(
+            JSON.parse(readFileSync(manifest, 'utf8'))
+        ).tsconfig;
+        return typeof field === 'string'
+            ? resolve(dirname(manifest), field)
+            : undefined;
+    } catch {
+        // Not a package.json that names a config
+        return undefined;
+    }
 }
 
 /** The options that matter here, with paths resolved from the config that sets them */
@@ -156,13 +199,19 @@ const keepStrings = (_: string, string?: string): string => string ?? '';
 
 /**
  * The value of JSON with comments and trailing commas, as tsconfig.json and
- * VS Code's settings.json are. Throws as `JSON.parse` does.
+ * VS Code's settings.json are, after a byte order mark if it has one. Throws
+ * as `JSON.parse` does.
  */
 export function parseJsonc(text: string): unknown {
     // Comments go first, since one may stand between a comma and a bracket
     return JSON.parse(
-        text
+        withoutByteOrderMark(text)
             .replaceAll(COMMENT, keepStrings)
             .replaceAll(TRAILING_COMMA, keepStrings)
     );
+}
+
+/** The text after a byte order mark, which TypeScript accepts and `JSON.parse` doesn't */
+function withoutByteOrderMark(text: string): string {
+    return text.startsWith('\uFEFF') ? text.slice(1) : text;
 }

@@ -323,12 +323,14 @@ function checksWithoutMappers(
 ): boolean {
     const at = words.findIndex(word => /(?:^|\/)(?:tsc|tsrs)$/.test(word));
     const args = words.slice(at + 1);
+    // TypeScript reads its flags in any case, as `--runexternalcode`
+    const flags = args.map(arg => arg.toLowerCase());
     // Not TypeScript, with the flag, or in a mode that checks nothing
     if (
         at === -1 ||
-        args.some(arg =>
-            /^--?(?:runExternalCode|lsp|api|version|v|help|h|init|showConfig)$/.test(
-                arg
+        flags.some(flag =>
+            /^--?(?:runexternalcode|lsp|api|version|v|help|h|init|showconfig)$/.test(
+                flag
             )
         )
     ) {
@@ -337,10 +339,10 @@ function checksWithoutMappers(
 
     // The project of -p, the projects that -b names, or the config in the
     // folder that the script runs in
-    const projectAt = args.findIndex(
-        arg => arg === '-p' || arg === '--project'
+    const projectAt = flags.findIndex(
+        flag => flag === '-p' || flag === '--project'
     );
-    const build = args.includes('-b') || args.includes('--build');
+    const build = flags.includes('-b') || flags.includes('--build');
     let projects = projectAt === -1 ? [] : [args[projectAt + 1] ?? '.'];
     if (build) {
         projects = args.filter(arg => !arg.startsWith('-'));

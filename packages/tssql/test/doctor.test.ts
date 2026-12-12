@@ -219,6 +219,9 @@ describe('tssql doctor', () => {
             typecheck: 'tsc -p . && echo checked',
             ok: 'tsc --runExternalCode',
             other: 'tsc -p other.json',
+            // tsc reads its flags in any case
+            lower: 'tsc --runexternalcode',
+            upper: 'tsc -P other.json',
             build: 'tsrs -b',
             server: 'tsc --lsp --stdio',
             test: 'node --test'
@@ -344,6 +347,52 @@ describe('tssql doctor', () => {
         expect(stdout).toMatch(
             /error: The project's config can't be read: .*tsconfig\.json extends '\.\/missing\.json', which names no file\./
         );
+    });
+
+    it('reads a config that extends a package, whose config TypeScript finds without its main', () => {
+        // Measured on typescript@7.1.1-rc: `extends` of a package takes its
+        // tsconfig.json, or the file that "tsconfig" in its package.json
+        // names, and never its "main"
+        const base = JSON.stringify({ compilerOptions: TSCONFIG.compilerOptions });
+        const extending = JSON.stringify({ ...TSCONFIG, compilerOptions: {}, extends: 'shared' });
+        const packages: Array<Record<string, string>> = [
+            {
+                'node_modules/shared/package.json': JSON.stringify({ main: 'index.js' }),
+                'node_modules/shared/tsconfig.json': base
+            },
+            {
+                'node_modules/shared/package.json': JSON.stringify({
+                    main: 'index.js',
+                    tsconfig: './base.json'
+                }),
+                'node_modules/shared/base.json': base
+            }
+        ];
+        for (const files of packages) {
+            const project = setUp({
+                files: {
+                    ...files,
+                    'node_modules/shared/index.js': 'module.exports = {};\n',
+                    'tsconfig.json': extending
+                }
+            });
+            expect(tsc(project)).toBe('');
+
+            const { status, stdout } = doctor(project);
+            expect(lines(stdout).at(-1)).toBe('No problems found.');
+            expect(status).toBe(0);
+        }
+    });
+
+    it('reads a config that starts with a byte order mark, as TypeScript does', () => {
+        const project = setUp({
+            files: { 'tsconfig.json': `\uFEFF${JSON.stringify(TSCONFIG)}` }
+        });
+        expect(tsc(project)).toBe('');
+
+        const { status, stdout } = doctor(project);
+        expect(lines(stdout).at(-1)).toBe('No problems found.');
+        expect(status).toBe(0);
     });
 
     it('refuses more than one project', () => {
