@@ -343,6 +343,7 @@ export class CheckedTyper implements StatementTyper {
     #describer: Promise<Pick<PgliteDescriber, 'type' | 'close'>> | undefined;
     readonly #cache = new Map<string, Promise<Typing>>();
     readonly #confirmAll: boolean;
+    #closed = false;
 
     constructor(
         schema: Schema,
@@ -395,7 +396,12 @@ export class CheckedTyper implements StatementTyper {
         return structuredClone(await cached);
     }
 
+    /**
+     * Closes PGlite if it was started, and keeps it from starting: a statement that needs
+     * Postgres from here on is rejected, while one the static typer types is still answered.
+     */
     async close(): Promise<void> {
+        this.#closed = true;
         const describer = this.#describer;
         this.#describer = undefined;
         if (describer !== undefined) {
@@ -408,6 +414,12 @@ export class CheckedTyper implements StatementTyper {
         const own = this.schema.type(sql);
         if (own.kind === 'typed' && !this.#confirmAll) {
             return own;
+        }
+        if (this.#closed) {
+            // Nothing would close a PGlite started now.
+            throw new Error(
+                'the typer is closed: Postgres (PGlite) is not started for this statement'
+            );
         }
         this.#describer ??= this.#start();
         let describer: Pick<PgliteDescriber, 'type' | 'close'>;

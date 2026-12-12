@@ -115,6 +115,24 @@ describe('the server', () => {
         });
     });
 
+    it("doesn't start PGlite for an invalid statement once the project is closed", async () => {
+        const { project } = await Project.open({
+            configFileName: join(fixtures, 'basic', 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        // The static typer is loaded, and PGlite isn't yet
+        expect((await project.transform(content)).diagnostics ?? []).toEqual([]);
+        await project.close();
+        // The server answers a transform that rejects with an error for the file
+        await expect(
+            project.transform(
+                'import { sql } from "tssql";\nexport const q = () => sql`select nmae from users`;'
+            )
+        ).rejects.toThrow(/the typer is closed/);
+    });
+
     it("reports a schema file's syntax error in Postgres' words, for either typer", async () => {
         const dir = projectDir({
             'schema.sql': 'create table t (id int);\ncreate tabel u (id int);'

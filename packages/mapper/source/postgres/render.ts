@@ -26,6 +26,7 @@ function sqlType(
     depth = 0
 ): SqlType | undefined {
     const t = catalog.type(oid);
+    // The depth is a guard against a cycle in the catalog's data: deeper nesting renders as `unknown`
     if (!t || depth > 8) {
         return undefined;
     }

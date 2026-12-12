@@ -61,6 +61,16 @@ describe('CheckedTyper with a stand-in describer', () => {
         await typer.close();
         expect(typer.started).toBe(false);
     });
+
+    it('does not start Postgres once it is closed, and still gives the static answers', async () => {
+        starts = 0;
+        const typer = await CheckedTyper.open(schemaSql, { describer });
+        await typer.close();
+        await expect(typer.type('select nope from t')).rejects.toThrow(/the typer is closed/u);
+        expect(starts).toBe(0);
+        expect(typer.started).toBe(false);
+        expect((await typer.type('select id from t')).kind).toBe('typed');
+    });
 });
 
 describe('CheckedTyper over PGlite', () => {

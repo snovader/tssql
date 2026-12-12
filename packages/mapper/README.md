@@ -81,13 +81,16 @@ The mapper types statements only through the `Typer` interface in
   it, loaded with the same files for the first statement that the static typer
   calls invalid or can't type. It confirms the error, which is then reported in
   Postgres' words with its hint, or types the statement itself, with every
-  column nullable. A project whose statements all type never loads PGlite, which
-  takes about 0.7 s and 800 MB to start.
+  column nullable and no parameter nullable. A project whose statements all type
+  never loads PGlite, which takes about 0.7 s and 800 MB to start. A statement
+  that the static typer types is not checked by Postgres, so an error that only
+  Postgres would report is not reported. `"typer": "pglite"` checks every
+  statement.
 - With `schema` and `"typer": "pglite"`, the Postgres typer in
-  `source/postgres/` over PGlite: Postgres describes every statement, and the
-  mapper works out what can be NULL from the statement, less precisely than the
-  static typer does. A schema file that the static typer refuses is typed this
-  way too.
+  `source/postgres/` over PGlite: Postgres checks and describes every statement,
+  and the mapper works out what can be NULL from the statement, less precisely
+  than the static typer does. A schema file that the static typer refuses is
+  typed this way too.
 - Without `schema`, the Postgres typer over the database that `DATABASE_URL`
   names.
 
