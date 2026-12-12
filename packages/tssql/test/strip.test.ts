@@ -1,5 +1,6 @@
 // `tssql strip`: the specifiers and imports that it rewrites, the source that it
-// strips, and the command over a copy of the fixture library, which tsc built
+// strips, and the command over a copy of the fixture library, which tsc builds
+// with the content mapper
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { init } from 'es-module-lexer';
@@ -9,7 +10,10 @@ import {
     fixture,
     node,
     packageDirectory,
+    run,
+    succeeded,
     temporaryDirectory,
+    tscBin,
     type Ran
 } from './support/process.ts';
 
@@ -109,12 +113,30 @@ describe('stripSource', () => {
 
 describe('tssql strip, on a library that tsc built', () => {
     const directory = temporaryDirectory();
+    const built = join(directory.path, 'built');
     let copies = 0;
 
-    /** A copy of the fixture library, with its package.json's `type` changed if given */
+    beforeAll(() => {
+        // Into a copy, whose package.json makes the declarations ES modules,
+        // as the .tssql file is (TS18125); tsc finds the mapper from the
+        // fixture's tsconfig.json, in the workspace
+        cpSync(fixture('library'), built, { recursive: true });
+        const tsc = run(tscBin, [
+            '-p',
+            fixture('library'),
+            '--runExternalCode',
+            '--pretty',
+            'false',
+            '--outDir',
+            join(built, 'dist')
+        ]);
+        succeeded(tsc, 'tsc');
+    });
+
+    /** A copy of the library that tsc built, with its package.json's `type` changed if given */
     function library(type?: string | null): string {
         const path = join(directory.path, `library-${copies++}`);
-        cpSync(fixture('library'), path, { recursive: true });
+        cpSync(built, path, { recursive: true });
         if (type !== undefined) {
             const packageJson = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as {
                 type?: string;
@@ -180,7 +202,7 @@ describe('tssql strip, on a library that tsc built', () => {
         expect(js).not.toContain('Query<User>');
         expect(js.split('\n')).toHaveLength(source.split('\n').length);
         expect(readFileSync(join(path, 'dist/queries.d.ts'), 'utf8')).toBe(
-            readFileSync(join(fixture('library'), 'dist/queries.d.ts'), 'utf8')
+            readFileSync(join(built, 'dist/queries.d.ts'), 'utf8')
         );
     });
 
@@ -190,8 +212,8 @@ describe('tssql strip, on a library that tsc built', () => {
         const { status, stdout, stderr } = importInstalled(path);
         expect(stderr).toBe('');
         expect(JSON.parse(stdout)).toEqual({
-            text: "select id, name as $1 from users where active = $2 -- from './format.ts'",
-            values: ['"name"', true],
+            text: "select id, name from users where active = $1 and name <> $2 -- from './format.ts'",
+            values: [true, '"name"'],
             quoted: '"x"'
         });
         expect(status).toBe(0);
