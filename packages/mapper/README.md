@@ -47,6 +47,60 @@ TS18125.
 The language server loads the mapper only from a `node_modules` inside an open
 workspace folder. Installed elsewhere, it reports TS18124.
 
+## Lint and format
+
+A `.tssql` file is TypeScript under another name. oxfmt can format it, and
+oxlint's type-aware rules can see its types, but each needs a setting. This was
+checked with oxfmt 0.82.0, oxlint 1.97.0 and tsrs 7.1.0-rc.3.
+
+### Format with oxfmt
+
+Tell oxfmt that `.tssql` files are TypeScript, in its configuration:
+
+```ts
+import { defineConfig } from 'oxfmt';
+
+export default defineConfig({
+    associations: [{ files: ['**/*.tssql'], language: 'typescript' }]
+});
+```
+
+oxfmt then formats the file's code, and the expressions in each `${}`. It leaves
+the text of each `` sql`…` `` template as it is written: it doesn't format SQL.
+
+Formatting can move a statement to the next line, as it breaks a long arrow
+function. A `// @ts-expect-error` above it then no longer covers the statement.
+Put the directive on the line just above the template.
+
+### Lint with oxlint
+
+oxlint runs its type-aware rules in `tsrs-lint` when `tsrs` is installed.
+`tsrs-lint` refuses a `tsconfig.json` that lists a content mapper:
+
+```text
+tsconfig.json:20:5: error typescript(tsconfig-error): Invalid tsconfig help: Content mappers require the '--runExternalCode' command line flag to be enabled.
+```
+
+oxlint passes `tsrs-lint` no flags of its own, so `tsrs-lint` takes
+`--runExternalCode` from the environment. Only the value `1` turns it on:
+
+```sh
+TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --type-aware
+```
+
+Set it wherever oxlint runs: in the script that lints, and in CI. Run without
+it, oxlint prints that error alone and exits with 1. An editor's oxlint needs
+the variable in its environment too, which wasn't checked.
+
+As with `tsc --runExternalCode`, this runs the mapper from `node_modules`. The
+rules in `.ts` files then see the types that the mapper gives the `.tssql` files
+that they import.
+
+What doesn't work yet: oxlint reports nothing in a `.tssql` file itself. It
+lints only the extensions that it knows, and has no setting that adds one, so no
+rule runs there. Even with `--type-check`, its type errors and SQL errors show
+only in `tsc`.
+
 ## Options
 
 | Option           | Default          | What it does                                                                                    |

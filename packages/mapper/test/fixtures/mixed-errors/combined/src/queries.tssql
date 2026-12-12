@@ -1,7 +1,9 @@
-import { sql } from "tssql";
+import { sql } from 'tssql';
 
-export const getUser = (id: number) => sql`select id, nmae from users where id = ${id}`;
+export const getUser = (id: number) =>
+    sql`select id, nmae from users where id = ${id}`;
 
 export const listUsers = () => sql`select id, name from users where`;
 
-export const getPost = (id: number) => sql`select id, title from posts where id = ${id}`;
+export const getPost = (id: number) =>
+    sql`select id, title from posts where id = ${id}`;
