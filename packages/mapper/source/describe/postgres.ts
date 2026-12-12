@@ -1,6 +1,6 @@
 // Statements described by a running Postgres (a dev database, through postgres.js). Nothing is
 // executed: postgres.js's `describe()` prepares the statement and reads back its types.
-import postgres from 'postgres';
+import postgres, { PostgresError } from 'postgres';
 import type { StatementError } from '../typer.ts';
 import type { Described, Describer } from './types.ts';
 
@@ -39,7 +39,7 @@ export async function openPostgres(url: string): Promise<Describer> {
             } catch (error) {
                 // Only the database's answer is about the statement: a lost
                 // connection rejects, so that the typer doesn't cache it
-                if (!(error instanceof postgres.PostgresError)) {
+                if (!(error instanceof PostgresError)) {
                     throw error;
                 }
                 return {
