@@ -1,0 +1,31 @@
+{
+    "compilerOptions": {
+        "module": "NodeNext",
+        "target": "ESNext",
+        "lib": ["ESNext"],
+        "types": ["node"],
+        "noEmit": true,
+        // Node runs the source by stripping its types: imports name the
+        // files that they import, and the syntax is the erasable kind
+        "allowImportingTsExtensions": true,
+        "erasableSyntaxOnly": true,
+        "verbatimModuleSyntax": true,
+        // Required with the mapper's outputExtensions (TS18120), even
+        // without emit
+        "rewriteRelativeImportExtensions": true,
+        "skipLibCheck": true
+    },
+    // Types the sql`` templates of .tssql files from the migrations, with no
+    // database. tsc runs a content mapper only with --runExternalCode.
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "schema": "migrations/*.sql",
+                // Kysely's PGlite dialect, whose rows PGlite decodes
+                "driver": "pglite"
+            }
+        }
+    ],
+    "include": ["src", "test"]
+}

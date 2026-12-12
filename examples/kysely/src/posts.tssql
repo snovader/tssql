@@ -1,0 +1,49 @@
+// Queries on posts: a fragment that several statements share, a statement
+// that branches on its options, and inserts and updates with `returning`
+
+import { sql } from 'tssql';
+
+/** What a reader may see, as a fragment that statements splice in */
+const visible = sql.fragment`p.status = 'published'`;
+
+export const createPost = (
+    authorId: number,
+    title: string,
+    body: string | null,
+    tags: string[]
+) => sql`
+    insert into posts (author_id, title, body, tags)
+    values (${authorId}, ${title}, ${body}, ${tags})
+    returning id, title, status, created_at`;
+
+export const publishPost = (id: number) => sql`
+    update posts
+    set status = 'published', published_at = now()
+    where id = ${id} and status = 'draft'
+    returning id, status, published_at`;
+
+export const postById = (id: number) => sql`
+    select p.id, p.title, p.body, u.name as author
+    from posts p
+    join users u on u.id = p.author_id
+    where p.id = ${id} and ${visible}`;
+
+export interface PostSearch {
+    authorId?: number;
+    tag?: string;
+    /** The text of each post too, which a list leaves out */
+    withBody?: boolean;
+}
+
+/**
+ * Published posts, newest first. Each condition is a fragment, or nothing: the
+ * mapper types every combination of them, and the row type is the union of
+ * the rows that they return.
+ */
+export const searchPosts = (search: PostSearch) => sql`
+    select p.id, p.title, ${search.withBody ? sql`p.body,` : sql``} p.tags, p.published_at
+    from posts p
+    where ${visible}
+    ${search.authorId != null ? sql`and p.author_id = ${search.authorId}` : sql``}
+    ${search.tag ? sql`and ${search.tag} = any (p.tags)` : sql``}
+    order by p.published_at desc, p.id desc`;
