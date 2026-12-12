@@ -105,6 +105,7 @@ export class SchemaTyper implements Typer {
             const hint = typing.hint ?? sentence(typing.notes ?? []);
             return {
                 ok: false,
+                kind: typing.syntax ? 'syntax' : 'semantic',
                 message: typing.message,
                 ...(typing.position != null && {
                     position: typing.position
@@ -116,6 +117,7 @@ export class SchemaTyper implements Typer {
         // read, as the note says, so there is no answer about the statement
         return {
             ok: false,
+            kind: 'failure',
             message: `tssql can't type this statement from the schema files: ${[typing.reason, ...(typing.notes ?? [])].join('; ')}`
         };
     }

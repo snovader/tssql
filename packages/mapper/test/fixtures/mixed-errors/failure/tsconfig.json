@@ -1,0 +1,14 @@
+{
+    // Nothing to type against: no schema files, and a database URL that is
+    // never set
+    "extends": "../../tsconfig.base.json",
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "databaseUrlEnv": "TSSQL_FIXTURE_NEVER_SET"
+            }
+        }
+    ],
+    "include": ["src"]
+}

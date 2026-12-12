@@ -1,5 +1,6 @@
 // Statements described by a running Postgres (a dev database, through postgres.js). Nothing is
 // executed: postgres.js's `describe()` prepares the statement and reads back its types.
+import { isSyntaxError } from '@tssql/typer';
 import postgres, { PostgresError } from 'postgres';
 import type { StatementError } from '../typer.ts';
 import type { Described, Describer } from './types.ts';
@@ -46,6 +47,7 @@ export async function openPostgres(url: string): Promise<Describer> {
                 }
                 return {
                     ok: false,
+                    kind: isSyntaxError(error) ? 'syntax' : 'semantic',
                     message: error.message,
                     ...(error.position && { position: Number(error.position) }),
                     ...(error.hint && { hint: error.hint })

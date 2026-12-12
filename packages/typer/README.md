@@ -11,12 +11,12 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,676 statements in 14 suites). Column names,
-  column types, parameter types and errors (message and position) must agree
-  with Postgres. Three suites, `review`, `review-extra` and `triggers`, come
-  with seed rows: every statement of theirs that both typers accept is also run,
-  and a column the static typer calls NOT NULL must hold no NULL, and the row
-  count must fit the cardinality.
+- **Statements** (`test/corpus`, 1,685 statements in 14 suites). Column names,
+  column types, parameter types and errors (message, position, and whether it is
+  a syntax error) must agree with Postgres. Three suites, `review`,
+  `review-extra` and `triggers`, come with seed rows: every statement of theirs
+  that both typers accept is also run, and a column the static typer calls NOT
+  NULL must hold no NULL, and the row count must fit the cardinality.
 - **DDL scenarios** (`test/corpus/ddl`, 125 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
@@ -27,7 +27,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,676                   | 1,610       | 1           | 30           | 0          | 26      | 9               | 0 of 468 run     |
+| Statements    | 1,685                   | 1,619       | 1           | 30           | 0          | 26      | 9               | 0 of 468 run     |
 | DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -55,6 +55,15 @@ What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The
 cross-check (`CheckedTyper` with `confirm: 'all'`, or `verify`) closes that gap
 where it matters.
+
+An error says whether it is a syntax error, in `syntax`: one that Postgres'
+parser raises, rather than its analyzer. The static typer's parser is
+libpg-query, which is Postgres' parser, so the two agree, and the corpus checks
+that they do. SQLSTATE doesn't draw this line: the analyzer raises
+`syntax_error` (42601) for `INSERT has more target columns than expressions`,
+and the parser raises `windowing_error` (42P20) for a frame that starts after it
+ends. `isSyntaxError` classifies an error that a Postgres returns by the source
+file that raised it, and by SQLSTATE 42601 where the server leaves the file out.
 
 Where Postgres types a statement in the static typer's place, after an error
 that it doesn't confirm or a give-up, the answer has a note that says so.

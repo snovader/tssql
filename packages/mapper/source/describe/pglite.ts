@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { isSyntaxError, type PostgresErrorFields } from '@tssql/typer';
 import type { StatementError } from '../typer.ts';
 import type { Described, Describer } from './types.ts';
 
@@ -59,11 +60,16 @@ export async function describeStatement(
         throwOnError: false
     });
     const error = messages.find(m => m.name === 'error') as
-        | { message: string; position?: string; hint?: string }
+        | ({
+              message: string;
+              position?: string;
+              hint?: string;
+          } & PostgresErrorFields)
         | undefined;
     if (error) {
         return {
             ok: false,
+            kind: isSyntaxError(error) ? 'syntax' : 'semantic',
             message: error.message,
             ...(error.position && { position: Number(error.position) }),
             ...(error.hint && { hint: error.hint })

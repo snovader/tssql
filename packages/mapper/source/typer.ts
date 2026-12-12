@@ -1,9 +1,9 @@
 // What the mapper needs from whatever types SQL: given one statement's text,
 // with `$1`, `$2`, ... for its values, the TypeScript types of its row and of
 // its parameters, and how many rows it returns, or the error that makes it
-// invalid. The mapper talks to typing through this interface alone, so that a
-// typer from another package can stand in for the Postgres one. This file
-// imports nothing.
+// invalid, and what kind of error it is. The mapper talks to typing through
+// this interface alone, so that a typer from another package can stand in for
+// the Postgres one. This file imports nothing.
 
 /** One column of a statement's row */
 export interface Column {
@@ -35,9 +35,21 @@ export interface StatementTypes {
     cardinality: Cardinality;
 }
 
+/**
+ * What kind of error keeps a statement from typing, which decides how it reaches TypeScript:
+ *
+ * - `syntax`: Postgres' parser refuses the statement.
+ * - `semantic`: the parser takes it, and the rest of Postgres doesn't: an unknown column, a
+ *   parameter of the wrong type.
+ * - `failure`: the typer has no answer about the statement, such as when it can't follow the
+ *   schema files and Postgres can't be asked either.
+ */
+export type ErrorKind = 'syntax' | 'semantic' | 'failure';
+
 /** A statement that doesn't, and why */
 export interface StatementError {
     ok: false;
+    kind: ErrorKind;
     message: string;
     /** Where the error is: 1-based, in characters of the statement's text */
     position?: number;

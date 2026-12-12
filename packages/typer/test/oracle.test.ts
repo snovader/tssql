@@ -46,6 +46,12 @@ for (const suite of suites) {
                         c.invalid
                     );
                 }
+                if (c.syntax != null) {
+                    expect(
+                        o.postgres.kind === 'error' && o.postgres.syntax,
+                        `postgres: ${short(o.postgres)}`
+                    ).toBe(c.syntax);
+                }
                 const expected = known.get(c.sql);
                 const got = o.difference;
                 if (expected != null) {

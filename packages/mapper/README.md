@@ -57,34 +57,50 @@ workspace folder. Installed elsewhere, it reports TS18124.
 | `driver`         | `"pg"`           | The client that decodes rows: `"pg"`, `"postgres"` or `"pglite"`, which decides some types      |
 | `modules`        | `["tssql"]`      | The modules whose `sql` export is the tag                                                       |
 | `maxVariants`    | `64`             | How many combinations of optional fragments one statement may have                              |
-| `sqlErrors`      | `"directives"`   | How a statement's errors reach TypeScript: `"directives"` or `"diagnostics"`, described below   |
+| `sqlErrors`      | `"by-kind"`      | How a statement's errors reach TypeScript: `"by-kind"` or `"diagnostics"`, described below      |
 
 ## SQL errors and type errors
 
 TypeScript treats a content mapper's transform diagnostics as parse errors, and
 `tsc` reports no type errors for a project that has any
 (microsoft/TypeScript#65462, closed as intended). Its documentation says not to
-use them for semantic errors, which most SQL errors are. So by default,
-`"sqlErrors": "directives"`, the mapper reports each error as an unused `Expect`
-diagnostic directive, which TypeScript counts among the type errors. With one
-SQL error and one type error, `tsc` prints both:
+use them for semantic errors. So the mapper reports each error by its kind:
+
+| Kind     | What it is                                                               | Reported as                  |
+| -------- | ------------------------------------------------------------------------ | ---------------------------- |
+| Syntax   | Postgres' parser refuses the statement: `syntax error at end of input`   | a transform diagnostic       |
+| Semantic | The parser takes it, and the rest of Postgres doesn't: an unknown column | an unused `Expect` directive |
+| Failure  | Nothing can type the statement: no database, too many variants, a crash  | a transform diagnostic       |
+
+A semantic error, as an unused `Expect` diagnostic directive, counts among the
+type errors. With one semantic error and one type error, `tsc` prints both:
 
 ```text
 src/main.ts(5,14): error TS2322: Type 'string' is not assignable to type 'number'.
 src/queries.tssql(3,55): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
 ```
 
-Since they are reported by the checker, a run that skips checking skips them:
-`tsc --noCheck` prints no SQL errors, and neither does a `.tssql` file with
+Since the checker reports it, a run that skips checking skips it:
+`tsc --noCheck` prints no semantic errors, and neither does a `.tssql` file with
 `// @ts-nocheck`.
 
-With `"sqlErrors": "diagnostics"`, the mapper reports them as transform
-diagnostics instead. They show whether or not TypeScript checks, but while there
-is one, `tsc` prints nothing else:
+A syntax error or a failure shows whether or not TypeScript checks. While there
+is one, `tsc` prints nothing else, as for a syntax error in a `.ts` file. With a
+syntax error, a semantic error and a type error, it prints only the syntax
+error:
 
 ```text
-src/queries.tssql(3,55): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+src/queries.tssql(5,68): error tssql1001: syntax error at end of input
 ```
+
+A syntax error is one that Postgres' parser raises, which isn't the same as its
+SQLSTATE `syntax_error`: `INSERT has more target columns than expressions` is a
+semantic error. `@tssql/typer`'s README says how errors are told apart.
+
+With `"sqlErrors": "diagnostics"`, the mapper reports every error as a transform
+diagnostic. Semantic errors then show under `--noCheck` too, and hide the type
+errors like the others. It is also the fallback should a TypeScript release stop
+reporting the directives.
 
 The language server shows the same in both modes: every SQL error and every type
 error, each at its place. `docs/research/sql-error-reporting.md` in the

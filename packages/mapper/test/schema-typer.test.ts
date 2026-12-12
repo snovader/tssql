@@ -167,6 +167,7 @@ describe('PGlite behind the schema-file typer', () => {
         const typer = await SchemaTyper.open([file], dir, 'pg');
         expect(await typer.statement('select nmae from users')).toEqual({
             ok: false,
+            kind: 'semantic',
             message: 'column "nmae" does not exist',
             position: 8,
             hint: 'Perhaps you meant to reference the column "users.name".'
@@ -220,6 +221,7 @@ describe('the schema-file typer checking every statement', () => {
         const typer = await SchemaTyper.open([file], dir, 'pg', 'all');
         expect(await typer.statement(missed)).toEqual({
             ok: false,
+            kind: 'semantic',
             message: 'could not identify an equality operator for type json',
             position: 17,
             hint: 'Reported by Postgres (PGlite): the static typer typed the statement.'
@@ -255,13 +257,21 @@ describe('the schema-file typer checking every statement', () => {
 
 describe("the fixtures' .tssql files", () => {
     const basicSchema = join(fixtures, 'basic', 'schema.sql');
-    const projects = ['basic', 'sql-errors', 'mixed-errors', 'ts-errors'];
+    const projects = [
+        'basic',
+        'sql-errors',
+        'mixed-errors/semantic',
+        'mixed-errors/syntax',
+        'mixed-errors/combined',
+        'ts-errors'
+    ];
     const mapped = (typer: Typer, content: string): Promise<unknown> =>
         transform(content, {
             modules: ['tssql'],
             maxVariants: 64,
             typer,
-            sqlErrors: 'diagnostics'
+            // By kind, so that each error's kind is compared too
+            sqlErrors: 'by-kind'
         });
 
     it('map to the same TypeScript and diagnostics as with the PGlite typer, cardinality apart', async () => {

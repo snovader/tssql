@@ -56,7 +56,7 @@ describe('the server', () => {
                 content,
                 projectHandle: 'p'
             });
-            expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0]).toMatchObject({
+            expect(result.diagnostics?.[0]).toMatchObject({
                 code: Code.Unavailable,
                 messageText: expect.stringMatching(/^\.env: EISDIR/)
             });
@@ -94,7 +94,7 @@ describe('the server', () => {
             compilerOptions: {}
         });
         const result = await project.transform(content);
-        expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0]).toMatchObject({
+        expect(result.diagnostics?.[0]).toMatchObject({
             code: Code.Unavailable,
             messageText: expect.stringMatching(/found no schema files/)
         });
@@ -121,7 +121,7 @@ describe('the server', () => {
         });
         await project.close();
         const result = await project.transform(content);
-        expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0]).toMatchObject({
+        expect(result.diagnostics?.[0]).toMatchObject({
             code: Code.Unavailable,
             messageText: 'tssql closed this project.'
         });
@@ -159,10 +159,7 @@ describe('the server', () => {
                 compilerOptions: {}
             });
             const result = await project.transform(content);
-            expect(
-                result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0],
-                typer
-            ).toMatchObject({
+            expect(result.diagnostics?.[0], typer).toMatchObject({
                 code: Code.Unavailable,
                 messageText: 'schema.sql: syntax error at or near "tabel"'
             });
@@ -193,6 +190,14 @@ describe('the server', () => {
             bad.diagnosticDirectives?.unusedExpectDirectiveDiagnostics.map(d => d.messageText)
         ).toEqual([
             'column "nmae" does not exist. Not confirmed by Postgres (PGlite), which refused the schema files: schema.sql: extension "nope" is not available.'
+        ]);
+        // What the static typer gives up on, nothing can type: a failure, which isn't a directive
+        const unknown = await project.transform(
+            'import { sql } from "tssql";\nexport const q = () => sql`select json_array(select id from users) as ids`;'
+        );
+        expect(unknown.diagnosticDirectives).toBeUndefined();
+        expect(unknown.diagnostics?.map(d => d.messageText)).toEqual([
+            expect.stringMatching(/^tssql can't type this statement from the schema files: /)
         ]);
         await project.close();
     });

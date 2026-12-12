@@ -109,7 +109,7 @@ function wrongNulls(c: Case, own: Typing): string[] {
 /** A typing in one line. */
 export function short(t: Typing): string {
     if (t.kind === 'error') {
-        return `error: ${t.message}${t.position == null ? '' : ` @${t.position}`}`;
+        return `${t.syntax ? 'syntax error' : 'error'}: ${t.message}${t.position == null ? '' : ` @${t.position}`}`;
     }
     if (t.kind === 'gave-up') {
         return `gave up: ${t.reason}`;

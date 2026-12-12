@@ -1,0 +1,13 @@
+{
+    // The SQL error alone: the file with the type error left out
+    "extends": "../../tsconfig.base.json",
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "databaseUrlEnv": "TSSQL_FIXTURE_NEVER_SET"
+            }
+        }
+    ],
+    "files": ["src/queries.tssql"]
+}
