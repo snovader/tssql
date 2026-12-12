@@ -264,7 +264,13 @@ function bind(
     return scopes;
 }
 
-/** `undefined` when the file cannot be parsed at all; TypeScript then reports the syntax error. */
+/**
+ * The templates of a file, or `undefined` when the parser throws.
+ *
+ * A syntax error doesn't make it throw: oxc-parser (0.162.0) then returns an empty program, so
+ * the scan has no roots, as for a file that doesn't import the tag. The file goes to TypeScript
+ * as it is, which reports the syntax error, and its queries have no types until it parses.
+ */
 export function scan(source: string, modules: string[]): Scan | undefined {
     let program: Node;
     try {
