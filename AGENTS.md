@@ -23,11 +23,11 @@ intent, not a requirement to preserve every detail.
   mapper, for example, `rpc.ts` frames the messages, `protocol.ts` has the
   protocol's types, `server.ts` answers its methods, `project.ts` holds one
   project's options and typer, `scan.ts` finds the templates, `variants.ts`
-  expands optional fragments, `transform.ts` writes the type arguments, and
-  `report.ts` decides how errors reach TypeScript. In the typer, `ddl.ts` builds
-  the catalog from schema files, `resolve.ts` has Postgres' rules of type
-  resolution, `infer.ts` types a statement, and `render.ts` writes Postgres
-  types as TypeScript.
+  expands optional fragments, `drivers.ts` says which drivers decode a row
+  alike, `transform.ts` writes the type arguments, and `report.ts` decides how
+  errors reach TypeScript. In the typer, `ddl.ts` builds the catalog from schema
+  files, `resolve.ts` has Postgres' rules of type resolution, `infer.ts` types a
+  statement, and `render.ts` writes Postgres types as TypeScript.
 - Each source file starts with a comment that says what the module is for and
   why it is as it is. Keep it true when the module changes.
 - Search for existing implementations and related abstractions before adding
@@ -126,10 +126,10 @@ review does.
   mapper protocol. The mapper sees only syntax: TypeScript never answers it, so
   `scan.ts` takes a `${}` for a fragment only where the source shows that it is
   one, and for a value everywhere else.
-- A `.tssql` file is TypeScript. The transform only adds type arguments after
-  each `sql` tag, and every character of the file maps back as it is, so that
-  hover, completion, rename, and go-to-definition work as in a `.ts` file. Keep
-  it so.
+- A `.tssql` file is TypeScript. The transform only adds type arguments, after
+  each `sql` tag and to each `SqlType`, and every character of the file maps
+  back as it is, so that hover, completion, rename, and go-to-definition work as
+  in a `.ts` file. Keep it so.
 - `protocol.ts` is written by hand from the schema that `typescript` ships, and
   `test/protocol.test.ts` checks its types and the mapper's messages against
   that schema. `typescript` stays a development dependency: the mapper never

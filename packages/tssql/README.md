@@ -14,15 +14,15 @@ Requires Node.js 24 or later. Only Node 26 is tested.
 
 ## Exports
 
-| Import            | What it is                                                                                           | Needs      |
-| ----------------- | ---------------------------------------------------------------------------------------------------- | ---------- |
-| `tssql`           | `sql`, `sql.fragment`, `isFragment`, `Query`, `Fragment`, `RowOf`, `Cardinality`, `CardinalityError` |            |
-| `tssql/kysely`    | `compile(query)`, `execute(db, query)`, `one`, `oneOrNull` and `none`                                | `kysely`   |
-| `tssql/pg`        | `prepared(query)`, `run(client, query)`, `one`, `oneOrNull`, `none` and `statementName`              | `pg`       |
-| `tssql/postgres`  | `run(sql, query)`, `one`, `oneOrNull` and `none`                                                     | `postgres` |
-| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports                                          |            |
-| `tssql/vite`      | `tssql()`, a Vite plugin                                                                             | `vite` 8   |
-| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries                                                      |            |
+| Import            | What it is                                                                                                                                             | Needs      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| `tssql`           | `sql`, `sql.fragment`, `isFragment`, `Query`, `Fragment`, `RowOf`, `Cardinality`, `CardinalityError`, `SqlType`, and `Driver`, `TypedFor` and `RunsOn` |            |
+| `tssql/kysely`    | `compile(query)`, `execute(db, query)`, `one`, `oneOrNull`, `none`, `WithDriver` and `DriverOf`                                                        | `kysely`   |
+| `tssql/pg`        | `prepared(query)`, `run(client, query)`, `one`, `oneOrNull`, `none` and `statementName`                                                                | `pg`       |
+| `tssql/postgres`  | `run(sql, query)`, `one`, `oneOrNull` and `none`                                                                                                       | `postgres` |
+| `tssql/register`  | `node --import tssql/register`, which runs `.tssql` imports                                                                                            |            |
+| `tssql/vite`      | `tssql()`, a Vite plugin                                                                                                                               | `vite` 8   |
+| `tssql` (command) | `tssql strip <rootDir> <outDir>`, for libraries                                                                                                        |            |
 
 The drivers and Vite are optional peer dependencies. The package has no
 dependencies of its own.
@@ -34,7 +34,7 @@ import { execute } from 'tssql/kysely';
 import { run } from 'tssql/pg';
 import { activeUsers } from './queries.tssql';
 
-// Kysely: a Kysely instance or a transaction
+// Kysely: a Kysely instance or a transaction, whose type names its driver
 const rows = await execute(db, activeUsers(true));
 
 // pg: a Client, Pool or PoolClient. pg prepares the statement on the server
@@ -49,6 +49,54 @@ pg and postgres.js keep a prepared statement for each text on each connection
 until it closes. A query whose text varies, such as one that splices a fragment
 per item of a list, prepares a statement for every length it's run with. Pass
 the list as one value instead: `where id = any(${ids})`.
+
+### Which driver decodes the rows
+
+The driver decides some of a row's types: pg and postgres.js decode an int8 to a
+string, PGlite to a number. The content mapper types the rows for its `driver`
+option. Where a row's types depend on it, the query's type says which drivers
+decode the row as typed, as `TypedFor`:
+
+```ts
+Query<{ n: string }, 'one'> & TypedFor<'pg' | 'postgres'>
+```
+
+Each adapter takes only a query that its driver decodes as typed:
+
+| Adapter          | Its driver                                    |
+| ---------------- | --------------------------------------------- |
+| `tssql/pg`       | `'pg'`                                        |
+| `tssql/postgres` | `'postgres'`                                  |
+| `tssql/kysely`   | the one that the Kysely's database type names |
+
+A query typed for another driver is a type error. A query that every driver
+decodes alike has no `TypedFor`, and runs with every adapter; so does one built
+without the mapper.
+
+Kysely's dialect decides its driver, and a `Kysely`'s type doesn't say which
+dialect it has. Name it in the database type, with `WithDriver`:
+
+| Dialect                          | Database type                       |
+| -------------------------------- | ----------------------------------- |
+| `PostgresDialect`, which uses pg | `Kysely<WithDriver<'pg'>>`          |
+| `PGliteDialect`                  | `Kysely<WithDriver<'pglite'>>`      |
+| With tables for Kysely's builder | `Kysely<Tables & WithDriver<'pg'>>` |
+
+```ts
+import { Kysely, PGliteDialect } from 'kysely';
+import type { WithDriver } from 'tssql/kysely';
+
+const db = new Kysely<WithDriver<'pglite'>>({ dialect: new PGliteDialect({ pglite }) });
+```
+
+A `Kysely` whose type names no driver, such as a `Kysely<unknown>`, runs only
+the queries that every driver decodes alike. Nothing checks that `WithDriver`
+names the dialect's driver, as nothing at the type level knows the dialect: keep
+them side by side.
+
+The query is still a plain object: `text` and `values` run it with any client,
+and `RowOf` gives its row. An adapter of your own takes
+`Query<Row> & RunsOn<'pg'>` to check the same.
 
 ### How many rows
 
@@ -102,6 +150,22 @@ README says.
 Without the content mapper, a query is `Query<Row, 'many'>`, which only `run`
 takes. A function declared to return `Query<Row>` returns a query of any
 cardinality, which only `run` takes too. Declare `Query<Row, 'one'>` to keep it.
+
+## The schema's types
+
+`SqlType<'name'>` is a type of the schema, named as in SQL:
+
+```ts
+// schema.tssql
+import type { SqlType } from 'tssql';
+
+export type PostStatus = SqlType<'post_status'>; // "draft" | "published" | "archived"
+```
+
+In a `.tssql` file, the content mapper fills it in from the schema: an enum is
+the union of its labels, a domain its base type, and the rest what the driver
+decodes it to. Anywhere else, it's `unknown`, so export it from a `.tssql` file
+and import it where it's needed. `@tssql/mapper`'s README says more.
 
 ## Running `.tssql` files
 

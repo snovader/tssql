@@ -1,10 +1,11 @@
 // postgres.js: runs a query as a prepared statement through `sql.unsafe`.
 // `one`, `oneOrNull` and `none` take only a query whose type allows them, and
-// check the rows.
+// check the rows. Each function takes only a query whose row postgres.js
+// decodes as typed.
 
 import type postgres from 'postgres';
 import { atMostOne, exactlyOne, noRows } from './cardinality.ts';
-import type { Query } from './index.ts';
+import type { Query, RunsOn } from './index.ts';
 
 /**
  * What `run` needs from postgres.js: a `sql` instance, a reserved connection
@@ -13,7 +14,10 @@ import type { Query } from './index.ts';
 export type Unsafe = Pick<postgres.Sql, 'unsafe'>;
 
 /** Runs the query as a prepared statement and returns its rows */
-export async function run<Row>(sql: Unsafe, query: Query<Row>): Promise<Row[]> {
+export async function run<Row>(
+    sql: Unsafe,
+    query: Query<Row> & RunsOn<'postgres'>
+): Promise<Row[]> {
     // The values are what the content mapper checked against the database,
     // which postgres.js's types can't know
     const values = [...query.values] as Array<postgres.ParameterOrJSON<never>>;
@@ -28,7 +32,7 @@ export async function run<Row>(sql: Unsafe, query: Query<Row>): Promise<Row[]> {
  */
 export async function one<Row>(
     sql: Unsafe,
-    query: Query<Row, 'one'>
+    query: Query<Row, 'one'> & RunsOn<'postgres'>
 ): Promise<Row> {
     return exactlyOne(await run(sql, query), query.text);
 }
@@ -39,7 +43,7 @@ export async function one<Row>(
  */
 export async function oneOrNull<Row>(
     sql: Unsafe,
-    query: Query<Row, 'one' | 'zero-or-one'>
+    query: Query<Row, 'one' | 'zero-or-one'> & RunsOn<'postgres'>
 ): Promise<Row | null> {
     return atMostOne(await run(sql, query), query.text);
 }
@@ -50,7 +54,7 @@ export async function oneOrNull<Row>(
  */
 export async function none(
     sql: Unsafe,
-    query: Query<unknown, 'none'>
+    query: Query<unknown, 'none'> & RunsOn<'postgres'>
 ): Promise<void> {
     noRows(await run(sql, query), query.text);
 }

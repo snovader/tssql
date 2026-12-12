@@ -92,6 +92,28 @@ describe('types', () => {
         ]);
     });
 
+    it('which drivers decode the row to its types', async () => {
+        const decodedBy = async (text: string, driver: Driver): Promise<unknown> => {
+            const typer = new PostgresTyper(db, driver);
+            const result = await typer.statement(text);
+            return result.ok && result.drivers;
+        };
+        // An int8 is a string in pg and postgres.js, a number in PGlite
+        expect(await decodedBy('select views from posts', 'pg')).toEqual(['pg', 'postgres']);
+        expect(await decodedBy('select views from posts', 'pglite')).toEqual(['pglite']);
+        // Every driver decodes an int4 and a text alike, and a parameter changes nothing
+        expect(await decodedBy('select id, name from users where id > $1', 'pg')).toEqual([
+            'pg',
+            'postgres',
+            'pglite'
+        ]);
+        expect(await decodedBy('update users set name = $1', 'pglite')).toEqual([
+            'pg',
+            'postgres',
+            'pglite'
+        ]);
+    });
+
     it('how many rows: none where the database says so, any number otherwise', async () => {
         const typer = new PostgresTyper(db, 'pg');
         const cardinality = async (text: string): Promise<unknown> => {
@@ -247,7 +269,9 @@ describe('a running Postgres, through postgres.js', () => {
                 { name: 'moods', type: '("happy" | "sad")[]' }
             ],
             params: ['number'],
-            cardinality: 'many'
+            cardinality: 'many',
+            // Only postgres.js parses an array of an enum
+            drivers: ['postgres']
         });
         // postgres.js reads no rows as rows of no columns: it can't tell an UPDATE from
         // `select from users`

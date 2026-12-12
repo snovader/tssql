@@ -7,9 +7,9 @@
 import { Schema, type SqlType, type Warning } from '@tssql/typer';
 import { CheckedTyper } from '@tssql/typer/pglite';
 import { columnType, paramType } from '@tssql/typer/render';
-import type { Driver } from '../config.ts';
+import { decodedAlike } from '../drivers.ts';
 import { debug } from '../rpc.ts';
-import type { StatementResult, Typer } from '../typer.ts';
+import type { Driver, StatementResult, Typer } from '../typer.ts';
 
 /**
  * Schema files that the static typer can't follow to the end, such as a DO block that may run
@@ -83,13 +83,14 @@ export class SchemaTyper implements Typer {
             // A type of Postgres' answer is never opaque; the static typer's answer is
             // Postgres' too where Postgres checked it and said nothing
             const confirmed = this.#confirmAll && typing.notes == null;
+            const row = decodedAlike(typing.columns, columnType, this.#driver);
             return {
                 ok: true,
-                columns: typing.columns.map(c => {
+                columns: typing.columns.map((c, i) => {
                     const opaque = confirmed ? undefined : opaqueType(c.type);
                     return {
                         name: c.name,
-                        type: columnType(c, this.#driver),
+                        type: row.types[i],
                         ...(opaque != null && {
                             note: `tssql: type "${opaque}" is defined nowhere in the schema files. The static typer takes it for an extension's, whose values arrive as text. If no extension makes it, the schema files are wrong.`
                         })
@@ -97,7 +98,8 @@ export class SchemaTyper implements Typer {
                 }),
                 params: typing.params.map(paramType),
                 // Where Postgres typed the statement, the describer's: `many`, or `none`
-                cardinality: typing.cardinality
+                cardinality: typing.cardinality,
+                drivers: row.drivers
             };
         }
         if (typing.kind === 'error') {

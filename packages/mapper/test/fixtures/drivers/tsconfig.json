@@ -1,0 +1,18 @@
+{
+    "extends": "../tsconfig.base.json",
+    "compilerOptions": {
+        // tssql/pg imports node:crypto
+        "types": ["node"]
+    },
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "schema": "../basic/schema.sql",
+                // Kysely's PGlite dialect, whose rows PGlite decodes
+                "driver": "pglite"
+            }
+        }
+    ],
+    "include": ["src"]
+}

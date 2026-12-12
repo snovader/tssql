@@ -1,0 +1,14 @@
+import { sql, type SqlType } from 'tssql';
+
+// The schema's types, which the mapper fills in
+export type PostStatus = SqlType<'post_status'>;
+export type Views = SqlType<'int8'>;
+export type Tags = SqlType<'text[]'>;
+
+// An int8, which PGlite decodes to a number, and pg and postgres.js to a string
+export const viewsOf = (id: number) =>
+    sql`select views from posts where id = ${id}`;
+
+// What every driver decodes alike, with an enum value
+export const titlesBy = (status: PostStatus) =>
+    sql`select title, status from posts where status = ${status}`;

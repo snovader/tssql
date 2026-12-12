@@ -16,6 +16,60 @@ the adapters' functions run the query, as `tssql`'s README describes. A
 statement with optional fragments gets the widest of its variants': one variant
 of exactly one row and another of none make `"zero-or-one"`.
 
+### Which driver decodes the row
+
+The row's types are those of the `driver` option, and some depend on it: pg and
+postgres.js decode an int8 to a string, PGlite to a number. Where another driver
+would decode a column to another type, the mapper adds a fourth argument, the
+drivers that decode every column as typed:
+
+```ts
+sql<{ n: string }, [], "one", "pg" | "postgres">`select count(*) as n from users`;
+```
+
+The query's type is then
+`Query<{ n: string }, "one"> & TypedFor<"pg" | "postgres">`, and an adapter of
+another driver refuses it, as `tssql`'s README describes. So a `driver` that
+doesn't match the adapter is a type error where it changes a type, rather than a
+wrong type. A statement with variants gets the drivers that decode every
+variant's row as typed. A row that every driver decodes alike gets no fourth
+argument, and runs with any adapter.
+
+### The schema's types
+
+`SqlType` from `tssql` names a type of the schema in TypeScript:
+
+```ts
+import type { SqlType } from 'tssql';
+
+export type PostStatus = SqlType<'post_status'>;
+```
+
+The mapper fills in the type as a second argument:
+`SqlType<'post_status', "draft" | "published" | "archived">`. It types the name
+as it types `select cast(null as post_status)`, so the name is written as in
+SQL, with a schema, quotes, or `[]`, and the type is what the driver decodes a
+value of it to:
+
+| The type   | In TypeScript                                            |
+| ---------- | -------------------------------------------------------- |
+| An enum    | The union of its labels                                  |
+| A domain   | Its base type's                                          |
+| A built-in | What the driver decodes it to: `SqlType<'int8'>` as well |
+| Any other  | `string`, as for a column of that type                   |
+
+The type follows `driver`, and has no mark of it: `SqlType<'int8'>` is `string`
+with pg and `number` with PGlite. A name that the schema doesn't have is an
+error at its place, like a statement's. The argument has to be the name of one
+type and nothing more: text that would end the cast, such as
+`'int4) from users where (true'`, is the error tssql1006. A `SqlType` with an
+error is `any`, as the row of a statement with one is.
+
+The mapper fills in `SqlType` only in a `.tssql` file, where it's imported from
+one of `modules`, under any local name or as `t.SqlType` of `import * as t`. It
+leaves alone a name that a type declared in the file has too. A `.ts` file
+imports the type from the `.tssql` file; elsewhere, `SqlType` is `unknown`.
+
 ## Use
 
 A project lists the mapper in its `tsconfig.json`, and runs `tsc` with
@@ -181,9 +235,9 @@ that `tsc` writes have `Query<any, any>`. A run that checks, or
 `"sqlErrors": "diagnostics"`, shows it.
 
 When nothing can type the statements, the reason is reported once in each
-`.tssql` file, on its first statement, rather than on each: no schema files, no
-database, or schema files that Postgres refuses. Postgres' error then names the
-schema file, its line and its column:
+`.tssql` file, on its first statement or `SqlType`, rather than on each: no
+schema files, no database, or schema files that Postgres refuses. Postgres'
+error then names the schema file, its line and its column:
 
 ```text
 src/posts.tssql(4,5): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist

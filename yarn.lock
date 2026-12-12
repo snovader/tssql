@@ -1143,6 +1143,7 @@ __metadata:
     "@electric-sql/pglite-socket": "npm:0.3.3"
     "@snovader/tsconfig": "npm:^0.1.0"
     "@tssql/typer": "workspace:*"
+    kysely: "npm:^0.29.9"
     libpg-query: "npm:18.3.0"
     oxc-parser: "npm:0.162.0"
     postgres: "npm:4.3.0"

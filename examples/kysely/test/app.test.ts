@@ -6,15 +6,15 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'hypotes';
-import type { Kysely } from 'kysely';
 import { execute, one, oneOrNull } from 'tssql/kysely';
-import { openDatabase } from '../src/database.ts';
+import { openDatabase, type Database } from '../src/database.ts';
 import { createPost, publishPost, searchPosts } from '../src/posts.tssql';
+import type { PostStatus, Role } from '../src/schema.tssql';
 import { authorStats, createUser } from '../src/users.tssql';
 
 const example = join(import.meta.dirname, '..');
 
-let db: Kysely<unknown>;
+let db: Database;
 
 beforeEach(async () => {
     db = await openDatabase();
@@ -52,10 +52,13 @@ it('decodes each column to the type that the mapper inferred', async () => {
     const createdAt: Date = user.created_at;
     const publishedAt: Date | null | undefined = published?.published_at;
     const count: number = stats.published;
+    const role: Role = user.role;
+    const status: PostStatus | undefined = published?.status;
     expect(createdAt).toBeInstanceOf(Date);
     expect(publishedAt).toBeInstanceOf(Date);
     expect(count).toBe(1);
-    expect(published?.status).toBe('published');
+    expect(role).toBe('author');
+    expect(status).toBe('published');
 });
 
 it('returns the columns of the variant that ran', async () => {

@@ -110,6 +110,8 @@ export const Code = {
     Unavailable: 1004,
     /** A bug in tssql */
     Internal: 1005,
+    /** `SqlType`'s argument isn't the name of a type, as a string literal */
+    SqlTypeName: 1006,
     /** An invalid value in the content mapper's options */
     InvalidOption: 1100
 } as const;

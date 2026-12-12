@@ -6,7 +6,7 @@ import {
     inputType as renderInput,
     outputType as renderOutput
 } from '@tssql/typer/render';
-import type { Driver } from '../config.ts';
+import type { Driver } from '../typer.ts';
 import type { Catalog } from './catalog.ts';
 
 const kinds: Record<string, SqlType['kind']> = {

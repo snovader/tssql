@@ -2,10 +2,12 @@
 // prepare it on the server once per connection. The name is a hash of the
 // text, so that a name never stands for two statements. `one`, `oneOrNull`
 // and `none` take only a query whose type allows them, and check the rows.
+// Each function takes only a query whose row pg decodes as typed: one typed
+// for PGlite's decoding, say, is a type error.
 
 import { createHash } from 'node:crypto';
 import { atMostOne, exactlyOne, noRows } from './cardinality.ts';
-import type { Query } from './index.ts';
+import type { Query, RunsOn } from './index.ts';
 
 export interface QueryConfig {
     name: string;
@@ -30,7 +32,7 @@ export function prepared(query: Query): QueryConfig {
 /** Runs the query as a prepared statement and returns its rows */
 export async function run<Row>(
     client: Queryable,
-    query: Query<Row>
+    query: Query<Row> & RunsOn<'pg'>
 ): Promise<Row[]> {
     const result = await client.query(prepared(query));
     return result.rows as Row[];
@@ -42,7 +44,7 @@ export async function run<Row>(
  */
 export async function one<Row>(
     client: Queryable,
-    query: Query<Row, 'one'>
+    query: Query<Row, 'one'> & RunsOn<'pg'>
 ): Promise<Row> {
     return exactlyOne(await run(client, query), query.text);
 }
@@ -53,7 +55,7 @@ export async function one<Row>(
  */
 export async function oneOrNull<Row>(
     client: Queryable,
-    query: Query<Row, 'one' | 'zero-or-one'>
+    query: Query<Row, 'one' | 'zero-or-one'> & RunsOn<'pg'>
 ): Promise<Row | null> {
     return atMostOne(await run(client, query), query.text);
 }
@@ -64,7 +66,7 @@ export async function oneOrNull<Row>(
  */
 export async function none(
     client: Queryable,
-    query: Query<unknown, 'none'>
+    query: Query<unknown, 'none'> & RunsOn<'pg'>
 ): Promise<void> {
     noRows(await run(client, query), query.text);
 }

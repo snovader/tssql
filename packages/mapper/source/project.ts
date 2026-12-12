@@ -31,7 +31,7 @@ import { transform, type Unavailable } from './transform.ts';
 import type { Typer } from './typer.ts';
 
 /** Bumped when the mapper's output changes, so incremental builds type the files again. */
-const VERSION = 4;
+const VERSION = 5;
 
 const fingerprintSql = `
   select md5(coalesce(string_agg(x, ',' order by x), '')) as fingerprint from (

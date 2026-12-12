@@ -3,8 +3,8 @@
 // and what comes back has the types that the mapper inferred from the
 // migrations.
 
-import type { Kysely } from 'kysely';
 import { execute, one, oneOrNull } from 'tssql/kysely';
+import type { Database } from './database.ts';
 import { createPost, postById, publishPost, searchPosts } from './posts.tssql';
 import { authorStats, createUser, userByEmail } from './users.tssql';
 
@@ -27,10 +27,7 @@ const drafts = [
  * Writes the drafts, and publishes those meant to be. Run in a transaction:
  * `execute` takes a transaction as it takes a `Kysely`.
  */
-async function writePosts(
-    db: Kysely<unknown>,
-    authorId: number
-): Promise<number[]> {
+async function writePosts(db: Database, authorId: number): Promise<number[]> {
     const ids: number[] = [];
     for (const draft of drafts) {
         const body = `About ${draft.title}.`;
@@ -47,7 +44,7 @@ async function writePosts(
     return ids;
 }
 
-export async function run(db: Kysely<unknown>): Promise<Report> {
+export async function run(db: Database): Promise<Report> {
     const ada = await one(db, createUser('Ada', 'ada@example.com', 'author'));
     await one(db, createUser('Brian', 'brian@example.com', 'reader'));
     const ids = await db.transaction().execute(trx => writePosts(trx, ada.id));
