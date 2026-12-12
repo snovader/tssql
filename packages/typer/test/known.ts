@@ -311,6 +311,48 @@ export const knownDdl: Record<
             why: 'a DO block that runs DDL makes the static typer give up on every statement'
         }
     ],
+    'a DO block that creates a type only where it is missing': [
+        {
+            kind: 'gave-up',
+            sql: 'insert into t values ($1, $2)',
+            why: 'a DO block that runs DDL makes the static typer give up on every statement'
+        },
+        {
+            kind: 'gave-up',
+            sql: 'select * from "public"."t"',
+            why: 'a DO block that runs DDL makes the static typer give up on every statement'
+        },
+        {
+            kind: 'gave-up',
+            sql: 'select id, m from t',
+            why: 'a DO block that runs DDL makes the static typer give up on every statement'
+        }
+    ],
+    'a DO block that performs a function of the schema changes it out of sight':
+        [
+            {
+                kind: 'gave-up',
+                sql: 'select * from "public"."t"',
+                why: 'a DO block that calls a function of the schema makes the static typer give up on every statement'
+            },
+            {
+                kind: 'gave-up',
+                sql: 'select hidden from t',
+                why: 'a DO block that calls a function of the schema makes the static typer give up on every statement'
+            }
+        ],
+    'a DO block that calls a procedure of the schema changes it out of sight': [
+        {
+            kind: 'gave-up',
+            sql: 'select * from "public"."u"',
+            why: 'a DO block that calls a procedure of the schema makes the static typer give up on every statement'
+        },
+        {
+            kind: 'gave-up',
+            sql: 'select x from u',
+            why: 'a DO block that calls a procedure of the schema makes the static typer give up on every statement'
+        }
+    ],
     'an extension Postgres does not have is refused': [
         {
             kind: 'schema-missed-error',

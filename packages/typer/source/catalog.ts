@@ -648,6 +648,20 @@ export class StaticCatalog {
         return [...user, ...builtin];
     }
 
+    /**
+     * Whether a call to the name can only mean one of pg_catalog's functions: neither the schema
+     * files nor anything else (an extension, a procedure) made one of that name.
+     */
+    isBuiltinProc(names: string[]): boolean {
+        const name = names.at(-1) ?? '';
+        const schema = names.length >= 2 ? names.at(-2) : 'pg_catalog';
+        return (
+            schema === 'pg_catalog' &&
+            this.#builtinProcs.has(name) &&
+            !this.#procs.has(name)
+        );
+    }
+
     addProc(p: Proc, replace: boolean): void {
         const list = (this.#procs.get(p.name) ?? []).filter(
             q => !(replace && q.schema === p.schema && sameArgs(q.args, p.args))

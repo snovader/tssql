@@ -94,10 +94,16 @@ it gave up on.
 
 ### Schema files
 
-- **A DO block that may run DDL** (its body mentions CREATE, ALTER, DROP,
-  EXECUTE or RENAME) leaves the catalog unknowable: every statement then gives
-  up, with that reason, and a warning says so. A DO block without them is
-  ignored.
+- **A DO block that may run DDL** leaves the catalog unknowable: its body
+  mentions CREATE, ALTER, DROP, EXECUTE or RENAME, or it calls with PERFORM or
+  CALL a function or procedure that is not pg_catalog's (one of the schema's, or
+  an extension's). `Schema.unfollowed` then says why and in which file, every
+  statement gives up with that reason, and an error in a later statement of the
+  files (the type a guarded `CREATE TYPE ... EXCEPTION WHEN duplicate_object`
+  made) is a warning, not a `SchemaError`. A DO block that does neither, or
+  calls only built-ins (`perform pg_sleep(1)`, `perform set_config(...)`), is
+  ignored. A call made otherwise (`select app.migrate()` at the top level of a
+  file, or inside the block with SELECT or an assignment) is not followed.
 - **ROLLBACK** undoes what the file did since it began or last committed, as
   when the file is sent as one query; a tool that sends statement by statement
   (psql) would keep what came before BEGIN.
@@ -117,4 +123,7 @@ it gave up on.
   nullable). Ordered-set aggregates, operator classes and the old aggregate
   syntax are skipped with a warning; statements that use them are false errors.
 - **Extensions.** Their types are kept opaque and their functions and operators
-  unknown: statements that use them give up.
+  unknown: statements that use them give up. A type that nothing in the schema
+  files defines is taken for an extension's where the files create one, with a
+  warning; otherwise it is the file's error. Each warning in `Schema.warnings`
+  names the file it comes from.

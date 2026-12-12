@@ -2,6 +2,7 @@
 // domains, generated columns, extensions and the search path.
 import { describe, expect, it } from 'hypotes';
 import { SchemaError } from '../source/ddl.ts';
+import { Schema } from '../source/typer.ts';
 import { schemaOf, typesOf } from './helpers.ts';
 
 describe('the static catalog', () => {
@@ -87,6 +88,38 @@ describe('the static catalog', () => {
             total: 'int8',
             maybe: 'int8?'
         });
+    });
+
+    it('says which file a warning, and what it cannot follow, come from', async () => {
+        const extension = await Schema.load([
+            { file: 'a.sql', sql: 'create table t (id int);' },
+            { file: 'b.sql', sql: 'create extension citext; create table u (name citext);' }
+        ]);
+        expect(
+            extension.warnings.filter(w => w.message.includes('is not defined')).map(w => w.file)
+        ).toEqual(['b.sql']);
+        const guarded = await Schema.load([
+            {
+                file: 'c.sql',
+                sql: `do $$ begin create type mood as enum ('ok'); exception when duplicate_object then null; end $$;
+                      create table u (m mood);`
+            }
+        ]);
+        expect(guarded.unfollowed).toEqual({
+            file: 'c.sql',
+            message: 'a DO block runs DDL that the static catalog cannot follow'
+        });
+        // What the block may have made is no error of the file's
+        expect(guarded.warnings.at(-1)).toEqual({
+            file: 'c.sql',
+            message:
+                'type "mood" does not exist, as far as the static catalog can tell after the DO block'
+        });
+        expect(guarded.type('select m from u').kind).toBe('gave-up');
+        // Without the DO block, the same is the file's error
+        await expect(
+            Schema.load([{ file: 'd.sql', sql: 'create table u (m mood);' }])
+        ).rejects.toThrow('d.sql: type "mood" does not exist');
     });
 
     it("keeps an extension's type opaque and does not guess its functions", async () => {

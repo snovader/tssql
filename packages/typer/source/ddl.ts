@@ -437,10 +437,15 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
             .find(d => d?.defname === 'as');
         const code = get(body?.arg, 'String')?.sval ?? '';
         // A block that only reads or writes rows changes nothing the typer reads. One that may
-        // run DDL leaves the catalog in a state the static typer cannot know.
-        if (/\b(?:create|alter|drop|execute|rename)\b/iu.test(code)) {
-            const message =
-                'a DO block runs DDL that the static catalog cannot follow';
+        // run DDL leaves the catalog in a state the static typer cannot know: DDL of its own, or
+        // a function or procedure that is not pg_catalog's, which may run some.
+        const called = calls(code).find(names => !cat.isBuiltinProc(names));
+        const message = /\b(?:create|alter|drop|execute|rename)\b/iu.test(code)
+            ? 'a DO block runs DDL that the static catalog cannot follow'
+            : called === undefined
+              ? undefined
+              : `a DO block calls ${called.join('.')}(), which may run DDL that the static catalog cannot follow`;
+        if (message !== undefined) {
             cat.unfollowed ??= { message };
             cat.warnings.push({
                 message: `${message}; statements are not typed statically`
@@ -449,6 +454,22 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     } else {
         cat.warnings.push({ message: `${kind} is not modelled` });
     }
+}
+
+/** What a PL/pgSQL block calls with PERFORM or CALL, as names: `perform app.migrate(1)`. */
+function calls(code: string): string[][] {
+    const part = String.raw`(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)`;
+    const call = new RegExp(
+        String.raw`\b(?:perform|call)\s+(${part}(?:\s*\.\s*${part})*)\s*\(`,
+        'giu'
+    );
+    return [...code.matchAll(call)].map(m =>
+        [...(m[1] ?? '').matchAll(new RegExp(part, 'gu'))].map(([p]) =>
+            p.startsWith('"')
+                ? p.slice(1, -1).replaceAll('""', '"')
+                : p.toLowerCase()
+        )
+    );
 }
 
 function alterEnum(cat: StaticCatalog, a: Body<'AlterEnumStmt'>): void {

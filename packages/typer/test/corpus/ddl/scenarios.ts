@@ -877,6 +877,49 @@ export const scenarios: Scenario[] = [
         statements: ['select hidden from t', 'select x from made']
     },
     {
+        name: 'a DO block that creates a type only where it is missing',
+        ddl: `
+            do $$ begin
+                create type mood as enum ('ok', 'sad');
+            exception when duplicate_object then null;
+            end $$;
+            create table t (id int primary key, m mood not null);`,
+        statements: ['select id, m from t', 'insert into t values ($1, $2)']
+    },
+    {
+        name: 'a DO block that calls only built-ins changes nothing',
+        ddl: `
+            create table t (id int not null);
+            do $$ begin
+                perform pg_sleep(0);
+                perform set_config('app.mode', 'migrate', false);
+                perform pg_catalog.pg_sleep(0);
+            end $$;`,
+        statements: ['select id from t']
+    },
+    {
+        name: 'a DO block that performs a function of the schema changes it out of sight',
+        ddl: `
+            create table t (id int);
+            create function add_hidden() returns void language plpgsql as $f$
+            begin
+                alter table t add column hidden text not null default '';
+            end $f$;
+            do $$ begin perform add_hidden(); end $$;`,
+        statements: ['select hidden from t']
+    },
+    {
+        name: 'a DO block that calls a procedure of the schema changes it out of sight',
+        ddl: `
+            create schema app;
+            create procedure app."Make U"() language plpgsql as $p$
+            begin
+                create table public.u (x int not null);
+            end $p$;
+            do $$ begin call app."Make U"(); end $$;`,
+        statements: ['select x from u']
+    },
+    {
         name: 'operators and casts of the schema',
         ddl: `
             create type cents as (amount bigint);
