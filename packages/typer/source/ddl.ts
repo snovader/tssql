@@ -48,14 +48,17 @@ export class SchemaError extends Error {
     readonly reason: string;
     /** The file, as the caller named it. */
     readonly file: string | undefined;
-    /** Where in the file: 1-based, in characters. */
+    /** Where in the file: 1-based, in UTF-16 code units, as TypeScript counts. */
     readonly position: number | undefined;
     /** The line of `position`, 1-based. */
     readonly line: number | undefined;
-    /** The column of `position`, 1-based, in characters. */
+    /** The column of `position`, 1-based, in UTF-16 code units. */
     readonly column: number | undefined;
 
-    /** `at` is where in `sql`, the file's text, the error is: 1-based, in characters. */
+    /**
+     * `at` is where in `sql`, the file's text, the error is: 1-based, in UTF-16 code units.
+     * Postgres and its parser count characters: `utf16Position` converts theirs.
+     */
     constructor(
         reason: string,
         file?: string,
@@ -91,7 +94,9 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
         throw new SchemaError(
             err.message,
             file,
-            at == null ? undefined : { sql, position: at + 1 }
+            at == null
+                ? undefined
+                : { sql, position: utf16Position(sql, at + 1) }
         );
     }
     // What a ROLLBACK undoes: everything since the file began or last committed, because a file
@@ -164,7 +169,19 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
     }
 }
 
-/** A byte offset of the parser's as a 1-based position in characters */
+/**
+ * A 1-based position in characters, as Postgres and its parser place an error, as a 1-based
+ * position in UTF-16 code units: a character outside the Basic Multilingual Plane is two.
+ */
+export function utf16Position(text: string, characters: number): number {
+    let offset = 0;
+    for (let i = 1; i < characters && offset < text.length; i++) {
+        offset += (text.codePointAt(offset) ?? 0) > 0xff_ff ? 2 : 1;
+    }
+    return offset + 1;
+}
+
+/** A byte offset of the parser's as a 1-based position in UTF-16 code units */
 export function charPosition(text: string, byteOffset: number): number {
     return (
         Buffer.from(text, 'utf8').subarray(0, byteOffset).toString('utf8')

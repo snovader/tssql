@@ -2,12 +2,13 @@
 // files into an in-process Postgres, a typer that has it confirm every error and give-up of the
 // static typer before showing it, and a verify run that diffs the two over a list of statements.
 // A schema file that Postgres refuses is placed at a line, where Postgres gives no position, by
-// the statements it completed before the error. PGlite is an optional peer dependency: only this module imports it, and only when first needed.
+// the statements it completed before the error. PGlite is an optional peer dependency: only this
+// module imports it, and only when first needed.
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { Extension, PGlite } from '@electric-sql/pglite';
 import { parseSync } from 'libpg-query';
-import { charPosition, SchemaError } from './ddl.ts';
+import { charPosition, utf16Position, SchemaError } from './ddl.ts';
 import { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 import {
     Schema,
@@ -379,10 +380,11 @@ export async function runSchemaFile(
         .filter(
             m => m.name === 'commandComplete' || m.name === 'emptyQuery'
         ).length;
+    // Postgres counts characters in its position
     const position =
         error.position == null
             ? statementStart(sql, completed)
-            : Number(error.position);
+            : utf16Position(sql, Number(error.position));
     throw new SchemaError(
         error.message,
         file,

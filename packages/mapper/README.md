@@ -115,7 +115,7 @@ the import. So the code that uses the row raises no errors of its own, in any
 file, and `tsc` prints only the SQL error:
 
 ```text
-src/users.tssql(3,62): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+src/users.tssql(4,20): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
 ```
 
 With `unknown`, each use of the row would be an error too
@@ -132,7 +132,7 @@ database, or schema files that Postgres refuses. Postgres' error then names the
 schema file, its line and its column:
 
 ```text
-src/posts.tssql(3,41): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
+src/posts.tssql(4,5): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
 ```
 
 Postgres gives no position for an error that it finds while running a statement,

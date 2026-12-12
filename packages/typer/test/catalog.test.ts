@@ -81,6 +81,14 @@ describe('the static catalog', () => {
         expect((error as SchemaError).reason).toBe('column "nope" does not exist');
     });
 
+    // The parser counts characters: `xyz` starts the second line, after three characters
+    // outside the BMP on the first
+    it('places a syntax error after characters outside the BMP at its line', async () => {
+        await expect(schemaOf('create table "😀😀😀" (id int);\nxyz;')).rejects.toThrow(
+            'schema.sql:2:1: syntax error at or near "xyz"'
+        );
+    });
+
     it('makes a NOT NULL domain non-null, and a generated column of non-null inputs', async () => {
         const schema = `
             create domain cents as int8 not null;

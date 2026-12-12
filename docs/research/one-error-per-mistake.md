@@ -18,8 +18,8 @@ src/main.ts(5,42): error TS2345: Argument of type 'Query<unknown, "many">' is no
 src/main.ts(6,27): error TS2339: Property 'name' does not exist on type '{}'.
 src/main.ts(6,41): error TS2339: Property 'email' does not exist on type '{}'.
 src/main.ts(9,66): error TS18046: 'u' is of type 'unknown'.
-src/users.tssql(3,62): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
-src/users.tssql(7,39): error TS2339: Property 'name' does not exist on type 'unknown'.
+src/users.tssql(4,20): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+src/users.tssql(8,39): error TS2339: Property 'name' does not exist on type 'unknown'.
 ```
 
 In `examples/kysely`, the same mistake gave four errors.
@@ -31,10 +31,10 @@ more in `main.ts`, where the rows were used, since it shows type errors beside
 transform diagnostics. In `examples/kysely`, seven:
 
 ```text
-src/posts.tssql(3,41): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
-src/posts.tssql(5,29): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
-src/users.tssql(3,41): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
-src/users.tssql(5,45): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+src/posts.tssql(4,5): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+src/posts.tssql(6,29): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+src/users.tssql(4,5): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+src/users.tssql(7,5): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
 ```
 
 ## The row of a statement with an error
@@ -94,20 +94,24 @@ past comments, is the place. Counting rather than running each statement alone
 keeps Postgres' semantics: the file is one implicit transaction up to a COMMIT,
 and a statement that fails only inside one still fails.
 
+Where Postgres does give a position, it counts characters. `SchemaError` holds
+it in UTF-16 code units, as TypeScript counts, so that the line and column are
+right after a character outside the Basic Multilingual Plane.
+
 ## After
 
 `cascade/sql-error`, under `tsc`, `tsrs` and the language server:
 
 ```text
-src/users.tssql(3,62): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+src/users.tssql(4,20): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
 ```
 
 `cascade/broken-schema`, under `tsc`, `tsrs`, `tsc --noCheck` and the language
 server, which shows nothing in `main.ts`:
 
 ```text
-src/posts.tssql(3,41): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
-src/users.tssql(3,41): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
+src/posts.tssql(4,5): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
+src/users.tssql(4,5): error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist
 ```
 
 In `examples/kysely`, one error for the SQL mistake, and two for the migration.

@@ -204,4 +204,17 @@ describe('PgliteDescriber.open, with a schema file that Postgres refuses', () =>
         );
         expect(astral.message).toBe('b.sql:1:30: relation "nope" does not exist');
     });
+
+    // Postgres counts characters in its positions: the expected places are those of `nosuch`
+    // and `xyz` in UTF-16 code units, by hand
+    it("counts a character outside the BMP as two in Postgres' own position too", async () => {
+        const sameLine = await refusal(
+            'create table "😀😀😀" (id int); create table c (x nosuch);'
+        );
+        expect(sameLine.message).toBe('b.sql:1:51: type "nosuch" does not exist');
+        expect(sameLine.position).toBe(51);
+
+        const nextLine = await refusal('create table "😀😀😀" (id int);\nxyz;');
+        expect(nextLine.message).toBe('b.sql:2:1: syntax error at or near "xyz"');
+    });
 });
