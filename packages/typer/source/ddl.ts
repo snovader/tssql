@@ -438,8 +438,11 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         const code = get(body?.arg, 'String')?.sval ?? '';
         // A block that only reads or writes rows changes nothing the typer reads. One that may
         // run DDL leaves the catalog in a state the static typer cannot know: DDL of its own, or
-        // a function or procedure that is not pg_catalog's, which may run some.
-        const called = calls(code).find(names => !cat.isBuiltinProc(names));
+        // a procedure, or a function that is not pg_catalog's, which may run some. No procedure
+        // is pg_catalog's, and the catalog records none, so a CALL is never followed.
+        const { procedures, functions } = calls(code);
+        const called =
+            procedures[0] ?? functions.find(names => !cat.isBuiltinProc(names));
         const message = /\b(?:create|alter|drop|execute|rename)\b/iu.test(code)
             ? 'a DO block runs DDL that the static catalog cannot follow'
             : called === undefined
@@ -456,20 +459,49 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     }
 }
 
-/** What a PL/pgSQL block calls with PERFORM or CALL, as names: `perform app.migrate(1)`. */
-function calls(code: string): string[][] {
+/** What follows a name in SQL that is no call of a function: `in (`, `exists (`, `cast(` */
+const notCalls = new Set(
+    `all and any array as by case cast coalesce distinct else except exists extract filter from
+    greatest group having in intersect join lateral least limit not nullif offset on or over
+    overlay partition position row select some substring then treat trim union using values when
+    where with within`.split(/\s+/u)
+);
+
+/**
+ * What a PL/pgSQL block calls: the procedures of its CALLs (`call app.migrate(1)`), and every
+ * function in its PERFORM statements, wherever in the statement
+ * (`perform set_config('x', app.migrate()::text, false)`, `perform 1 from app.migrate()`). A
+ * name in a string is none, and a keyword before a parenthesis is none.
+ */
+function calls(code: string): {
+    procedures: string[][];
+    functions: string[][];
+} {
     const part = String.raw`(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$]*)`;
-    const call = new RegExp(
-        String.raw`\b(?:perform|call)\s+(${part}(?:\s*\.\s*${part})*)\s*\(`,
-        'giu'
-    );
-    return [...code.matchAll(call)].map(m =>
-        [...(m[1] ?? '').matchAll(new RegExp(part, 'gu'))].map(([p]) =>
-            p.startsWith('"')
-                ? p.slice(1, -1).replaceAll('""', '"')
-                : p.toLowerCase()
+    const name = String.raw`(?<![\p{L}\p{N}_$"])(${part}(?:\s*\.\s*${part})*)\s*\(`;
+    const names = (text: string, before: string): string[][] =>
+        [...text.matchAll(new RegExp(before + name, 'giu'))]
+            .map(m =>
+                [...(m[1] ?? '').matchAll(new RegExp(part, 'gu'))].map(([p]) =>
+                    p.startsWith('"')
+                        ? p.slice(1, -1).replaceAll('""', '"')
+                        : p.toLowerCase()
+                )
+            )
+            .filter(
+                parts =>
+                    before !== '' ||
+                    parts.length > 1 ||
+                    !notCalls.has(parts[0] ?? '')
+            );
+    // A string's text is no code, and may hold the semicolon that would end the statement early
+    const bare = code.replaceAll(/'(?:[^']|'')*'/gu, "''");
+    return {
+        procedures: names(bare, String.raw`\bcall\s+`),
+        functions: [...bare.matchAll(/\bperform\b([^;]*)/giu)].flatMap(m =>
+            names(m[1] ?? '', '')
         )
-    );
+    };
 }
 
 function alterEnum(cat: StaticCatalog, a: Body<'AlterEnumStmt'>): void {

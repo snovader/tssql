@@ -649,8 +649,8 @@ export class StaticCatalog {
     }
 
     /**
-     * Whether a call to the name can only mean one of pg_catalog's functions: neither the schema
-     * files nor anything else (an extension, a procedure) made one of that name.
+     * Whether a call of a function by the name can only mean one of pg_catalog's: the schema
+     * files made no function of that name. Not for a CALL: the catalog records no procedures.
      */
     isBuiltinProc(names: string[]): boolean {
         const name = names.at(-1) ?? '';

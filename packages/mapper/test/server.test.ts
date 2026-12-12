@@ -206,8 +206,13 @@ describe('the server', () => {
         );
         expect(result.diagnosticDirectives).toBeUndefined();
         // NOT NULL as Postgres' catalog says, and the one nullable column says why it may be
+        // The row type is declared after the file's last line, so the note's line breaks move
+        // nothing in the statement
         expect(result.text).toContain(
-            'sql<{ id: number; name: string; mood: "ok" | "sad"; \n/** tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn\'t, since the static typer can\'t follow the schema files: schema.sql: a DO block runs DDL that the static catalog cannot follow. */\nbio: string | null }, []>'
+            'export const q = () => sql<{ [K in keyof __tssql_row_0]: __tssql_row_0[K] }, []>`select'
+        );
+        expect(result.text).toContain(
+            '`;\ntype __tssql_row_0 = { id: number; name: string; mood: "ok" | "sad"; \n/** tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn\'t, since the static typer can\'t follow the schema files: schema.sql: a DO block runs DDL that the static catalog cannot follow. */\nbio: string | null };'
         );
         await project.close();
     });
@@ -232,7 +237,10 @@ describe('the server', () => {
         expect(result.diagnosticDirectives).toBeUndefined();
         expect(result.diagnostics).toBeUndefined();
         expect(result.text).toContain(
-            `sql<{ id: number; \n${note}\nemail: string; \n${note}\naliases: string[] | null }, []>`
+            'sql<{ [K in keyof __tssql_row_0]: __tssql_row_0[K] }, []>`select'
+        );
+        expect(result.text).toContain(
+            `\ntype __tssql_row_0 = { id: number; \n${note}\nemail: string; \n${note}\naliases: string[] | null };`
         );
         await project.close();
         // Where Postgres checks the statement and agrees, the type is the extension's
@@ -246,5 +254,25 @@ describe('the server', () => {
             'sql<{ id: number; email: string; aliases: string[] | null }, []>'
         );
         await checked.project.close();
+    });
+
+    it("keeps an @ in a note from starting a JSDoc tag, and the row type's name from one in the file", async () => {
+        const dir = projectDir({
+            'schema.sql':
+                'create extension citext;\ncreate table u (id int primary key, email "x @acme y" not null);'
+        });
+        const { project } = await Project.open({
+            configFileName: join(dir, 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        const result = await project.transform(
+            'import { sql } from "tssql";\ntype __tssql_row_0 = 1;\nexport const q = () => sql`select email from u`;'
+        );
+        expect(result.text).toContain('sql<{ [K in keyof __tssql_row_1]: __tssql_row_1[K] }, []>');
+        // A word joiner before the @: after a space, it would start a tag
+        expect(result.text).toContain('/** tssql: type "x \u2060@acme y" is defined nowhere');
+        await project.close();
     });
 });

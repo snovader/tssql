@@ -48,6 +48,11 @@ export class SchemaTyper implements Typer {
         confirm: 'failures' | 'all' = 'failures'
     ): Promise<SchemaTyper> {
         const schema = await Schema.load(files, { root });
+        // Before the files turn out not to be followed: the warnings say what the static typer
+        // made of them either way
+        for (const warning of schema.warnings) {
+            debug(`schema: ${located(warning)}`);
+        }
         if (schema.unfollowed !== undefined) {
             throw new Unfollowed(located(schema.unfollowed));
         }
@@ -60,9 +65,6 @@ export class SchemaTyper implements Typer {
                 return openDescriber(files, root, schema.catalog.searchPath);
             }
         });
-        for (const warning of typer.schema.warnings) {
-            debug(`schema: ${located(warning)}`);
-        }
         return new SchemaTyper(typer, driver, confirm === 'all');
     }
 

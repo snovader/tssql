@@ -353,6 +353,45 @@ export const knownDdl: Record<
             why: 'a DO block that calls a procedure of the schema makes the static typer give up on every statement'
         }
     ],
+    'a DO block that calls a procedure named as a built-in function changes it out of sight':
+        [
+            {
+                kind: 'gave-up',
+                sql: 'select * from "public"."t"',
+                why: 'a DO block that calls a procedure makes the static typer give up on every statement'
+            },
+            {
+                kind: 'gave-up',
+                sql: 'select hidden from t',
+                why: 'a DO block that calls a procedure makes the static typer give up on every statement'
+            }
+        ],
+    'a DO block that performs a function of the schema inside a statement changes it out of sight':
+        [
+            {
+                kind: 'gave-up',
+                sql: 'select * from "public"."t"',
+                why: 'a DO block that calls a function of the schema makes the static typer give up on every statement'
+            },
+            {
+                kind: 'gave-up',
+                sql: 'select hidden from t',
+                why: 'a DO block that calls a function of the schema makes the static typer give up on every statement'
+            }
+        ],
+    'a DO block that performs from a function of the schema changes it out of sight':
+        [
+            {
+                kind: 'gave-up',
+                sql: 'select * from "public"."t"',
+                why: 'a DO block that calls a function of the schema makes the static typer give up on every statement'
+            },
+            {
+                kind: 'gave-up',
+                sql: 'select hidden from t',
+                why: 'a DO block that calls a function of the schema makes the static typer give up on every statement'
+            }
+        ],
     'an extension Postgres does not have is refused': [
         {
             kind: 'schema-missed-error',

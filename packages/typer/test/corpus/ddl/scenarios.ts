@@ -920,6 +920,51 @@ export const scenarios: Scenario[] = [
         statements: ['select x from u']
     },
     {
+        name: 'a DO block that calls a procedure named as a built-in function changes it out of sight',
+        ddl: `
+            create table t (id int);
+            create procedure reverse() language plpgsql as $p$
+            begin
+                alter table t add column hidden text not null default '';
+            end $p$;
+            do $$ begin call reverse(); end $$;`,
+        statements: ['select hidden from t']
+    },
+    {
+        name: 'a DO block that performs a function of the schema inside a statement changes it out of sight',
+        ddl: `
+            create table t (id int);
+            create function add_hidden() returns int language plpgsql as $f$
+            begin
+                alter table t add column hidden text not null default '';
+                return 1;
+            end $f$;
+            do $$ begin perform set_config('app.n', add_hidden()::text, false); end $$;`,
+        statements: ['select hidden from t']
+    },
+    {
+        name: 'a DO block that performs from a function of the schema changes it out of sight',
+        ddl: `
+            create table t (id int);
+            create function add_hidden() returns int language plpgsql as $f$
+            begin
+                alter table t add column hidden text not null default '';
+                return 1;
+            end $f$;
+            do $$ begin perform count(*) from add_hidden(); end $$;`,
+        statements: ['select hidden from t']
+    },
+    {
+        name: 'a DO block that performs a query of built-ins and keywords changes nothing',
+        ddl: `
+            create table t (id int not null);
+            do $$ begin
+                perform 1 from t where id in (1, 2) and exists (select 1 from t)
+                    and coalesce(id, 0) > length('call me(); perform f()');
+            end $$;`,
+        statements: ['select id from t']
+    },
+    {
         name: 'operators and casts of the schema',
         ddl: `
             create type cents as (amount bigint);
