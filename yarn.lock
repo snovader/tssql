@@ -1121,16 +1121,18 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@tssql/mapper@workspace:packages/mapper":
+"@tssql/mapper@workspace:*, @tssql/mapper@workspace:packages/mapper":
   version: 0.0.0-use.local
   resolution: "@tssql/mapper@workspace:packages/mapper"
   dependencies:
     "@electric-sql/pglite": "npm:0.6.3"
     "@electric-sql/pglite-socket": "npm:0.3.3"
+    "@snovader/tsconfig": "npm:^0.1.0"
     "@tssql/typer": "workspace:*"
     libpg-query: "npm:18.3.0"
     oxc-parser: "npm:0.162.0"
     postgres: "npm:4.3.0"
+    rolldown: "npm:^1.5.0"
     tssql: "workspace:*"
     typescript: "npm:7.1.1-rc"
   languageName: unknown
@@ -1141,7 +1143,10 @@ __metadata:
   resolution: "@tssql/typer@workspace:packages/typer"
   dependencies:
     "@electric-sql/pglite": "npm:0.6.3"
+    "@snovader/tsconfig": "npm:^0.1.0"
     libpg-query: "npm:18.3.0"
+    rolldown: "npm:^1.5.0"
+    typescript: "npm:7.1.1-rc"
   peerDependencies:
     "@electric-sql/pglite": 0.6.3
   peerDependenciesMeta:
@@ -2451,6 +2456,7 @@ __metadata:
     "@electric-sql/pglite-socket": "npm:^0.3.3"
     "@snovader/node-hooks": "npm:^0.3.0"
     "@snovader/tsconfig": "npm:^0.1.0"
+    "@tssql/mapper": "workspace:*"
     "@types/node": "npm:^26.6.12"
     "@types/pg": "npm:^8.23.1"
     es-module-lexer: "npm:^3.0.5"

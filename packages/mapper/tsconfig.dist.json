@@ -1,0 +1,16 @@
+{
+    // The declarations of the published module, which rolldown bundles, and
+    // which the exports of package.json's publishConfig name
+    "extends": "@snovader/tsconfig/node",
+    "compilerOptions": {
+        "declaration": true,
+        "emitDeclarationOnly": true,
+        "noEmit": false,
+        "outDir": "dist",
+        "rewriteRelativeImportExtensions": true,
+        "rootDir": "source"
+    },
+    // The entry point that the exports name, and the modules it imports; not
+    // the process's, which nothing imports
+    "files": ["source/index.ts"]
+}
