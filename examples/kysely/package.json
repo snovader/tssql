@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node --import tssql/register src/main.ts",
     "typecheck": "tsc -p . --runExternalCode",
+    "doctor": "node node_modules/tssql/source/cli.ts doctor",
     "test": "node --import tssql/register --test 'test/**/*.test.ts'"
   },
   "dependencies": {

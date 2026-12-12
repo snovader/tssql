@@ -13,9 +13,10 @@ it. tsrs printed what tsc printed in every case.
   that TypeScript gives for it, and its fix.
 - List each message in the mapper's README, with its cause.
 - Don't add an ambient `declare module '*.tssql'`, for the reasons below.
-- Keep the example's `hoistingLimits`, which a user's monorepo needs as well
-  under Yarn's node-modules linker. Yarn's `nodeLinker: pnpm` does the same with
-  no copies, but changes how the whole repository installs.
+- Install the repository with Yarn's `nodeLinker: pnpm`, in place of the
+  example's `hoistingLimits`: it gives the example a link to the mapper, with no
+  copies. snovader/tssql#32 did so. A user's monorepo under Yarn's node-modules
+  linker needs one of the two as well.
 
 ## What TypeScript prints
 

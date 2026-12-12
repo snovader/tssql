@@ -131,10 +131,10 @@ the mapper:
 | Yarn, node-modules linker | hoists it               | `nodeLinker: pnpm` in `.yarnrc.yml`, or `"installConfig": { "hoistingLimits": "workspaces" }` |
 
 Yarn's `hoistingLimits` copies every dependency of the package into its
-`node_modules`: 69 MB for `examples/kysely`. Its `nodeLinker: pnpm` and npm's
-`install-strategy=linked` link them instead, but change how the whole repository
-installs. A link counts as inside the package: the language server looks at
-where `node_modules` is, not at where it links to.
+`node_modules`: 69 MB for `examples/kysely`, which used it. Its
+`nodeLinker: pnpm` and npm's `install-strategy=linked` link them instead, but
+change how the whole repository installs. A link counts as inside the package:
+the language server looks at where `node_modules` is, not at where it links to.
 
 ## Lint and format
 

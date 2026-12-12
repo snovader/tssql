@@ -279,8 +279,11 @@ opened on its own as well as with the repository. The mapper's
 [README](../../packages/mapper/README.md#monorepos) compares the ways for each
 package manager.
 
-`yarn tssql doctor` says what keeps the mapper from typing the example, if
-anything does.
+`yarn doctor` runs `tssql doctor`, which says what keeps the mapper from typing
+the example, if anything does. A project of your own runs `npx tssql doctor`.
+The script names the command's file, since `yarn tssql` fails here: Yarn 4.18.1
+with the `pnpm` linker looks for the command of a workspace that has peer
+dependencies under `.yarn/__virtual__`, which it doesn't write.
 
 ## What it doesn't do
 
