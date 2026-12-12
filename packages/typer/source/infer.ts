@@ -35,7 +35,8 @@ import {
     type Column,
     type Proc,
     type Relation,
-    type StaticCatalog
+    type StaticCatalog,
+    type WriteEvent
 } from './catalog.ts';
 import { literalError } from './literal.ts';
 import {
@@ -49,6 +50,7 @@ import {
     ResolveError,
     type Candidate
 } from './resolve.ts';
+import { beforeRowTrigger, ruleOn } from './triggers.ts';
 
 export interface Col {
     name: string;
@@ -3461,6 +3463,13 @@ export class Inferrer {
                 rv.location
             );
         }
+        const write: WriteEvent = insert
+            ? 'insert'
+            : 'UpdateStmt' in stmt
+              ? 'update'
+              : 'delete';
+        const returning = b.returningClause?.exprs ?? [];
+        this.#rewritten(rel, write, b, outer != null);
         const column = (name: string | undefined, at?: number): Column => {
             const c = rel.columns.find(x => x.name === name);
             if (c == null) {
@@ -3503,6 +3512,17 @@ export class Inferrer {
         let cardinality: Cardinality = 'many';
         if (insert) {
             cardinality = this.#insertSource(b, rel, scope, column, assign);
+            // A BEFORE ROW trigger may skip the row: on INSERT, or on the UPDATE of a conflict.
+            const events: WriteEvent[] =
+                b.onConflictClause?.action === 'ONCONFLICT_UPDATE'
+                    ? ['insert', 'update']
+                    : ['insert'];
+            if (
+                cardinality === 'one' &&
+                beforeRowTrigger(rel, events, 'partitions') != null
+            ) {
+                cardinality = 'zero-or-one';
+            }
         }
 
         this.#claim(
@@ -3534,6 +3554,16 @@ export class Inferrer {
                 const name = get(t, 'ResTarget')?.name;
                 if (name != null) {
                     scope.narrowed.delete(`${target.id}.${name}`);
+                }
+            }
+            // A BEFORE ROW trigger may change any column of the new row, but to break NOT NULL.
+            const reach = rv.inh === true ? 'children' : 'none';
+            if (
+                write === 'update' &&
+                beforeRowTrigger(rel, ['update'], reach) != null
+            ) {
+                for (const c of rel.columns) {
+                    scope.narrowed.delete(`${target.id}.${c.name}`);
                 }
             }
             this.#boolean(b.whereClause, scope, 'WHERE');
@@ -3585,7 +3615,6 @@ export class Inferrer {
             }
         }
 
-        const returning = b.returningClause?.exprs ?? [];
         if (returning.length === 0) {
             return { cols: [], cardinality: 'none' };
         }
@@ -3634,6 +3663,27 @@ export class Inferrer {
             });
         }
         return { cols: cols.map(c => resolveUnknown(c)), cardinality };
+    }
+
+    /**
+     * Gives up on a write that a rule rewrites: one with RETURNING that a DO INSTEAD rule replaces,
+     * and those Postgres refuses on a table with rules, an ON CONFLICT or a write in WITH. What
+     * the rule does instead isn't followed.
+     */
+    #rewritten(
+        rel: Relation,
+        write: WriteEvent,
+        b: Body<'InsertStmt'> & Body<'UpdateStmt'> & Body<'DeleteStmt'>,
+        nested: boolean
+    ): void {
+        const conflict = b.onConflictClause != null;
+        const rule = ruleOn(rel, conflict ? ['insert', 'update'] : [write]);
+        const returns = (b.returningClause?.exprs ?? []).length > 0;
+        if (rule != null && (nested || conflict || (rule.instead && returns))) {
+            throw new GiveUp(
+                `rule "${rule.name}" of ${rel.name} rewrites the ${write.toUpperCase()}`
+            );
+        }
     }
 
     /** INSERT's VALUES or SELECT, checked against its target columns. */
