@@ -1,0 +1,210 @@
+# tssql with Kysely
+
+A small app that uses `tssql` from end to end. Its SQL lives in `.tssql` files.
+TypeScript types each statement from the migrations, with no database running.
+At run time Kysely runs the statements against PGlite, an in-memory Postgres.
+
+| Path                        | What it is                                                    |
+| --------------------------- | ------------------------------------------------------------- |
+| `migrations/*.sql`          | The schema: two tables, two enums and a view                  |
+| `src/users.tssql`           | Queries on users: an insert with `returning`, plain selects   |
+| `src/posts.tssql`           | Queries on posts: a shared fragment and a branching statement |
+| `src/rows.ts`               | `one` and `optional`, for statements that return one row      |
+| `src/database.ts`           | PGlite, migrated, behind Kysely's PGlite dialect              |
+| `src/app.ts`, `src/main.ts` | The app, and the script that runs it                          |
+| `test/app.test.ts`          | Runs the app, and checks what the rows hold at run time       |
+
+## Run it
+
+The packages are not published yet, so the example runs inside this repository's
+workspace. From the repository's root:
+
+```sh
+yarn install
+cd examples/kysely
+yarn typecheck
+yarn start
+yarn test
+```
+
+`yarn start` prints what the app found, as indented JSON:
+
+```json
+{
+    "author": "Ada",
+    "found": "Brian",
+    "feed": ["Fragments", "Hello"],
+    "tagged": ["Fragments"],
+    "body": "About Fragments.",
+    "stats": [{ "name": "Ada", "published": 2 }]
+}
+```
+
+## How it fits together
+
+### 1. The schema files
+
+The migrations in `migrations/` are plain SQL. The mapper reads them in name
+order, as `src/database.ts` runs them. Prefix their names with numbers to keep
+that order.
+
+The mapper understands tables, enums, views, constraints and defaults without
+Postgres. `author_stats` is a view: Postgres keeps no NOT NULL for a view's
+columns, but the mapper works it out from the view's query, so `name` is a
+`string` and `last_published_at` a `Date | null`.
+
+### 2. The TypeScript configuration
+
+`tsconfig.json` names the content mapper and the schema files:
+
+```jsonc
+{
+    "compilerOptions": {
+        "rewriteRelativeImportExtensions": true
+        // ...
+    },
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "schema": "migrations/*.sql",
+                "driver": "pglite"
+            }
+        }
+    ]
+}
+```
+
+- `schema` is a glob, relative to `tsconfig.json`.
+- `driver` says which client decodes the rows, which decides some types.
+  Kysely's `PGliteDialect` hands over PGlite's rows, so it's `"pglite"`. With
+  it, a `bigint` column such as `count(*)` is a `number`; with `"pg"`, it would
+  be a `string`.
+- `rewriteRelativeImportExtensions` is required by the mapper's manifest
+  (TS18120), even though this project emits nothing.
+
+The mapper's options are described in its
+[README](../../packages/mapper/README.md).
+
+### 3. The queries
+
+A `.tssql` file is a TypeScript module. Each `` sql`…` `` in it gets the types
+of its statement: the row that it returns, and the type of each `${}` value.
+
+```ts
+export const userByEmail = (email: string) => sql`
+    select id, name, email, role
+    from users
+    where email = ${email}`;
+```
+
+`userByEmail` returns a
+`Query<{ id: number; name: string; email: string; role: "reader" | "author" | "editor" }>`.
+A `.ts` file imports it as it imports any module, with its extension:
+`import { userByEmail } from './users.tssql'`.
+
+`src/posts.tssql` shows the other shapes:
+
+- **A fragment.** `sql.fragment` makes a piece of SQL that statements splice in,
+  as `visible` is. It is typed through the statements that use it.
+- **A branching statement.** `searchPosts` adds a condition, or a column, with a
+  `? :` between an `sql` template and an empty one. The mapper types every
+  combination. The row type is the union of their rows, so a caller narrows a
+  column that only some return: `'body' in row ? row.body : undefined`.
+
+  ```ts
+  ${search.tag ? sql`and ${search.tag} = any (p.tags)` : sql``}
+  ```
+
+- **An insert and an update with `returning`.** Their rows are typed like a
+  select's.
+
+The mapper sees only the file's syntax. A `${}` is a fragment only where the
+file shows it: an inline `sql` or `sql.fragment`, a `const` declared with one,
+or a `? :` between two of those. Anything else is a value, sent as a parameter.
+
+An enum's labels have no TypeScript name of their own. `src/users.tssql` takes
+them from a column of that type:
+
+```ts
+export type Role = RowOf<ReturnType<typeof userByEmail>>['role'];
+```
+
+### 4. Type checking
+
+```sh
+yarn typecheck
+```
+
+runs `tsc -p . --runExternalCode`. TypeScript runs a content mapper only with
+`--runExternalCode`. Without it, every import of a `.tssql` file fails with
+TS2307, and the cause, TS18068 on `tsconfig.json`, comes last.
+
+A mistake in a statement is reported at its place in the `.tssql` file. Write
+`nmae` for `name` in `userByEmail`, and `tsc` prints:
+
+```text
+src/app.ts(64,23): error TS2339: Property 'name' does not exist on type '{}'.
+src/users.tssql(7,16): error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".
+src/users.tssql(15,58): error TS2339: Property 'role' does not exist on type 'unknown'.
+```
+
+A statement with an error has the row `unknown`, so what uses its row fails too:
+here `Role`, and the app's `found?.name`.
+
+A value of the wrong type is TypeScript's own error. Pass `'admin'` as a role:
+
+```text
+src/app.ts(53,60): error TS2345: Argument of type '"admin"' is not assignable to parameter of type '"author" | "editor" | "reader"'.
+```
+
+A mistake in a migration is reported on each statement in the project, with the
+migration's name, since no statement can be typed without the schema:
+
+```text
+src/posts.tssql(14,6): error tssql1004: migrations/002_posts.sql: relation "accounts" does not exist
+```
+
+### 5. Running
+
+```sh
+yarn start
+```
+
+runs `node --import tssql/register src/main.ts`. The hook hands each `.tssql`
+file to Node's own type stripping. Node runs `.ts` files the same way, so
+nothing is built.
+
+`execute(db, query)` from `tssql/kysely` runs a query and returns its rows,
+typed by the mapper. It takes a `Kysely` or a transaction:
+
+```ts
+const ids = await db.transaction().execute(trx => writePosts(trx, ada.id));
+```
+
+`execute` always returns a list. `src/rows.ts` adds `one`, for a statement that
+returns exactly one row, such as an insert's, and `optional`, for one that
+returns at most one.
+
+The app's `Kysely` is a `Kysely<unknown>`. The queries are typed in `.tssql`
+files, so Kysely's own query builder has no tables to know.
+
+### 6. The editor
+
+The language server of TypeScript 7.1 runs the mapper when the editor starts it
+with `runExternalCode`. It then shows the row on hover, completes inside `${}`,
+and reports SQL errors as you type. It rereads the migrations when they change.
+
+It loads a content mapper only from a `node_modules` inside a folder that the
+editor has open. Installed elsewhere, imports of `.tssql` files fail with
+TS2307. This example's `package.json` sets Yarn's `installConfig.hoistingLimits`
+to `workspaces`, so that its own `node_modules` holds the mapper, and the
+example works opened on its own as well as with the repository.
+
+## What it doesn't do
+
+- The app runs its migrations itself, each once, on a new database. A real app
+  keeps track of those it ran, with a migration tool.
+- The type check only runs in `tsc`. Type-aware lint rules can't run content
+  mappers, so the repository leaves the example out of `oxlint`.
+- oxfmt doesn't format `.tssql` files.

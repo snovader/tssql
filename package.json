@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "examples/*"
   ],
   "scripts": {
     "check": "yarn format:check && yarn lint:check && yarn typecheck && yarn test",
@@ -11,8 +12,8 @@
     "format:write": "oxfmt",
     "lint:check": "oxlint",
     "lint:write": "oxlint --fix",
-    "test": "node --test 'packages/*/test/**/*.test.ts'",
-    "typecheck": "tsrs -p . --fast"
+    "test": "node --test 'packages/*/test/**/*.test.ts' && yarn workspace @tssql/example-kysely test",
+    "typecheck": "tsrs -p . --fast && yarn workspace @tssql/example-kysely typecheck"
   },
   "engines": {
     "node": ">=26"

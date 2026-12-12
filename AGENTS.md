@@ -14,6 +14,10 @@ intent, not a requirement to preserve every detail.
     templates of `.tssql` files.
   - `packages/typer` types Postgres statements from SQL schema files, with no
     database.
+- `examples/kysely` is an app that uses the packages from end to end, as a user
+  would. The root's `yarn typecheck` and `yarn test` run its own scripts, since
+  its type check needs `--runExternalCode`. oxlint leaves it out, since the
+  type-aware rules refuse a tsconfig that names a content mapper.
 - Give each function, class, and module a clear scope of responsibility. In the
   mapper, for example, `rpc.ts` frames the messages, `protocol.ts` has the
   protocol's types, `server.ts` answers its methods, `project.ts` holds one

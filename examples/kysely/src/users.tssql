@@ -1,0 +1,25 @@
+// Queries on users. Each `sql` template is typed from the migrations: the
+// row that it returns and the types of its `${}` values.
+
+import { sql, type RowOf } from 'tssql';
+
+export const userByEmail = (email: string) => sql`
+    select id, name, email, role
+    from users
+    where email = ${email}`;
+
+/**
+ * The labels of the enum user_role, as the mapper gave them to a column of
+ * that type. The schema files have no other way into TypeScript.
+ */
+export type Role = RowOf<ReturnType<typeof userByEmail>>['role'];
+
+export const createUser = (name: string, email: string, role: Role) => sql`
+    insert into users (name, email, role)
+    values (${name}, ${email}, ${role})
+    returning id, name, role, created_at`;
+
+export const authorStats = () => sql`
+    select author_id, name, published, last_published_at
+    from author_stats
+    order by published desc, name`;

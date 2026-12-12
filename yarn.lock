@@ -1121,7 +1121,21 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@tssql/mapper@workspace:packages/mapper":
+"@tssql/example-kysely@workspace:examples/kysely":
+  version: 0.0.0-use.local
+  resolution: "@tssql/example-kysely@workspace:examples/kysely"
+  dependencies:
+    "@electric-sql/pglite": "npm:^0.6.3"
+    "@tssql/mapper": "workspace:*"
+    "@types/node": "npm:^26.6.12"
+    hypotes: "npm:^0.3.1"
+    kysely: "npm:^0.29.9"
+    tssql: "workspace:*"
+    typescript: "npm:7.1.1-rc"
+  languageName: unknown
+  linkType: soft
+
+"@tssql/mapper@workspace:*, @tssql/mapper@workspace:packages/mapper":
   version: 0.0.0-use.local
   resolution: "@tssql/mapper@workspace:packages/mapper"
   dependencies:
