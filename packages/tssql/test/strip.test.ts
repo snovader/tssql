@@ -2,7 +2,7 @@
 // strips, and the command over a copy of the fixture library, which tsc builds
 // with the content mapper
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { init } from 'es-module-lexer';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { outputSpecifier, rewriteImports, stripSource } from '../source/strip.ts';
@@ -121,6 +121,7 @@ describe('tssql strip, on a library that tsc built', () => {
         // as the .tssql file is (TS18125); tsc finds the mapper from the
         // fixture's tsconfig.json, in the workspace
         cpSync(fixture('library'), built, { recursive: true });
+        linkTssql();
         const tsc = run(tscBin, [
             '-p',
             fixture('library'),
@@ -132,6 +133,20 @@ describe('tssql strip, on a library that tsc built', () => {
         ]);
         succeeded(tsc, 'tsc');
     });
+
+    /**
+     * Links this package into fixtures/node_modules, where the library finds
+     * "tssql" as a dependency: its package.json stops it from referring to
+     * tssql's own by name, and the workspace links tssql only into the
+     * node_modules of the packages that depend on it
+     */
+    function linkTssql(): void {
+        const link = fixture('node_modules/tssql');
+        if (!existsSync(link)) {
+            mkdirSync(dirname(link), { recursive: true });
+            symlinkSync('../../..', link, 'dir');
+        }
+    }
 
     /** A copy of the library that tsc built, with its package.json's `type` changed if given */
     function library(type?: string | null): string {
