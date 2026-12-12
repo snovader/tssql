@@ -16,8 +16,9 @@ intent, not a requirement to preserve every detail.
     database.
 - `examples/kysely` is an app that uses the packages from end to end, as a user
   would. The root's `yarn typecheck` and `yarn test` run its own scripts, since
-  its type check needs `--runExternalCode`. oxlint leaves it out, since the
-  type-aware rules refuse a tsconfig that names a content mapper.
+  its type check needs `--runExternalCode`. The lint scripts set
+  `TSRS_LINT_RUN_EXTERNAL_CODE=1`, the same switch for the type-aware rules, so
+  that oxlint lints it with the types of its `.tssql` files.
 - Give each function, class, and module a clear scope of responsibility. In the
   mapper, for example, `rpc.ts` frames the messages, `protocol.ts` has the
   protocol's types, `server.ts` answers its methods, `project.ts` holds one
@@ -313,8 +314,9 @@ review does.
 
 - Follow the formatter and compiler configurations. oxfmt sets four-space
   indentation, single quotes, semicolons, no trailing commas, and contextual
-  line widths, and formats Markdown too. Intentional whitespace and readable
-  structure still require judgment after automatic formatting.
+  line widths. It formats Markdown too, and `.tssql` files as TypeScript.
+  Intentional whitespace and readable structure still require judgment after
+  automatic formatting.
 - The formatting, the lint rules, and the compiler's options come from
   `@snovader/oxc-config` and `@snovader/tsconfig`, which benk, hypotes, and
   tafla share. `oxfmt.config.ts`, `oxlint.config.ts`, and `tsconfig.json` keep

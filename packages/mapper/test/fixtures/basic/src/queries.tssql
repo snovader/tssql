@@ -1,18 +1,22 @@
-import { sql } from "tssql";
+import { sql } from 'tssql';
 
 export function getUser(id: number) {
-  return sql`select id, name, email, created_at from users where id = ${id}`;
+    return sql`select id, name, email, created_at from users where id = ${id}`;
 }
 
 const published = sql.fragment`p.status = 'published'`;
 
-export function listPosts(opts: { authorId?: number; search?: string; withBody: boolean }) {
-  return sql`
+export function listPosts(opts: {
+    authorId?: number;
+    search?: string;
+    withBody: boolean;
+}) {
+    return sql`
     select p.id, p.title, ${opts.withBody ? sql`p.body,` : sql``} u.name as author, p.status, p.tags, p.views
     from posts p join users u on u.id = p.author_id
     where ${published}
     ${opts.authorId !== undefined ? sql`and p.author_id = ${opts.authorId}` : sql``}
-    ${opts.search ? sql`and p.title ilike ${"%" + opts.search + "%"}` : sql``}
+    ${opts.search ? sql`and p.title ilike ${'%' + opts.search + '%'}` : sql``}
     order by p.id desc`;
 }
 
@@ -22,7 +26,7 @@ export const usersWithLatestPost = () => sql`
   group by u.id, u.name, p.title, p.body`;
 
 export const createUser = (name: string, email: string | null) =>
-  sql`insert into users (name, email) values (${name}, ${email}) returning id`;
+    sql`insert into users (name, email) values (${name}, ${email}) returning id`;
 
 export const authorsWithPosts = () => sql`
   select u.id, coalesce(

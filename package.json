@@ -10,8 +10,8 @@
     "check": "yarn format:check && yarn lint:check && yarn typecheck && yarn test",
     "format:check": "oxfmt --check",
     "format:write": "oxfmt",
-    "lint:check": "oxlint",
-    "lint:write": "oxlint --fix",
+    "lint:check": "TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint",
+    "lint:write": "TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --fix",
     "test": "node --test 'packages/*/test/**/*.test.ts' && yarn workspace @tssql/example-kysely test",
     "typecheck": "tsrs -p . --fast && yarn workspace @tssql/example-kysely typecheck"
   },

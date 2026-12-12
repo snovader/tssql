@@ -1,4 +1,4 @@
-import { sql } from "tssql";
+import { sql } from 'tssql';
 
 export const latest = (author: number) => sql`
   select u.name, p.title, p.status
