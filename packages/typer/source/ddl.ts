@@ -34,7 +34,7 @@ export class SchemaError extends Error {
     readonly position: number | undefined;
 
     constructor(message: string, file?: string, position?: number) {
-        super(file === undefined ? message : `${file}: ${message}`);
+        super(file == null ? message : `${file}: ${message}`);
         this.file = file;
         this.position = position;
     }
@@ -54,7 +54,7 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
         throw new SchemaError(
             err.message,
             file,
-            at === undefined ? undefined : at + 1
+            at == null ? undefined : at + 1
         );
     }
     // What a ROLLBACK undoes: everything since the file began or last committed, because a file
@@ -70,7 +70,7 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
     let savepoints: Array<[string, () => void]> = [];
     for (const s of stmts) {
         const warned = cat.warnings.length;
-        const followed = cat.unfollowed === undefined;
+        const followed = cat.unfollowed == null;
         try {
             apply(cat, s.stmt);
             const kind = rollsBack ? transaction(s.stmt) : undefined;
@@ -94,7 +94,7 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
         } catch (e) {
             if (e instanceof GiveUp) {
                 cat.warnings.push({
-                    ...(file !== undefined && { file }),
+                    ...(file != null && { file }),
                     message: e.message
                 });
             } else if (e instanceof SqlError && !followed) {
@@ -112,13 +112,13 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
                 throw e;
             }
         }
-        if (file !== undefined) {
+        if (file != null) {
             // What this statement left unfollowed is this file's
             for (const w of cat.warnings.slice(warned)) {
                 w.file ??= file;
             }
-            if (followed && cat.unfollowed !== undefined) {
-                cat.unfollowed.file ??= file;
+            if (followed) {
+                cat.locateUnfollowed(file);
             }
         }
     }
@@ -163,7 +163,7 @@ function findRelation(
     rv: Body<'RangeVar'> | undefined
 ): Relation {
     const rel = cat.relation(rv?.relname ?? '', rv?.schemaname);
-    if (rel === undefined) {
+    if (rel == null) {
         throw new SqlError(
             `relation "${rv?.relname}" does not exist`,
             rv?.location
@@ -212,18 +212,9 @@ function setSearchPath(
     local: boolean
 ): void {
     const path = names
-        .map(n => n.trim().replace(/^"(.*)"$/su, '$1'))
+        .map(n => n.trim().replace(/^"(.*)"$/s, '$1'))
         .filter(n => n !== '' && n !== 'pg_catalog' && n !== '$user');
-    if (local) {
-        if (!cat.inTransaction) {
-            // Outside a transaction block, SET LOCAL does nothing.
-            return;
-        }
-        cat.sessionPath ??= cat.searchPath;
-    } else if (cat.sessionPath !== undefined) {
-        cat.sessionPath = path;
-    }
-    cat.searchPath = path;
+    cat.setSearchPath(path, local);
 }
 
 /** `SELECT set_config('search_path', value, is_local)` alone: the path it sets. */
@@ -232,14 +223,14 @@ function setConfigPath(s: Body<'SelectStmt'>): [string[], boolean] | undefined {
     const call = get(get(targets[0], 'ResTarget')?.val, 'FuncCall');
     if (
         targets.length !== 1 ||
-        s.fromClause !== undefined ||
-        call === undefined ||
+        s.fromClause != null ||
+        call == null ||
         strs(call.funcname).at(-1) !== 'set_config'
     ) {
         return undefined;
     }
     const [name, value, local] = (call.args ?? []).map(a => get(a, 'A_Const'));
-    if (name?.sval?.sval !== 'search_path' || value?.sval === undefined) {
+    if (name?.sval?.sval !== 'search_path' || value?.sval == null) {
         return undefined;
     }
     return [
@@ -250,45 +241,42 @@ function setConfigPath(s: Body<'SelectStmt'>): [string[], boolean] | undefined {
 
 function apply(cat: StaticCatalog, stmt: Node | undefined): void {
     const config = get(stmt, 'SelectStmt');
-    const set = config === undefined ? undefined : setConfigPath(config);
-    if (set !== undefined) {
+    const set = config == null ? undefined : setConfigPath(config);
+    if (set != null) {
         // pg_dump's SELECT pg_catalog.set_config('search_path', '', false);
         setSearchPath(cat, set[0], set[1]);
         return;
     }
-    if (config?.intoClause !== undefined) {
+    if (config?.intoClause != null) {
         // SELECT ... INTO makes a table, as CREATE TABLE AS does.
         const { intoClause, ...query } = config;
         createTableAs(cat, { into: intoClause, query: { SelectStmt: query } });
         return;
     }
     const kind = kindOf(stmt);
-    if (kind !== undefined && ignored.has(kind)) {
+    if (kind != null && ignored.has(kind)) {
         return;
     }
     const b = stmt;
-    if (b === undefined) {
+    if (b == null) {
         return;
     }
     if ('CreateSchemaStmt' in b) {
         const name = b.CreateSchemaStmt.schemaname ?? '';
         if (cat.schemas.has(name)) {
-            if (b.CreateSchemaStmt.if_not_exists === true) {
+            if (b.CreateSchemaStmt.if_not_exists) {
                 return;
             }
             throw new SqlError(`schema "${name}" already exists`);
         }
         cat.schemas.add(name);
         // The statement's elements are created in the new schema.
-        const path = cat.searchPath;
-        cat.searchPath = [name, ...path];
-        try {
-            for (const e of b.CreateSchemaStmt.schemaElts ?? []) {
+        const elements = b.CreateSchemaStmt.schemaElts ?? [];
+        cat.withSearchPath([name, ...cat.searchPath], () => {
+            for (const e of elements) {
                 apply(cat, e);
             }
-        } finally {
-            cat.searchPath = path;
-        }
+        });
     } else if ('AlterDomainStmt' in b) {
         alterDomain(cat, b.AlterDomainStmt);
     } else if ('AlterObjectSchemaStmt' in b) {
@@ -314,16 +302,12 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         // SET LOCAL lasts to the end of the transaction.
         const kind = b.TransactionStmt.kind;
         if (kind === 'TRANS_STMT_BEGIN' || kind === 'TRANS_STMT_START') {
-            cat.inTransaction = true;
+            cat.beginTransaction();
         } else if (
             kind === 'TRANS_STMT_COMMIT' ||
             kind === 'TRANS_STMT_ROLLBACK'
         ) {
-            cat.inTransaction = false;
-            if (cat.sessionPath !== undefined) {
-                cat.searchPath = cat.sessionPath;
-                cat.sessionPath = undefined;
-            }
+            cat.endTransaction();
         }
     } else if ('CreateExtensionStmt' in b) {
         const name = b.CreateExtensionStmt.extname ?? '';
@@ -394,10 +378,10 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         const v = b.ViewStmt;
         const { schema, name } = qualified(cat, v.view);
         const existing = cat.relations.get(`${schema}.${name}`);
-        if (existing !== undefined && v.replace !== true) {
+        if (existing != null && !v.replace) {
             throw new SqlError(`relation "${name}" already exists`);
         }
-        if (existing !== undefined && existing.kind !== 'view') {
+        if (existing != null && existing.kind !== 'view') {
             throw new SqlError(`"${name}" is not a view`);
         }
         if (kindOf(v.query) !== 'SelectStmt') {
@@ -443,13 +427,13 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         const { procedures, functions } = calls(code);
         const called =
             procedures[0] ?? functions.find(names => !cat.isBuiltinProc(names));
-        const message = /\b(?:create|alter|drop|execute|rename)\b/iu.test(code)
+        const message = /\b(?:create|alter|drop|execute|rename)\b/i.test(code)
             ? 'a DO block runs DDL that the static catalog cannot follow'
-            : called === undefined
+            : called == null
               ? undefined
               : `a DO block calls ${called.join('.')}(), which may run DDL that the static catalog cannot follow`;
-        if (message !== undefined) {
-            cat.unfollowed ??= { message };
+        if (message != null) {
+            cat.markUnfollowed(message);
             cat.warnings.push({
                 message: `${message}; statements are not typed statically`
             });
@@ -464,7 +448,7 @@ const notCalls = new Set(
     `all and any array as by case cast coalesce distinct else except exists extract filter from
     greatest group having in intersect join lateral least limit not nullif offset on or over
     overlay partition position row select some substring then treat trim union using values when
-    where with within`.split(/\s+/u)
+    where with within`.split(/\s+/)
 );
 
 /**
@@ -495,10 +479,10 @@ function calls(code: string): {
                     !notCalls.has(parts[0] ?? '')
             );
     // A string's text is no code, and may hold the semicolon that would end the statement early
-    const bare = code.replaceAll(/'(?:[^']|'')*'/gu, "''");
+    const bare = code.replaceAll(/'(?:[^']|'')*'/g, "''");
     return {
         procedures: names(bare, String.raw`\bcall\s+`),
-        functions: [...bare.matchAll(/\bperform\b([^;]*)/giu)].flatMap(m =>
+        functions: [...bare.matchAll(/\bperform\b([^;]*)/gi)].flatMap(m =>
             names(m[1] ?? '', '')
         )
     };
@@ -507,19 +491,19 @@ function calls(code: string): {
 function alterEnum(cat: StaticCatalog, a: Body<'AlterEnumStmt'>): void {
     const names = strs(a.typeName);
     const oid = cat.lookupType(names);
-    const t = oid === undefined ? undefined : cat.type(oid);
-    if (t === undefined) {
+    const t = oid == null ? undefined : cat.type(oid);
+    if (t == null) {
         throw new SqlError(`type "${names.join('.')}" does not exist`);
     }
     const newVal = a.newVal ?? '';
-    if (a.oldVal !== undefined) {
+    if (a.oldVal != null) {
         t.labels = t.labels.map(l => (l === a.oldVal ? newVal : l));
-    } else if (!(a.skipIfNewValExists === true && t.labels.includes(newVal))) {
+    } else if (!(a.skipIfNewValExists && t.labels.includes(newVal))) {
         const at =
-            a.newValNeighbor === undefined
+            a.newValNeighbor == null
                 ? t.labels.length
                 : t.labels.indexOf(a.newValNeighbor) +
-                  (a.newValIsAfter === true ? 1 : 0);
+                  (a.newValIsAfter ? 1 : 0);
         t.labels.splice(at, 0, newVal);
     }
 }
@@ -540,7 +524,7 @@ function createRange(cat: StaticCatalog, r: Body<'CreateRangeStmt'>): void {
                 strs(get(def.arg, 'TypeName')?.names).at(-1) ?? multirangeName;
         }
     }
-    if (subtype === undefined) {
+    if (subtype == null) {
         throw new SqlError('type attribute "subtype" is required');
     }
     newTypeName(cat, schema, name);
@@ -594,12 +578,12 @@ function createRange(cat: StaticCatalog, r: Body<'CreateRangeStmt'>): void {
 }
 
 function uniqueIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
-    if (ix.unique !== true || ix.whereClause !== undefined) {
+    if (!ix.unique || ix.whereClause != null) {
         return;
     }
     const rel = findRelationIfAny(cat, ix.relation);
     const cols = (ix.indexParams ?? []).map(p => get(p, 'IndexElem')?.name);
-    if (rel !== undefined && cols.every(c => c !== undefined)) {
+    if (rel != null && cols.every(c => c != null)) {
         rel.keys.push({
             name: ix.idxname ?? `${rel.name}_${cols.join('_')}_idx`,
             columns: cols,
@@ -636,10 +620,11 @@ function define(cat: StaticCatalog, d: Body<'DefineStmt'>): void {
         const ordered = get(d.args?.[1], 'Integer')?.ival;
         const stype = options.get('stype');
         if (
-            params === undefined ||
-            stype === undefined ||
-            (ordered !== undefined && ordered !== -1)
+            params == null ||
+            stype == null ||
+            (ordered != null && ordered !== -1)
         ) {
+            cat.skip(name);
             throw new GiveUp(`aggregate ${name}: its form is not modelled`);
         }
         const args = params.map(p =>
@@ -649,7 +634,7 @@ function define(cat: StaticCatalog, d: Body<'DefineStmt'>): void {
         let ret = state;
         if (options.has('finalfunc')) {
             const final = procNamed('finalfunc', [state]);
-            if (final === undefined) {
+            if (final == null) {
                 throw new GiveUp(
                     `aggregate ${name}: its final function is not followed`
                 );
@@ -674,24 +659,22 @@ function define(cat: StaticCatalog, d: Body<'DefineStmt'>): void {
     } else if (d.kind === 'OBJECT_OPERATOR') {
         const side = (option: string): number | undefined => {
             const tn = options.get(option);
-            return tn === undefined ? undefined : resolveTypeName(cat, tn);
+            return tn == null ? undefined : resolveTypeName(cat, tn);
         };
         const left = side('leftarg');
         const right = side('rightarg');
         const option = options.has('function') ? 'function' : 'procedure';
         const fn =
-            right === undefined
+            right == null
                 ? undefined
-                : procNamed(
-                      option,
-                      left === undefined ? [right] : [left, right]
-                  );
-        if (right === undefined || fn === undefined) {
+                : procNamed(option, left == null ? [right] : [left, right]);
+        if (right == null || fn == null) {
+            cat.skip(name);
             throw new GiveUp(`operator ${name}: its function is not followed`);
         }
         cat.addOperator({
             name,
-            kind: left === undefined ? 'l' : 'b',
+            kind: left == null ? 'l' : 'b',
             left: left ?? 0,
             right,
             result: fn.ret,
@@ -707,9 +690,9 @@ function define(cat: StaticCatalog, d: Body<'DefineStmt'>): void {
 function alterDomain(cat: StaticCatalog, a: Body<'AlterDomainStmt'>): void {
     const names = strs(a.typeName);
     const oid = cat.lookupType(names);
-    const t = oid === undefined ? undefined : cat.type(oid);
-    if (t === undefined || t.kind !== 'd') {
-        if (a.missing_ok === true) {
+    const t = oid == null ? undefined : cat.type(oid);
+    if (t == null || t.kind !== 'd') {
+        if (a.missing_ok) {
             return;
         }
         throw new SqlError(`type "${names.join('.')}" does not exist`);
@@ -738,11 +721,10 @@ function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
         case 'OBJECT_TABLE':
         case 'OBJECT_VIEW':
         case 'OBJECT_MATVIEW': {
-            const rel =
-                a.missing_ok === true
-                    ? findRelationIfAny(cat, a.relation)
-                    : findRelation(cat, a.relation);
-            if (rel === undefined) {
+            const rel = a.missing_ok
+                ? findRelationIfAny(cat, a.relation)
+                : findRelation(cat, a.relation);
+            if (rel == null) {
                 return;
             }
             if (cat.relations.has(`${to}.${rel.name}`)) {
@@ -768,9 +750,9 @@ function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
                 get(a.object, 'List')?.items ?? get(a.object, 'TypeName')?.names
             );
             const oid = cat.lookupType(names);
-            const t = oid === undefined ? undefined : cat.type(oid);
-            if (t === undefined) {
-                if (a.missing_ok === true) {
+            const t = oid == null ? undefined : cat.type(oid);
+            if (t == null) {
+                if (a.missing_ok) {
                     return;
                 }
                 throw new SqlError(`type "${names.join('.')}" does not exist`);
@@ -787,7 +769,7 @@ function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
 
 /** A new type's name must be free: a table's row type takes its name too. */
 function newTypeName(cat: StaticCatalog, schema: string, name: string): void {
-    if (cat.lookupType([schema, name]) !== undefined) {
+    if (cat.lookupType([schema, name]) != null) {
         throw new SqlError(`type "${name}" already exists`);
     }
 }
@@ -801,7 +783,7 @@ function createTableAs(
 ): void {
     const { schema, name } = qualified(cat, c.into?.rel);
     if (cat.relations.has(`${schema}.${name}`)) {
-        if (c.if_not_exists === true) {
+        if (c.if_not_exists) {
             return;
         }
         throw new SqlError(`relation "${name}" already exists`);
@@ -833,7 +815,7 @@ const generatedExprs = new WeakMap<Column, Node>();
 function inferGenerated(cat: StaticCatalog, rel: Relation): void {
     for (const c of rel.columns) {
         const expr = generatedExprs.get(c);
-        if (expr === undefined || c.notNull) {
+        if (expr == null || c.notNull) {
             continue;
         }
         try {
@@ -868,12 +850,12 @@ function columnDef(
     const typeNames = strs(d.typeName?.names);
     const isSerial =
         typeNames.length === 1 &&
-        /^(small|big)?serial[248]?$/u.test(typeNames[0] ?? '');
+        /^(small|big)?serial[248]?$/.test(typeNames[0] ?? '');
     const column: Column = existing ?? {
         name: d.colname ?? '',
         type: resolveTypeName(cat, d.typeName),
         notNull: d.is_not_null === true || isSerial,
-        hasDefault: isSerial || d.raw_default !== undefined
+        hasDefault: isSerial || d.raw_default != null
     };
     let primary = false;
     let unique = false;
@@ -884,7 +866,7 @@ function columnDef(
         switch (con?.contype) {
             case 'CONSTR_NOTNULL':
                 column.notNull = true;
-                if (con.conname !== undefined) {
+                if (con.conname != null) {
                     column.notNullName = con.conname;
                 }
                 break;
@@ -892,7 +874,7 @@ function columnDef(
                 column.notNull = false;
                 break;
             case 'CONSTR_CHECK':
-                if (con.raw_expr !== undefined) {
+                if (con.raw_expr != null) {
                     checks.push(con.raw_expr);
                 }
                 break;
@@ -916,7 +898,7 @@ function columnDef(
                 column.generated =
                     con.generated_kind === 'v' ? 'virtual' : 'stored';
                 column.hasDefault = true;
-                if (con.raw_expr !== undefined) {
+                if (con.raw_expr != null) {
                     generatedExprs.set(column, con.raw_expr);
                 }
                 break;
@@ -940,7 +922,7 @@ function* walk(n: unknown): Iterable<Record<string, unknown>> {
         for (const x of n) {
             yield* walk(x);
         }
-    } else if (typeof n === 'object' && n !== null) {
+    } else if (typeof n === 'object' && n != null) {
         yield n as Record<string, unknown>;
         for (const v of Object.values(n)) {
             yield* walk(v);
@@ -969,14 +951,14 @@ function checkExpressions(
         }
     }
     const generated = new Set(
-        rel.columns.filter(c => c.generated !== undefined).map(c => c.name)
+        rel.columns.filter(c => c.generated != null).map(c => c.name)
     );
     for (const c of rel.columns) {
         for (const node of walk(generatedExprs.get(c))) {
             const ref = (node as Node as { ColumnRef?: Body<'ColumnRef'> })
                 .ColumnRef;
             const name = strs(ref?.fields).at(-1);
-            if (name !== undefined && generated.has(name)) {
+            if (name != null && generated.has(name)) {
                 throw new SqlError(
                     `cannot use generated column "${name}" in column generation expression`,
                     ref?.location
@@ -1004,12 +986,12 @@ function checkForeignKey(
     target: Body<'RangeVar'> | undefined,
     refColumns: string[]
 ): void {
-    if (target === undefined) {
+    if (target == null) {
         return;
     }
     const self =
         target.relname === rel.name &&
-        (target.schemaname === undefined || target.schemaname === rel.schema);
+        (target.schemaname == null || target.schemaname === rel.schema);
     const to = self ? rel : findRelation(cat, target);
     if (refColumns.length === 0) {
         if (!to.keys.some(k => k.primary)) {
@@ -1071,7 +1053,7 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
     const { schema, name } = qualified(cat, b.relation);
     const key = `${schema}.${name}`;
     if (cat.relations.has(key)) {
-        if (b.if_not_exists === true) {
+        if (b.if_not_exists) {
             return;
         }
         throw new SqlError(`relation "${name}" already exists`);
@@ -1093,18 +1075,18 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         parents.push(p);
         for (const c of p.columns) {
             const merged = rel.columns.find(x => x.name === c.name);
-            if (merged === undefined) {
+            if (merged == null) {
                 rel.columns.push({ ...c, inherited: true });
             } else {
                 merged.notNull ||= c.notNull;
             }
         }
-        if (b.partbound !== undefined) {
+        if (b.partbound != null) {
             rel.keys.push(...structuredClone(p.keys));
             rel.partition = true;
         }
     }
-    if (b.ofTypename !== undefined) {
+    if (b.ofTypename != null) {
         const t = cat.type(resolveTypeName(cat, b.ofTypename));
         for (const c of t?.columns ?? []) {
             rel.columns.push({ ...c, notNull: false });
@@ -1117,16 +1099,13 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         if ('ColumnDef' in elt) {
             const colname = elt.ColumnDef.colname ?? '';
             const existing = rel.columns.find(c => c.name === colname);
-            if (existing !== undefined && !inherited.has(colname)) {
+            if (existing != null && !inherited.has(colname)) {
                 throw new SqlError(
                     `column "${colname}" specified more than once`,
                     elt.ColumnDef.location
                 );
             }
-            if (
-                existing === undefined &&
-                elt.ColumnDef.typeName === undefined
-            ) {
+            if (existing == null && elt.ColumnDef.typeName == null) {
                 throw new SqlError(`column "${colname}" does not exist`);
             }
             // In a partition or a typed table, and over an inherited column, an entry only adds
@@ -1134,11 +1113,11 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             const def = columnDef(
                 cat,
                 elt.ColumnDef,
-                existing !== undefined && elt.ColumnDef.typeName === undefined
+                existing != null && elt.ColumnDef.typeName == null
                     ? existing
                     : undefined
             );
-            if (existing === undefined) {
+            if (existing == null) {
                 rel.columns.push(def.column);
             } else if (def.column !== existing) {
                 // Declared here as well as inherited: the table's own from now on.
@@ -1149,13 +1128,13 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             }
             addColumnKeys(rel, def);
             checks.push(...def.checks);
-            if (def.fk !== undefined) {
+            if (def.fk != null) {
                 foreign.push([def.fk.target, def.fk.refColumns]);
             }
         } else if ('Constraint' in elt) {
             const c = elt.Constraint;
             tableConstraint(rel, c);
-            if (c.contype === 'CONSTR_CHECK' && c.raw_expr !== undefined) {
+            if (c.contype === 'CONSTR_CHECK' && c.raw_expr != null) {
                 checks.push(c.raw_expr);
             } else if (c.contype === 'CONSTR_FOREIGN') {
                 foreign.push([c.pktable, strs(c.pk_attrs)]);
@@ -1181,21 +1160,21 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
                     delete copy.identityAlways;
                 }
                 const expr = generatedExprs.get(c);
-                if (generated && expr !== undefined) {
+                if (generated && expr != null) {
                     generatedExprs.set(copy, expr);
                 }
                 if (!generated) {
                     delete copy.generated;
-                    if (copy.derivedNotNull === true) {
+                    if (copy.derivedNotNull) {
                         // It was never NULL only for being generated.
                         copy.notNull = false;
                         delete copy.derivedNotNull;
                     }
                 }
                 copy.hasDefault =
-                    (defaults && c.hasDefault && c.generated === undefined) ||
+                    (defaults && c.hasDefault && c.generated == null) ||
                     copy.identity === true ||
-                    copy.generated !== undefined;
+                    copy.generated != null;
                 rel.columns.push(copy);
             }
             if (indexes) {
@@ -1228,7 +1207,7 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
  */
 function rowType(cat: StaticCatalog, rel: Relation): void {
     const oid = cat.lookupType([rel.schema, rel.name]);
-    const existing = oid === undefined ? undefined : cat.type(oid);
+    const existing = oid == null ? undefined : cat.type(oid);
     if (existing?.kind === 'c') {
         existing.columns = rel.columns;
         return;
@@ -1250,7 +1229,7 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
         case 'CONSTR_PRIMARY':
             for (const n of cols) {
                 const col = rel.columns.find(x => x.name === n);
-                if (col === undefined) {
+                if (col == null) {
                     throw new SqlError(
                         `column "${n}" named in key does not exist`,
                         c.location
@@ -1285,15 +1264,15 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
             // Postgres 18: ALTER TABLE ... ADD CONSTRAINT name NOT NULL col.
             for (const n of cols) {
                 const col = rel.columns.find(x => x.name === n);
-                if (col === undefined) {
+                if (col == null) {
                     throw new SqlError(
                         `column "${n}" of relation "${rel.name}" does not exist`
                     );
                 }
                 // NOT VALID leaves the rows already there unchecked: they may hold NULLs.
-                if (c.skip_validation !== true) {
+                if (!c.skip_validation) {
                     col.notNull = true;
-                    if (c.conname !== undefined) {
+                    if (c.conname != null) {
                         col.notNullName = c.conname;
                     }
                 }
@@ -1307,16 +1286,16 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
 function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
     if (b.objtype === 'OBJECT_TYPE') {
         const names = [b.relation?.schemaname, b.relation?.relname].filter(
-            n => n !== undefined
+            n => n != null
         );
         const oid = cat.lookupType(names);
-        const t = oid === undefined ? undefined : cat.type(oid);
+        const t = oid == null ? undefined : cat.type(oid);
         if (t?.kind !== 'c' || cat.relations.has(`${t.schema}.${t.name}`)) {
-            if (t === undefined && b.missing_ok === true) {
+            if (t == null && b.missing_ok) {
                 return;
             }
             throw new SqlError(
-                t === undefined
+                t == null
                     ? `relation "${names.at(-1)}" does not exist`
                     : `"${t.name}" is not a composite type`
             );
@@ -1324,11 +1303,10 @@ function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
         alterComposite(cat, t, b);
         return;
     }
-    const rel =
-        b.missing_ok === true
-            ? findRelationIfAny(cat, b.relation)
-            : findRelation(cat, b.relation);
-    if (rel === undefined) {
+    const rel = b.missing_ok
+        ? findRelationIfAny(cat, b.relation)
+        : findRelation(cat, b.relation);
+    if (rel == null) {
         return;
     }
     const cmds = (b.cmds ?? []).map(cmd => get(cmd, 'AlterTableCmd') ?? {});
@@ -1426,7 +1404,7 @@ function alterComposite(
             columns.push(def.column);
         } else if (c.subtype === 'AT_DropColumn') {
             if (at === -1) {
-                if (c.missing_ok === true) {
+                if (c.missing_ok) {
                     continue;
                 }
                 throw missing();
@@ -1434,7 +1412,7 @@ function alterComposite(
             columns.splice(at, 1);
         } else if (c.subtype === 'AT_AlterColumnType') {
             const column = columns[at];
-            if (column === undefined) {
+            if (column == null) {
                 throw missing();
             }
             // Postgres refuses while a table holds the type, itself or in an array.
@@ -1442,7 +1420,7 @@ function alterComposite(
                 const by = rel.columns.find(
                     x => x.type === t.oid || x.type === t.array
                 );
-                if (by !== undefined && rel.kind === 'table') {
+                if (by != null && rel.kind === 'table') {
                     throw new SqlError(
                         `cannot alter type "${t.name}" because column "${rel.name}.${by.name}" uses it`
                     );
@@ -1478,7 +1456,7 @@ function dropNotNull(cat: StaticCatalog, rel: Relation, x: Column): void {
         }
     }
     for (const g of rel.columns) {
-        if (g.generated !== undefined) {
+        if (g.generated != null) {
             g.notNull = false;
         }
     }
@@ -1491,32 +1469,36 @@ function dropNotNull(cat: StaticCatalog, rel: Relation, x: Column): void {
 function affectedViews(cat: StaticCatalog, rel: Relation): Relation[] {
     const key = `${rel.schema}.${rel.name}`;
     const out: Relation[] = [];
-    const path = cat.searchPath;
     for (const v of cat.relations.values()) {
-        if (!v.dependsOn.includes(key) || v.definition === undefined) {
+        if (!v.dependsOn.includes(key) || v.definition == null) {
             continue;
         }
-        cat.searchPath = v.definition.searchPath;
-        try {
-            const { cols } = new Inferrer(cat).query(
-                v.definition.query as Node
-            );
-            const same =
-                cols.length === v.columns.length &&
-                cols.every((c, i) => c.type === v.columns[i]?.type);
-            if (!same) {
-                out.push(v);
-            }
-        } catch (e) {
-            if (!(e instanceof SqlError) && !(e instanceof GiveUp)) {
-                throw e;
-            }
+        const { query, searchPath } = v.definition;
+        if (
+            !cat.withSearchPath(searchPath, () =>
+                comesOutAs(cat, query as Node, v)
+            )
+        ) {
             out.push(v);
-        } finally {
-            cat.searchPath = path;
         }
     }
     return out;
+}
+
+/** Whether a view's query, typed again, gives the columns' types that the view has. */
+function comesOutAs(cat: StaticCatalog, query: Node, view: Relation): boolean {
+    try {
+        const { cols } = new Inferrer(cat).query(query);
+        return (
+            cols.length === view.columns.length &&
+            cols.every((c, i) => c.type === view.columns[i]?.type)
+        );
+    } catch (e) {
+        if (!(e instanceof SqlError) && !(e instanceof GiveUp)) {
+            throw e;
+        }
+        return false;
+    }
 }
 
 /** Drops a column, with the views that use it under CASCADE; refused under RESTRICT if any does. */
@@ -1577,7 +1559,7 @@ function alterCommand(
 ): void {
     const col = (): Column => {
         const found = rel.columns.find(x => x.name === c.name);
-        if (found === undefined) {
+        if (found == null) {
             throw new SqlError(
                 `column "${c.name}" of relation "${rel.name}" does not exist`
             );
@@ -1588,7 +1570,7 @@ function alterCommand(
         case 'AT_AddColumn': {
             const def = get(c.def, 'ColumnDef') ?? {};
             if (rel.columns.some(x => x.name === def.colname)) {
-                if (c.missing_ok === true) {
+                if (c.missing_ok) {
                     return;
                 }
                 throw new SqlError(
@@ -1598,7 +1580,7 @@ function alterCommand(
             const definition = columnDef(cat, def);
             rel.columns.push(definition.column);
             try {
-                if (definition.fk !== undefined) {
+                if (definition.fk != null) {
                     checkForeignKey(
                         cat,
                         rel,
@@ -1617,7 +1599,7 @@ function alterCommand(
         }
         case 'AT_DropColumn':
             if (!rel.columns.some(x => x.name === c.name)) {
-                if (c.missing_ok === true) {
+                if (c.missing_ok) {
                     return;
                 }
                 col();
@@ -1643,7 +1625,7 @@ function alterCommand(
             return;
         }
         case 'AT_ColumnDefault':
-            col().hasDefault = c.def !== undefined;
+            col().hasDefault = c.def != null;
             return;
         case 'AT_AddIdentity': {
             const x = col();
@@ -1671,7 +1653,7 @@ function alterCommand(
         case 'AT_DropExpression': {
             const x = col();
             delete x.generated;
-            if (x.derivedNotNull === true) {
+            if (x.derivedNotNull) {
                 x.notNull = false;
                 delete x.derivedNotNull;
             }
@@ -1683,7 +1665,7 @@ function alterCommand(
                 checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs));
             }
             tableConstraint(rel, con);
-            if (con.contype === 'CONSTR_CHECK' && con.raw_expr !== undefined) {
+            if (con.contype === 'CONSTR_CHECK' && con.raw_expr != null) {
                 checkExpressions(cat, rel, [con.raw_expr]);
             }
             return;
@@ -1694,7 +1676,7 @@ function alterCommand(
             const constrained = rel.columns.find(
                 x => x.notNull && x.notNullName === c.name
             );
-            if (constrained !== undefined) {
+            if (constrained != null) {
                 dropNotNull(cat, rel, constrained);
             }
             return;
@@ -1744,16 +1726,16 @@ function alterCommand(
 
 /** A table that inherits from another from now on, or is its partition: the parent's ALTERs reach it. */
 function adopt(parent: Relation, child: Relation): void {
-    if (parent.children?.includes(child) !== true) {
+    if (!parent.children?.includes(child)) {
         (parent.children ??= []).push(child);
     }
 }
 
 /** A table that no longer inherits from another, or is no longer its partition. */
 function disown(parent: Relation, child: Relation): void {
-    if (parent.children?.includes(child) !== true) {
+    if (!parent.children?.includes(child)) {
         throw new SqlError(
-            child.partition === true
+            child.partition
                 ? `relation "${child.name}" is not a partition of relation "${parent.name}"`
                 : `relation "${parent.name}" is not a parent of relation "${child.name}"`
         );
@@ -1771,11 +1753,10 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
         case 'OBJECT_TABLE':
         case 'OBJECT_VIEW':
         case 'OBJECT_MATVIEW': {
-            const rel =
-                b.missing_ok === true
-                    ? findRelationIfAny(cat, b.relation)
-                    : findRelation(cat, b.relation);
-            if (rel === undefined) {
+            const rel = b.missing_ok
+                ? findRelationIfAny(cat, b.relation)
+                : findRelation(cat, b.relation);
+            if (rel == null) {
                 return;
             }
             const old = `${rel.schema}.${rel.name}`;
@@ -1792,21 +1773,20 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
             return;
         }
         case 'OBJECT_COLUMN': {
-            const rel =
-                b.missing_ok === true
-                    ? findRelationIfAny(cat, b.relation)
-                    : findRelation(cat, b.relation);
-            if (rel === undefined) {
+            const rel = b.missing_ok
+                ? findRelationIfAny(cat, b.relation)
+                : findRelation(cat, b.relation);
+            if (rel == null) {
                 return;
             }
             const col = rel.columns.find(c => c.name === b.subname);
-            if (col === undefined) {
+            if (col == null) {
                 throw new SqlError(`column "${b.subname}" does not exist`);
             }
             // A view keeps the column name it was created with; inheriting tables follow.
             const renameIn = (r: Relation): void => {
                 const c = r.columns.find(x => x.name === b.subname);
-                if (c === undefined) {
+                if (c == null) {
                     return;
                 }
                 c.name = newname;
@@ -1824,14 +1804,14 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
         }
         case 'OBJECT_ATTRIBUTE': {
             const names = [b.relation?.schemaname, b.relation?.relname].filter(
-                n => n !== undefined
+                n => n != null
             );
             const oid = cat.lookupType(names);
-            const t = oid === undefined ? undefined : cat.type(oid);
+            const t = oid == null ? undefined : cat.type(oid);
             const attribute = t?.columns?.find(c => c.name === b.subname);
-            if (t === undefined || attribute === undefined) {
+            if (t == null || attribute == null) {
                 throw new SqlError(
-                    t === undefined
+                    t == null
                         ? `relation "${names.at(-1)}" does not exist`
                         : `column "${b.subname}" does not exist`
                 );
@@ -1881,8 +1861,8 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                     names.at(-1) ?? '',
                     names.length > 1 ? names.at(-2) : undefined
                 );
-                if (rel === undefined) {
-                    if (b.missing_ok === true) {
+                if (rel == null) {
+                    if (b.missing_ok) {
                         continue;
                     }
                     throw new SqlError(
@@ -1900,12 +1880,12 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                     names.length > 1
                         ? (names.at(-2) ?? '')
                         : (cat.searchPath.find(
-                              s => cat.lookupType([s, last]) !== undefined
+                              s => cat.lookupType([s, last]) != null
                           ) ?? cat.creationSchema);
                 const oid = cat.lookupType([schema, last]);
-                const t = oid === undefined ? undefined : cat.type(oid);
-                if (t === undefined || schema === 'pg_catalog') {
-                    if (b.missing_ok === true) {
+                const t = oid == null ? undefined : cat.type(oid);
+                if (t == null || schema === 'pg_catalog') {
+                    if (b.missing_ok) {
                         continue;
                     }
                     throw new SqlError(
@@ -1919,19 +1899,18 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
             case 'OBJECT_PROCEDURE': {
                 const ow = get(obj, 'ObjectWithArgs') ?? {};
                 const { schema, name } = namesOf(cat, ow.objname);
-                const args =
-                    ow.args_unspecified === true
-                        ? undefined
-                        : (ow.objargs ?? []).map(t =>
-                              resolveTypeName(cat, get(t, 'TypeName'))
-                          );
+                const args = ow.args_unspecified
+                    ? undefined
+                    : (ow.objargs ?? []).map(t =>
+                          resolveTypeName(cat, get(t, 'TypeName'))
+                      );
                 cat.dropProc(schema, name, args);
                 break;
             }
             case 'OBJECT_SCHEMA': {
                 const name = str(obj);
                 if (!cat.schemas.has(name)) {
-                    if (b.missing_ok === true) {
+                    if (b.missing_ok) {
                         continue;
                     }
                     throw new SqlError(`schema "${name}" does not exist`);
@@ -2001,10 +1980,10 @@ function dropType(
 ): void {
     const oids = new Set([t.oid, t.array]);
     const multirange =
-        t.kind === 'r' && t.multirange !== undefined
+        t.kind === 'r' && t.multirange != null
             ? cat.type(t.multirange)
             : undefined;
-    if (multirange !== undefined) {
+    if (multirange != null) {
         // A range's multirange, and the constructors of both, go with it.
         cat.removeProcs(
             p =>
@@ -2067,7 +2046,7 @@ function dropType(
         }
     }
     cat.removeProcs(usesInProc);
-    if (multirange !== undefined) {
+    if (multirange != null) {
         cat.dropType(multirange.schema, multirange.name);
     }
     cat.dropType(t.schema, t.name);
@@ -2082,10 +2061,10 @@ function dropRelation(
     const what = `${rel.kind === 'table' ? 'table' : rel.kind === 'matview' ? 'materialized view' : 'view'} ${rel.name}`;
     // Partitions are part of their table and go with it. Tables that inherit from it, like the
     // views that read it, are objects of their own: they refuse the drop but under CASCADE.
-    const partitions = (rel.children ?? []).filter(c => c.partition === true);
+    const partitions = (rel.children ?? []).filter(c => c.partition);
     const dependents = [
         ...[...cat.relations.values()].filter(v => v.dependsOn.includes(key)),
-        ...(rel.children ?? []).filter(c => c.partition !== true)
+        ...(rel.children ?? []).filter(c => !c.partition)
     ];
     if (dependents.length > 0 && !cascade) {
         throw new SqlError(
@@ -2104,14 +2083,14 @@ function dropRelation(
     }
     cat.relations.delete(key);
     for (const parent of cat.relations.values()) {
-        if (parent.children?.includes(rel) === true) {
+        if (parent.children?.includes(rel)) {
             parent.children = parent.children.filter(c => c !== rel);
         }
     }
     // The row type, and whatever is declared with it.
     const oid = cat.lookupType([rel.schema, rel.name]);
-    const type = oid === undefined ? undefined : cat.type(oid);
-    if (type !== undefined) {
+    const type = oid == null ? undefined : cat.type(oid);
+    if (type != null) {
         dropType(cat, type, cascade, what);
     }
 }
@@ -2167,14 +2146,14 @@ function defineView(
             hasDefault: false
         };
     });
-    if (replacing !== undefined && replacing.untyped === undefined) {
+    if (replacing != null && replacing.untyped == null) {
         // CREATE OR REPLACE VIEW keeps the columns there are, and may add more after them.
         if (columns.length < replacing.columns.length) {
             throw new SqlError('cannot drop columns from view');
         }
         for (const [i, old] of replacing.columns.entries()) {
             const now = columns[i];
-            if (now === undefined) {
+            if (now == null) {
                 continue;
             }
             if (now.name !== old.name) {
@@ -2188,7 +2167,7 @@ function defineView(
                 );
             }
         }
-    } else if (replacing === undefined) {
+    } else if (replacing == null) {
         newTypeName(cat, schema, name);
     }
     const rel: Relation = {
@@ -2200,7 +2179,7 @@ function defineView(
         foreignKeys: [],
         dependsOn: [...typed.reads].map(r => `${r.schema}.${r.name}`),
         ...(kind !== 'table' &&
-            query !== undefined && {
+            query != null && {
                 definition: { query, aliases, searchPath: [...cat.searchPath] }
             })
     };
@@ -2213,7 +2192,7 @@ function createFunction(
     cat: StaticCatalog,
     b: Body<'CreateFunctionStmt'>
 ): void {
-    if (b.is_procedure === true) {
+    if (b.is_procedure) {
         return;
     }
     const { schema, name } = namesOf(cat, b.funcname);
@@ -2242,7 +2221,7 @@ function createFunction(
         if (mode === 'FUNC_PARAM_VARIADIC') {
             variadic = cat.elementOf(type);
         }
-        if (p.defexpr !== undefined) {
+        if (p.defexpr != null) {
             ndefaults++;
         }
     }
@@ -2264,8 +2243,8 @@ function createFunction(
     }
     const retset = b.returnType?.setof === true || returnsTable;
     const existing = cat.findProc(schema, name, args);
-    if (existing !== undefined) {
-        if (b.replace !== true) {
+    if (existing != null) {
+        if (!b.replace) {
             throw new SqlError(
                 `function "${name}" already exists with same argument types`
             );

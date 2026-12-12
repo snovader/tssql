@@ -242,7 +242,7 @@ interface RawBuiltins {
 let builtins: Builtins | undefined;
 
 function loadBuiltins(): Builtins {
-    if (builtins !== undefined) {
+    if (builtins != null) {
         return builtins;
     }
     const raw = JSON.parse(
@@ -275,11 +275,11 @@ function loadBuiltins(): Builtins {
     for (const [range, subtype, multirange] of raw.ranges) {
         const r = types.get(range);
         const m = types.get(multirange);
-        if (r !== undefined) {
+        if (r != null) {
             r.subtype = subtype;
             r.multirange = multirange;
         }
-        if (m !== undefined) {
+        if (m != null) {
             m.subtype = range;
         }
     }
@@ -287,7 +287,7 @@ function loadBuiltins(): Builtins {
     const casts = new Map<number, Map<number, string>>();
     for (const [source, target, context] of raw.casts) {
         let map = casts.get(source);
-        if (map === undefined) {
+        if (map == null) {
             map = new Map();
             casts.set(source, map);
         }
@@ -344,23 +344,23 @@ function loadBuiltins(): Builtins {
 
 export class StaticCatalog {
     readonly postgresVersion: string;
-    /** pg_cast: source type, target type, context. Replaced, never changed, when the schema adds one. */
-    casts: Map<number, Map<number, string>>;
-    /** pg_operator by name. Replaced, never changed, when the schema adds one. */
-    operators: Map<string, Operator[]>;
+
     readonly relations = new Map<string, Relation>();
     readonly schemas = new Set(['public', 'pg_catalog']);
     readonly extensions = new Set<string>();
     readonly warnings: Warning[] = [];
-    /**
-     * Why the schema files cannot be followed to the end (a DO block that runs DDL), and where:
-     * statements are then not typed statically, because the catalog may be wrong.
-     */
-    unfollowed: Warning | undefined;
-    searchPath = ['public'];
+
+    /** Replaced, never changed, when the schema adds a cast: a snapshot keeps the map it saw. */
+    #casts: Map<number, Map<number, string>>;
+    /** Replaced, never changed, when the schema adds an operator. */
+    #operators: Map<string, Operator[]>;
+    #unfollowed: Warning | undefined;
+    #searchPath = ['public'];
     /** The session's search_path while a SET LOCAL holds; restored at the transaction's end. */
-    sessionPath: string[] | undefined;
-    inTransaction = false;
+    #sessionPath: string[] | undefined;
+    #inTransaction = false;
+    /** The functions, aggregates and operators that the schema files define in a form not followed */
+    readonly #skipped = new Set<string>();
 
     readonly #builtinTypes: Map<number, PgType>;
     readonly #builtinTypeNames: Map<string, number>;
@@ -375,9 +375,95 @@ export class StaticCatalog {
         this.postgresVersion = b.version;
         this.#builtinTypes = b.types;
         this.#builtinTypeNames = b.typeNames;
-        this.casts = b.casts;
+        this.#casts = b.casts;
         this.#builtinProcs = b.procs;
-        this.operators = b.operators;
+        this.#operators = b.operators;
+    }
+
+    /** pg_cast: source type, target type, context. */
+    get casts(): Map<number, Map<number, string>> {
+        return this.#casts;
+    }
+
+    /** pg_operator by name. */
+    get operators(): Map<string, Operator[]> {
+        return this.#operators;
+    }
+
+    /**
+     * Why the schema files cannot be followed to the end (a DO block that runs DDL), and where:
+     * statements are then not typed statically, because the catalog may be wrong.
+     */
+    get unfollowed(): Warning | undefined {
+        return this.#unfollowed;
+    }
+
+    /** The schema files can't be followed from here on. The first reason stands. */
+    markUnfollowed(message: string): void {
+        this.#unfollowed ??= { message };
+    }
+
+    /** Names the file that left the schema files unfollowed, where none is named yet. */
+    locateUnfollowed(file: string | undefined): void {
+        if (this.#unfollowed != null) {
+            this.#unfollowed.file ??= file;
+        }
+    }
+
+    get searchPath(): string[] {
+        return this.#searchPath;
+    }
+
+    /** SET search_path: a session's for good, a SET LOCAL's until the transaction ends. */
+    setSearchPath(path: string[], local = false): void {
+        if (local) {
+            if (!this.#inTransaction) {
+                // Outside a transaction block, SET LOCAL does nothing.
+                return;
+            }
+            this.#sessionPath ??= this.#searchPath;
+        } else if (this.#sessionPath != null) {
+            this.#sessionPath = path;
+        }
+        this.#searchPath = path;
+    }
+
+    /** Runs work under another search_path, and puts back the one that it found. */
+    withSearchPath<T>(path: string[], work: () => T): T {
+        const found = this.#searchPath;
+        this.#searchPath = path;
+        try {
+            return work();
+        } finally {
+            this.#searchPath = found;
+        }
+    }
+
+    /**
+     * A function, an aggregate or an operator that the schema files define in a form that the
+     * catalog doesn't follow. A statement that uses the name gives up: the catalog can't say
+     * what it means there, and another of the name would be a guess. A rollback doesn't forget
+     * it, which costs a give-up where Postgres would report an error.
+     */
+    skip(name: string): void {
+        this.#skipped.add(name);
+    }
+
+    isSkipped(name: string): boolean {
+        return this.#skipped.has(name);
+    }
+
+    beginTransaction(): void {
+        this.#inTransaction = true;
+    }
+
+    /** COMMIT or ROLLBACK: a SET LOCAL's search_path ends with the transaction. */
+    endTransaction(): void {
+        this.#inTransaction = false;
+        if (this.#sessionPath != null) {
+            this.#searchPath = this.#sessionPath;
+            this.#sessionPath = undefined;
+        }
     }
 
     type(oid: number): PgType | undefined {
@@ -395,13 +481,13 @@ export class StaticCatalog {
 
     isArray(oid: number): boolean {
         const t = this.type(this.baseType(oid));
-        return t !== undefined && t.category === 'A' && t.elem !== 0;
+        return t != null && t.category === 'A' && t.elem !== 0;
     }
 
     /** The array type over a type; throws NoArrayType for a type with none (an array's, say). */
     arrayOf(oid: number): number {
         const t = this.type(oid);
-        if (t !== undefined && t.array !== 0) {
+        if (t != null && t.array !== 0) {
             return t.array;
         }
         throw new NoArrayType(oid);
@@ -448,7 +534,7 @@ export class StaticCatalog {
     /** A type a statement names, with the search path; pg_catalog comes first, as in Postgres. */
     lookupType(names: string[]): number | undefined {
         const name = names.at(-1);
-        if (name === undefined) {
+        if (name == null) {
             return undefined;
         }
         if (names.length >= 2) {
@@ -462,7 +548,7 @@ export class StaticCatalog {
             this.#builtinTypeNames.get(name) ??
             this.searchPath
                 .map(s => this.#typeNames.get(`${s}.${name}`))
-                .find(o => o !== undefined)
+                .find(o => o != null)
         );
     }
 
@@ -494,8 +580,8 @@ export class StaticCatalog {
 
     dropType(schema: string, name: string): boolean {
         const oid = this.#typeNames.get(`${schema}.${name}`);
-        const t = oid === undefined ? undefined : this.#types.get(oid);
-        if (oid === undefined || t === undefined) {
+        const t = oid == null ? undefined : this.#types.get(oid);
+        if (oid == null || t == null) {
             return false;
         }
         this.#types.delete(oid);
@@ -513,14 +599,14 @@ export class StaticCatalog {
         toSchema = schema
     ): boolean {
         const oid = this.#typeNames.get(`${schema}.${name}`);
-        const t = oid === undefined ? undefined : this.#types.get(oid);
-        if (oid === undefined || t === undefined) {
+        const t = oid == null ? undefined : this.#types.get(oid);
+        if (oid == null || t == null) {
             return false;
         }
         const arr = this.#types.get(t.array);
         t.name = to;
         t.schema = toSchema;
-        if (arr !== undefined) {
+        if (arr != null) {
             arr.name = `_${to}`;
             arr.schema = toSchema;
         }
@@ -555,16 +641,16 @@ export class StaticCatalog {
 
     /** CREATE OPERATOR: the built-in operators are shared, so the map is copied. */
     addOperator(op: Operator): void {
-        const operators = new Map(this.operators);
+        const operators = new Map(this.#operators);
         operators.set(op.name, [op, ...(operators.get(op.name) ?? [])]);
-        this.operators = operators;
+        this.#operators = operators;
     }
 
     /** CREATE CAST. */
     addCast(source: number, target: number, context: string): void {
-        const casts = new Map(this.casts);
+        const casts = new Map(this.#casts);
         casts.set(source, new Map(casts.get(source)).set(target, context));
-        this.casts = casts;
+        this.#casts = casts;
     }
 
     /** The schema files' function of exactly these argument types. */
@@ -599,8 +685,8 @@ export class StaticCatalog {
                 typeNames: this.#typeNames,
                 procs: this.#procs,
                 nextOid: this.#nextOid,
-                searchPath: this.searchPath,
-                sessionPath: this.sessionPath
+                searchPath: this.#searchPath,
+                sessionPath: this.#sessionPath
             });
         const refill = <K, V>(into: Map<K, V>, from: Map<K, V>): void => {
             into.clear();
@@ -611,8 +697,8 @@ export class StaticCatalog {
         const saved = take();
         const { operators, casts } = this;
         return () => {
-            this.operators = operators;
-            this.casts = casts;
+            this.#operators = operators;
+            this.#casts = casts;
             const state = structuredClone(saved);
             refill(this.relations, state.relations);
             refill(this.#types, state.types);
@@ -627,8 +713,8 @@ export class StaticCatalog {
                 this.extensions.add(name);
             }
             this.#nextOid = state.nextOid;
-            this.searchPath = state.searchPath;
-            this.sessionPath = state.sessionPath;
+            this.#searchPath = state.searchPath;
+            this.#sessionPath = state.sessionPath;
         };
     }
 
@@ -637,11 +723,11 @@ export class StaticCatalog {
         const name = names.at(-1) ?? '';
         const schema = names.length >= 2 ? names.at(-2) : undefined;
         const builtin =
-            schema !== undefined && schema !== 'pg_catalog'
+            schema != null && schema !== 'pg_catalog'
                 ? []
                 : (this.#builtinProcs.get(name) ?? []);
         const user = (this.#procs.get(name) ?? []).filter(p =>
-            schema === undefined
+            schema == null
                 ? this.searchPath.includes(p.schema)
                 : p.schema === schema
         );
@@ -682,13 +768,13 @@ export class StaticCatalog {
 
     /** A relation a statement names, with the search path. */
     relation(name: string, schema?: string): Relation | undefined {
-        if (schema !== undefined) {
+        if (schema != null) {
             return this.relations.get(`${schema}.${name}`);
         }
         // Temporary tables come first, as pg_temp does on every search path.
         for (const s of ['pg_temp', ...this.searchPath]) {
             const r = this.relations.get(`${s}.${name}`);
-            if (r !== undefined) {
+            if (r != null) {
                 return r;
             }
         }
@@ -722,7 +808,7 @@ function outFields(
         return { out: outs.map(([name, type]) => ({ name, type })) };
     }
     const name = outs.length === 1 ? outs[0]?.[0] : undefined;
-    return name === undefined || name === '' ? {} : { outName: name };
+    return name == null || name === '' ? {} : { outName: name };
 }
 
 function sameArgs(a: number[], b: number[]): boolean {

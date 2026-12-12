@@ -71,189 +71,24 @@ export class Project {
             ? dirname(params.configFileName)
             : process.cwd();
         const { options, diagnostics } = parseOptions(params.options);
-        const identity = (...parts: unknown[]): string =>
-            createHash('sha1')
-                .update(JSON.stringify([VERSION, options, ...parts]))
-                .digest('hex');
 
-        if (options.schema) {
-            const files = schemaFiles(root, options.schema, diagnostics);
-            const unavailable = (message: string): Unavailable => ({
-                unavailable: message,
-                code: Code.Unavailable
-            });
-            if (files.length === 0) {
-                return {
-                    project: new Project(
-                        options,
-                        unavailable(
-                            'tssql found no schema files: see "schema" in the tssql entry of contentMappers in tsconfig.json.'
-                        )
-                    ),
-                    result: {
-                        configIdentity: identity('no schema files'),
-                        optionDiagnostics: diagnostics
-                    }
-                };
-            }
-            const contents: string[] = [];
-            for (const file of files) {
-                try {
-                    contents.push(readFileSync(file, 'utf8'));
-                } catch (error) {
-                    // Deleted or made unreadable since the glob matched it
-                    const message = `${relative(root, file)}: ${(error as Error).message}`;
-                    return {
-                        project: new Project(options, unavailable(message)),
-                        result: {
-                            configIdentity: identity(files, message),
-                            watchedFiles: files,
-                            optionDiagnostics: diagnostics
-                        }
-                    };
-                }
-            }
-            // The schema is read on the first statement, not here: an up-to-date check opens the
-            // project too. Once the project is closed, nothing starts at all.
-            let closed = false;
-            const opened: Array<{ close(): Promise<void> }> = [];
-            const open = async <T extends { close(): Promise<void> }>(
-                start: () => Promise<T>
-            ): Promise<T> => {
-                if (closed) {
-                    throw new Error('tssql closed this project.');
-                }
-                const started = await start();
-                opened.push(started);
-                return started;
-            };
-            const pglite = async (): Promise<Typer> => {
-                const { openPglite } = await import('./describe/pglite.ts');
-                return postgresTyper(
-                    await open(() => openPglite(files, root)),
-                    options.driver
-                );
-            };
-            const load = async (): Promise<Typer> => {
-                if (options.typer === 'pglite') {
-                    return pglite();
-                }
-                const [{ SchemaTyper, Unfollowed }, { SchemaError }] =
-                    await Promise.all([
-                        import('./schema/schema-typer.ts'),
-                        import('@tssql/typer')
-                    ]);
-                try {
-                    return await open(() =>
-                        SchemaTyper.open(
-                            files,
-                            root,
-                            options.driver,
-                            options.typer === 'checked' ? 'all' : 'failures'
-                        )
-                    );
-                } catch (e) {
-                    let why: string;
-                    if (e instanceof Unfollowed) {
-                        // The static typer would give up on every statement: the Postgres typer
-                        // types them all, as it does with "typer": "pglite"
-                        why = `the static typer can't follow the schema files: ${e.message}`;
-                    } else if (e instanceof SchemaError) {
-                        // Like a statement's error, a schema file's is Postgres' to confirm: it
-                        // reports the error in its own words, or types the statements itself
-                        // where it takes the files after all
-                        why = `the static typer refused the schema files, which Postgres takes: ${e.message}`;
-                    } else {
-                        throw e;
-                    }
-                    debug(`schema: typed by Postgres (PGlite): ${why}`);
-                    return noted(
-                        await pglite(),
-                        `tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn't, since ${why}.`
-                    );
-                }
-            };
-            let loading: Promise<Typer> | undefined;
-            const source: Source = {
-                typer: () => (loading ??= load()),
-                close: async () => {
-                    closed = true;
-                    // What is starting finishes first, so that it is there to close
-                    await loading?.catch(() => undefined);
-                    await Promise.all(opened.map(o => o.close()));
-                }
-            };
-            return {
-                project: new Project(options, source),
-                result: {
-                    configIdentity: identity(files, contents),
-                    watchedFiles: files,
-                    optionDiagnostics: diagnostics
-                }
-            };
-        }
+        const opened = options.schema
+            ? openSchemaFiles(root, options.schema, options, diagnostics)
+            : await openDatabase(root, options);
 
-        const envFile = join(root, '.env');
-        const url =
-            process.env[options.databaseUrlEnv] ??
-            (existsSync(envFile)
-                ? parseDotenv(readFileSync(envFile, 'utf8'))[
-                      options.databaseUrlEnv
-                  ]
-                : undefined);
-        const watchedFiles = existsSync(envFile) ? [envFile] : [];
-        if (!url) {
-            const unavailable = `tssql has nothing to type this statement against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or ${options.databaseUrlEnv} in the environment or in .env.`;
-            return {
-                project: new Project(options, {
-                    unavailable,
-                    code: Code.NoDatabase
+        const configIdentity = createHash('sha1')
+            .update(JSON.stringify([VERSION, options, ...opened.identity]))
+            .digest('hex');
+        return {
+            project: new Project(options, opened.source),
+            result: {
+                configIdentity,
+                ...(opened.watchedFiles && {
+                    watchedFiles: opened.watchedFiles
                 }),
-                result: {
-                    configIdentity: identity('none'),
-                    watchedFiles,
-                    optionDiagnostics: diagnostics
-                }
-            };
-        }
-        try {
-            const { openPostgres } = await import('./describe/postgres.ts');
-            const db = await openPostgres(url);
-            const [row] = (await db.query(fingerprintSql)) as Array<{
-                fingerprint: string;
-            }>;
-            const fingerprint = row?.fingerprint;
-            const typer = await postgresTyper(db, options.driver);
-            const source: Source = {
-                typer: () => Promise.resolve(typer),
-                close: () => db.close()
-            };
-            return {
-                project: new Project(options, source),
-                result: {
-                    configIdentity: identity(withoutPassword(url), fingerprint),
-                    watchedFiles,
-                    optionDiagnostics: diagnostics
-                }
-            };
-        } catch (e) {
-            const unavailable = (e as Error).message;
-            return {
-                project: new Project(options, {
-                    unavailable,
-                    code: Code.Unavailable
-                }),
-                result: {
-                    configIdentity: identity(
-                        withoutPassword(url),
-                        'unreachable',
-                        unavailable
-                    ),
-                    watchedFiles,
-                    optionDiagnostics: diagnostics
-                }
-            };
-        }
+                optionDiagnostics: diagnostics
+            }
+        };
     }
 
     async transform(content: string): Promise<TransformResult> {
@@ -322,6 +157,202 @@ function withoutPassword(url: string): string {
 }
 
 /** The files (not folders) the patterns match, each pattern's in name order. */
+/** What a project opened on, and what its configIdentity is made of */
+interface Opened {
+    source: Source | Unavailable;
+    /** What the answers depend on, besides the options and the mapper's version */
+    identity: unknown[];
+    watchedFiles?: string[];
+}
+
+const unavailable = (message: string): Unavailable => ({
+    unavailable: message,
+    code: Code.Unavailable
+});
+
+/**
+ * A project on schema files. The files are read here, for the identity. The typers that parse
+ * them load with the first statement: an up-to-date check opens the project too.
+ */
+function openSchemaFiles(
+    root: string,
+    patterns: string[],
+    options: Options,
+    diagnostics: OptionDiagnosticResult[]
+): Opened {
+    const files = schemaFiles(root, patterns, diagnostics);
+    if (files.length === 0) {
+        return {
+            source: unavailable(
+                'tssql found no schema files: see "schema" in the tssql entry of contentMappers in tsconfig.json.'
+            ),
+            identity: ['no schema files']
+        };
+    }
+
+    const contents: string[] = [];
+    for (const file of files) {
+        try {
+            contents.push(readFileSync(file, 'utf8'));
+        } catch (error) {
+            // Deleted or made unreadable since the glob matched it
+            const message = `${relative(root, file)}: ${(error as Error).message}`;
+            return {
+                source: unavailable(message),
+                identity: [files, message],
+                watchedFiles: files
+            };
+        }
+    }
+
+    return {
+        source: schemaSource(files, root, options),
+        identity: [files, contents],
+        watchedFiles: files
+    };
+}
+
+/**
+ * What types the statements of a project on schema files, loaded for the first statement. Once
+ * the project is closed, nothing starts at all.
+ */
+function schemaSource(files: string[], root: string, options: Options): Source {
+    let closed = false;
+    const opened: Array<{ close(): Promise<void> }> = [];
+    const open = async <T extends { close(): Promise<void> }>(
+        start: () => Promise<T>
+    ): Promise<T> => {
+        if (closed) {
+            throw new Error('tssql closed this project.');
+        }
+        const started = await start();
+        opened.push(started);
+        return started;
+    };
+
+    const pglite = async (): Promise<Typer> => {
+        const { openPglite } = await import('./describe/pglite.ts');
+        return postgresTyper(
+            await open(() => openPglite(files, root)),
+            options.driver
+        );
+    };
+
+    const load = async (): Promise<Typer> => {
+        if (options.typer === 'pglite') {
+            return pglite();
+        }
+        const [{ SchemaTyper, Unfollowed }, { SchemaError }] =
+            await Promise.all([
+                import('./schema/schema-typer.ts'),
+                import('@tssql/typer')
+            ]);
+        try {
+            return await open(() =>
+                SchemaTyper.open(
+                    files,
+                    root,
+                    options.driver,
+                    options.typer === 'checked' ? 'all' : 'failures'
+                )
+            );
+        } catch (e) {
+            let why: string;
+            if (e instanceof Unfollowed) {
+                // The static typer would give up on every statement: the Postgres typer
+                // types them all, as it does with "typer": "pglite"
+                why = `the static typer can't follow the schema files: ${e.message}`;
+            } else if (e instanceof SchemaError) {
+                // Like a statement's error, a schema file's is Postgres' to confirm: it
+                // reports the error in its own words, or types the statements itself
+                // where it takes the files after all
+                why = `the static typer refused the schema files, which Postgres takes: ${e.message}`;
+            } else {
+                throw e;
+            }
+            debug(`schema: typed by Postgres (PGlite): ${why}`);
+            return noted(
+                await pglite(),
+                `tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn't, since ${why}.`
+            );
+        }
+    };
+
+    let loading: Promise<Typer> | undefined;
+    return {
+        typer: () => (loading ??= load()),
+        close: async () => {
+            closed = true;
+            // What is starting finishes first, so that it is there to close
+            await loading?.catch(() => undefined);
+            await Promise.all(opened.map(o => o.close()));
+        }
+    };
+}
+
+/**
+ * A project on the database that an environment variable or .env names. It connects here, since
+ * its identity is a fingerprint of the database's tables.
+ */
+async function openDatabase(root: string, options: Options): Promise<Opened> {
+    const envFile = join(root, '.env');
+    const watchedFiles = existsSync(envFile) ? [envFile] : [];
+    let url = process.env[options.databaseUrlEnv];
+    if (!url && watchedFiles.length > 0) {
+        try {
+            url = parseDotenv(readFileSync(envFile, 'utf8'))[
+                options.databaseUrlEnv
+            ];
+        } catch (error) {
+            // A .env that can't be read, such as a folder of that name
+            const message = `.env: ${(error as Error).message}`;
+            return {
+                source: unavailable(message),
+                identity: ['unreadable', message],
+                watchedFiles
+            };
+        }
+    }
+    if (!url) {
+        return {
+            source: {
+                unavailable: `tssql has nothing to type this statement against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or ${options.databaseUrlEnv} in the environment or in .env.`,
+                code: Code.NoDatabase
+            },
+            identity: ['none'],
+            watchedFiles
+        };
+    }
+
+    let db: Describer | undefined;
+    try {
+        const { openPostgres } = await import('./describe/postgres.ts');
+        db = await openPostgres(url);
+        const [row] = (await db.query(fingerprintSql)) as Array<{
+            fingerprint: string;
+        }>;
+        const typer = await postgresTyper(db, options.driver);
+        const connection = db;
+        return {
+            source: {
+                typer: () => Promise.resolve(typer),
+                close: () => connection.close()
+            },
+            identity: [withoutPassword(url), row?.fingerprint],
+            watchedFiles
+        };
+    } catch (e) {
+        // The connection that opened, where what failed came after it
+        await db?.close().catch(() => {});
+        const message = (e as Error).message;
+        return {
+            source: unavailable(message),
+            identity: [withoutPassword(url), 'unreachable', message],
+            watchedFiles
+        };
+    }
+}
+
 function schemaFiles(
     root: string,
     patterns: string[],
@@ -330,7 +361,7 @@ function schemaFiles(
     const files: string[] = [];
     patterns.forEach((pattern, i) => {
         const matched = globSync(pattern, { cwd: root })
-            .toSorted()
+            .sort()
             .map(f => resolve(root, f))
             .filter(f => statSync(f, { throwIfNoEntry: false })?.isFile());
         if (matched.length === 0) {

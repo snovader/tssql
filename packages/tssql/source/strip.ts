@@ -57,17 +57,20 @@ export async function stripDirectory(
             relative(root, source).replace(/\.tssql$/, '.js')
         )
     }));
-    // Checks and strips every file before it writes any, so that a failure
-    // leaves outDir as it was
-    const outputs = files.map(({ source, output }) => {
+    // Checks and strips every file before it writes any, so that a file that
+    // fails either leaves outDir as it was
+    const stripped = files.map(({ source, output }) => {
         assertOnlySource(source, output);
         assertModuleScope(output);
-        return stripSource(readFileSync(source, 'utf8'), source);
+        return {
+            output,
+            js: stripSource(readFileSync(source, 'utf8'), source)
+        };
     });
-    files.forEach(({ output }, i) => {
+    for (const { output, js } of stripped) {
         mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, outputs[i] ?? '');
-    });
+        writeFileSync(output, js);
+    }
     return files;
 }
 
@@ -97,7 +100,7 @@ export function rewriteImports(js: string): string {
     let out = '';
     let last = 0;
     for (const entry of imports) {
-        if (entry.type === 'import-meta' || entry.specifier === undefined) {
+        if (entry.type === 'import-meta' || entry.specifier == null) {
             continue;
         }
         if (entry.type === 'dynamic' && entry.glob) {
@@ -132,9 +135,8 @@ function rewrittenExtension(specifier: string): [string, string] | undefined {
         return undefined;
     }
     const [extension] = REWRITTEN.exec(specifier) ?? [];
-    const output =
-        extension === undefined ? undefined : OUTPUT_EXTENSIONS[extension];
-    return extension === undefined || output === undefined
+    const output = extension == null ? undefined : OUTPUT_EXTENSIONS[extension];
+    return extension == null || output == null
         ? undefined
         : [extension, output];
 }
@@ -161,7 +163,7 @@ function findTssql(directory: string, seen = new Set<string>()): string[] {
             found.push(path);
         }
     }
-    return found.toSorted();
+    return found.sort();
 }
 
 /**
@@ -191,7 +193,7 @@ function assertModuleScope(path: string): void {
         const packageJson = join(directory, 'package.json');
         if (existsSync(packageJson)) {
             const { type } = readPackageJson(packageJson);
-            if (type === undefined || type === 'module') {
+            if (type == null || type === 'module') {
                 return;
             }
             throw new Error(

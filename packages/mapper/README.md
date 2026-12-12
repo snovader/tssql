@@ -136,7 +136,7 @@ documentation, which the language server shows when the column is hovered
 
 Other warnings about the schema files go to the debug log (`TSSQL_DEBUG=1`).
 
-The mapper answers `initialize` at once: the schema files are read and the SQL
-parser loads with the first statement. A project on `DATABASE_URL` connects when
-it opens, to fingerprint the database's tables for TypeScript's incremental
-builds.
+The mapper answers `initialize` at once. A project's schema files are read when
+it opens, to fingerprint them; they are parsed, and the SQL parser loads, with
+the first statement. A project on `DATABASE_URL` connects when it opens, to
+fingerprint the database's tables for TypeScript's incremental builds.

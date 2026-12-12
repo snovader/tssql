@@ -66,7 +66,7 @@ describe('CheckedTyper with a stand-in describer', () => {
         starts = 0;
         const typer = await CheckedTyper.open(schemaSql, { describer });
         await typer.close();
-        await expect(typer.type('select nope from t')).rejects.toThrow(/the typer is closed/u);
+        await expect(typer.type('select nope from t')).rejects.toThrow(/the typer is closed/);
         expect(starts).toBe(0);
         expect(typer.started).toBe(false);
         expect((await typer.type('select id from t')).kind).toBe('typed');
@@ -126,7 +126,7 @@ describe('CheckedTyper over PGlite', () => {
                 nullable: true
             }
         ]);
-        expect(got.notes?.[0]).toMatch(/^typed by Postgres \(PGlite\): the static typer gave up/u);
+        expect(got.notes?.[0]).toMatch(/^typed by Postgres \(PGlite\): the static typer gave up/);
     });
 
     it('keeps the static answer, nullability and cardinality included, where there is one', async () => {

@@ -1,3 +1,5 @@
+// The TypeScript that `transform` writes for a .tssql file, its map back to the
+// file, and where its errors land, over a typer that answers what the test says
 import { describe, expect, it } from 'hypotes';
 import { Code } from '../source/protocol.ts';
 import { report } from '../source/report.ts';

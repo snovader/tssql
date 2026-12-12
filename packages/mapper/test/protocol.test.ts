@@ -92,24 +92,24 @@ function typeOf(value: unknown): string {
 function problems(value: unknown, s: Schema, path = '$'): string[] {
     const r = resolveRef(s);
     const out: string[] = [];
-    if (r.type !== undefined) {
+    if (r.type != null) {
         const types = Array.isArray(r.type) ? r.type : [r.type];
         const actual = typeOf(value);
         if (!types.includes(actual) && !(actual === 'integer' && types.includes('number'))) {
             return [`${path}: ${actual}, not ${types.join(' or ')}`];
         }
     }
-    if (r.const !== undefined && value !== r.const) {
+    if (r.const != null && value !== r.const) {
         out.push(`${path}: not ${JSON.stringify(r.const)}`);
     }
     if (r.enum && !r.enum.includes(value)) {
         out.push(`${path}: ${JSON.stringify(value)} not in ${JSON.stringify(r.enum)}`);
     }
     if (typeof value === 'number') {
-        if (r.minimum !== undefined && value < r.minimum) {
+        if (r.minimum != null && value < r.minimum) {
             out.push(`${path}: below ${r.minimum}`);
         }
-        if (r.maximum !== undefined && value > r.maximum) {
+        if (r.maximum != null && value > r.maximum) {
             out.push(`${path}: above ${r.maximum}`);
         }
     }
@@ -122,10 +122,10 @@ function problems(value: unknown, s: Schema, path = '$'): string[] {
         }
     }
     if (Array.isArray(value)) {
-        if (r.minItems !== undefined && value.length < r.minItems) {
+        if (r.minItems != null && value.length < r.minItems) {
             out.push(`${path}: fewer than ${r.minItems} items`);
         }
-        if (r.maxItems !== undefined && value.length > r.maxItems) {
+        if (r.maxItems != null && value.length > r.maxItems) {
             out.push(`${path}: more than ${r.maxItems} items`);
         }
         const { items } = r;
@@ -252,16 +252,16 @@ describe('protocol.ts', () => {
         const { properties, required } = shapeOf(definition(name));
         const omitted: string[] = 'omitted' in type ? type.omitted : [];
         const declared: Record<string, string> = type.shape;
-        expect(Object.keys(declared).toSorted()).toEqual(
+        expect(Object.keys(declared).sort()).toEqual(
             Object.keys(properties)
                 .filter(p => !omitted.includes(p))
-                .toSorted()
+                .sort()
         );
         expect(
             Object.keys(declared)
                 .filter(p => declared[p] === 'required')
-                .toSorted()
-        ).toEqual(required.toSorted());
+                .sort()
+        ).toEqual(required.sort());
     });
 
     it('names the schema’s enums and position encodings', () => {
@@ -281,8 +281,8 @@ describe('protocol.ts', () => {
     });
 
     it('answers every method of the schema, and no other', () => {
-        expect(Object.keys(handlers()).toSorted()).toEqual(
-            Object.keys(schema['x-methods'] ?? {}).toSorted()
+        expect(Object.keys(handlers()).sort()).toEqual(
+            Object.keys(schema['x-methods'] ?? {}).sort()
         );
     });
 });
@@ -297,6 +297,12 @@ describe("the mapper's messages", () => {
         const params: InitializeParams = { positionEncodings: ['utf-8', 'utf-16'] };
         expectValid(params, 'InitializeParams');
         expectValid(mapper.initialize(params), 'InitializeResult');
+    });
+
+    it('initialize fails without UTF-16 positions, the one encoding it has', () => {
+        expect(() => mapper.initialize({ positionEncodings: ['utf-8'] })).toThrow(
+            /utf-16 position encoding/
+        );
     });
 
     it('openProject, transform and closeProject', async () => {

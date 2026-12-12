@@ -210,7 +210,7 @@ export async function nullability(
                   : [];
         for (const o of operands) {
             const ref = columnRef(o);
-            if (ref !== undefined && ref !== 'star') {
+            if (ref != null && ref !== 'star') {
                 strict.push(ref);
             }
         }
@@ -261,7 +261,7 @@ export async function nullability(
                 return !out.params[(b!.number as number) - 1];
             case 'ColumnRef': {
                 const ref = columnRef(n);
-                return ref !== undefined && ref !== 'star' && !refNullable(ref);
+                return ref != null && ref !== 'star' && !refNullable(ref);
             }
             case 'FuncCall': {
                 const name = node((b!.funcname as Ast[]).at(-1))[1]?.sval;
@@ -302,7 +302,7 @@ export async function nullability(
                 );
             case 'CaseExpr':
                 return (
-                    b!.defresult !== undefined &&
+                    b!.defresult != null &&
                     nonNull(b!.defresult) &&
                     (b!.args as Ast[]).every(w => nonNull(node(w)[1]?.result))
                 );
@@ -326,12 +326,12 @@ export async function nullability(
                 )
               : undefined;
     const nullableColumn = (name: string | undefined): boolean =>
-        target !== undefined &&
-        name !== undefined &&
+        target != null &&
+        name != null &&
         target.columns.some(c => c.name === name && !c.notNull);
     const mark = (n: unknown): void => {
         const p = paramOf(n);
-        if (p !== undefined && p <= paramCount) {
+        if (p != null && p <= paramCount) {
             out.params[p - 1] = true;
         }
     };
@@ -409,7 +409,7 @@ export async function nullability(
         const val = aligned ? node(targets[i])[1]?.val : undefined;
         const ref = columnRef(val);
         if (c.table) {
-            if (ref !== undefined && ref !== 'star') {
+            if (ref != null && ref !== 'star') {
                 out.columns[i] =
                     !narrowed(ref) && (base[i] || refNullable(ref));
                 return;
@@ -423,7 +423,7 @@ export async function nullability(
                 rels.some(r => r.opaque);
             return;
         }
-        out.columns[i] = val === undefined ? true : !nonNull(val);
+        out.columns[i] = val == null ? true : !nonNull(val);
     });
     return out;
 }

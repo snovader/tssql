@@ -5,7 +5,8 @@
 //
 // Every character of the file maps back verbatim, so hover, completion, rename and go-to-definition
 // work in its TypeScript as in any .ts file, and TypeScript checks each `${value}` against the type
-// the database gave its parameter. Errors the database reports become diagnostics at their place.
+// the database gave its parameter. A statement's errors go through `report` (report.ts), each at its
+// place in the file.
 import {
     Code,
     SpanMapKind,
@@ -65,7 +66,7 @@ export async function transform(
     const noted = new Map<string, string>();
     const alias = (body: string): string => {
         let name = noted.get(body);
-        if (name === undefined) {
+        if (name == null) {
             let n = noted.size;
             do {
                 name = `__tssql_row_${n++}`;
@@ -162,6 +163,22 @@ export async function transform(
         assign(root, true);
     }
 
+    return report(
+        splice(source, insertions, noted),
+        diagnostics,
+        options.sqlErrors
+    );
+}
+
+/**
+ * The file with the type arguments spliced in, each stretch of it between them mapped verbatim,
+ * and the row types that have notes declared after its last line.
+ */
+function splice(
+    source: string,
+    insertions: Array<{ at: number; text: string }>,
+    noted: Map<string, string>
+): { text: string; mappings: SpanMapSegment[] } {
     insertions.sort((a, b) => a.at - b.at);
     let text = '';
     let from = 0;
@@ -188,7 +205,7 @@ export async function transform(
     for (const [body, name] of noted) {
         text += `\ntype ${name} = ${body};`;
     }
-    return report({ text, mappings }, diagnostics, options.sqlErrors);
+    return { text, mappings };
 }
 
 const ident = (name: string): string =>
@@ -239,14 +256,22 @@ function rowType(
         byName.delete(c.name);
         byName.set(
             c.name,
-            `${c.note === undefined ? '' : `\n${doc(c.note)}\n`}${ident(c.name)}: ${c.type}`
+            `${c.note == null ? '' : `\n${doc(c.note)}\n`}${ident(c.name)}: ${c.type}`
         );
     }
     const body = `{ ${[...byName.values()].join('; ')} }`;
-    return result.columns.some(c => c.note !== undefined) ? alias(body) : body;
+    return result.columns.some(c => c.note != null) ? alias(body) : body;
 }
 
 /** One diagnostic per distinct error; one that only some variants hit says which. */
+const NAME = /[\w$."]+/y;
+
+/** The length of the name at an offset of the file, matched in place, without a copy of the rest */
+function nameLength(source: string, start: number): number {
+    NAME.lastIndex = start;
+    return NAME.exec(source)?.[0].length ?? 0;
+}
+
 function placeFailures(
     failures: Array<{ failure: StatementError; variant: Variant }>,
     total: number,
@@ -292,10 +317,7 @@ function placeFailures(
             length = value.node.end - value.node.start;
         } else if (placed) {
             start = placed.start;
-            length = Math.max(
-                1,
-                /^[\w$."]+/.exec(source.slice(start))?.[0].length ?? 0
-            );
+            length = Math.max(1, nameLength(source, start));
         }
         const key = `${start}:${length}:${message}`;
         const group = groups.get(key);

@@ -1,3 +1,5 @@
+// `tssql strip`: the specifiers and imports that it rewrites, the source that it
+// strips, and the command over a copy of the fixture library, which tsc built
 import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { init } from 'es-module-lexer';
@@ -240,6 +242,15 @@ describe('tssql strip, on a library that tsc built', () => {
         expect(readFileSync(join(path, 'dist/linked/more.js'), 'utf8')).toBe(
             'export const x         = 1;\n'
         );
+    });
+
+    it('says that it found no .tssql files, and succeeds', () => {
+        const path = join(directory.path, `empty-${copies++}`);
+        mkdirSync(join(path, 'src'), { recursive: true });
+        const { status, stderr } = strip(path);
+        expect(status).toBe(0);
+        expect(stderr).toContain('tssql: no .tssql files under src');
+        expect(existsSync(join(path, 'dist'))).toBe(false);
     });
 
     it('explains its usage', () => {

@@ -105,7 +105,7 @@ const orNull = (type: string, nullable: boolean): string =>
 export function outputType(type: SqlType | undefined, driver: Driver): string {
     const profile = profiles[driver];
     const render = (t: SqlType | undefined): string => {
-        if (t === undefined) {
+        if (t == null) {
             return 'unknown';
         }
         if (t.kind === 'domain') {
@@ -133,7 +133,7 @@ export function outputType(type: SqlType | undefined, driver: Driver): string {
 /** The type every driver accepts as a parameter of the Postgres type, NULL apart. */
 export function inputType(type: SqlType | undefined): string {
     const render = (t: SqlType | undefined): string => {
-        if (t === undefined) {
+        if (t == null) {
             return 'unknown';
         }
         if (t.kind === 'domain') {

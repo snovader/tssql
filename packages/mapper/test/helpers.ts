@@ -1,3 +1,5 @@
+// What the mapper's tests share: the fixture projects, tsc and tsrs as
+// processes, and a typer that answers what a test says
 import { execFile } from 'node:child_process';
 import {
     existsSync,
@@ -78,7 +80,7 @@ export function tsc(
     const cwd = statSync(path).isDirectory() ? path : dirname(path);
     const environment = { ...process.env, ...env };
     for (const [k, v] of Object.entries(env)) {
-        if (v === undefined) {
+        if (v == null) {
             delete environment[k];
         }
     }

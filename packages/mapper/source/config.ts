@@ -1,6 +1,6 @@
-import { Code, type OptionDiagnosticResult } from './protocol.ts';
 // The content mapper's options: the `options` object of its `contentMappers`
 // entry in tsconfig.json
+import { Code, type OptionDiagnosticResult } from './protocol.ts';
 import type { SqlErrors } from './report.ts';
 
 export type Driver = 'pg' | 'postgres' | 'pglite';
@@ -67,7 +67,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
 
     const strings = (key: string): string[] | undefined => {
         const value = input[key];
-        if (value === undefined) {
+        if (value == null) {
             return undefined;
         }
         if (typeof value === 'string') {
@@ -87,7 +87,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     const modules = strings('modules') ?? ['tssql'];
 
     let databaseUrlEnv = 'DATABASE_URL';
-    if (input.databaseUrlEnv !== undefined) {
+    if (input.databaseUrlEnv != null) {
         if (typeof input.databaseUrlEnv === 'string' && input.databaseUrlEnv) {
             databaseUrlEnv = input.databaseUrlEnv;
         } else {
@@ -99,7 +99,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     }
 
     let driver: Driver = 'pg';
-    if (input.driver !== undefined) {
+    if (input.driver != null) {
         if (isOneOf(drivers, input.driver)) {
             driver = input.driver;
         } else {
@@ -108,7 +108,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     }
 
     let maxVariants = 64;
-    if (input.maxVariants !== undefined) {
+    if (input.maxVariants != null) {
         if (
             typeof input.maxVariants === 'number' &&
             Number.isInteger(input.maxVariants) &&
@@ -121,7 +121,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     }
 
     let typer: SchemaTyping = 'static';
-    if (input.typer !== undefined) {
+    if (input.typer != null) {
         if (isOneOf(schemaTypings, input.typer)) {
             typer = input.typer;
         } else {
@@ -130,7 +130,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): {
     }
 
     let errors: SqlErrors = 'directives';
-    if (input.sqlErrors !== undefined) {
+    if (input.sqlErrors != null) {
         if (isOneOf(sqlErrors, input.sqlErrors)) {
             errors = input.sqlErrors;
         } else {

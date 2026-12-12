@@ -1,19 +1,17 @@
-/**
- * Whether an untyped string literal is valid input for the type it converts to: Postgres converts
- * such a literal while it parses the statement, so a bad one fails there, before anything runs.
- * Only what is simple to follow is checked; anything else passes, for Postgres to refuse.
- */
+// Whether an untyped string literal is valid input for the type it converts to: Postgres converts
+// such a literal while it parses the statement, so a bad one fails there, before anything runs.
+// Only what is simple to follow is checked; anything else passes, for Postgres to refuse.
 
 import { OID, type StaticCatalog } from './catalog.ts';
 
 const integer =
-    /^\s*[+-]?(?:\d(?:_?\d)*|0[xX](?:_?[\da-fA-F])+|0[oO](?:_?[0-7])+|0[bB](?:_?[01])+)\s*$/u;
+    /^\s*[+-]?(?:\d(?:_?\d)*|0[xX](?:_?[\da-fA-F])+|0[oO](?:_?[0-7])+|0[bB](?:_?[01])+)\s*$/;
 const decimal =
-    /^\s*[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d+)?\s*$/u;
-const special = /^\s*(?:[+-]?(?:infinity|inf)|nan)\s*$/iu;
+    /^\s*[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d+)?\s*$/;
+const special = /^\s*(?:[+-]?(?:infinity|inf)|nan)\s*$/i;
 /** string_to_uuid: 32 hex digits, a hyphen allowed after any group of four, in braces or not. */
 const uuid =
-    /^(?:[\da-f]{4}(?:-?[\da-f]{4}){7}|\{[\da-f]{4}(?:-?[\da-f]{4}){7}\})$/iu;
+    /^(?:[\da-f]{4}(?:-?[\da-f]{4}){7}|\{[\da-f]{4}(?:-?[\da-f]{4}){7}\})$/i;
 
 const integerRanges: Record<number, [bigint, bigint]> = {
     [OID.int2]: [-32_768n, 32_767n],
@@ -30,7 +28,7 @@ export function literalError(
 ): string | undefined {
     const base = cat.baseType(target);
     const t = cat.type(base);
-    if (t === undefined) {
+    if (t == null) {
         return undefined;
     }
     if (t.kind === 'e') {
@@ -49,7 +47,7 @@ export function literalError(
         }
         for (const item of items ?? []) {
             const error = literalError(cat, item, t.elem, display);
-            if (error !== undefined) {
+            if (error != null) {
                 return error;
             }
         }
@@ -57,12 +55,12 @@ export function literalError(
     }
     const syntax = `invalid input syntax for type ${display(base)}: "${value}"`;
     const range = integerRanges[base];
-    if (range !== undefined) {
+    if (range != null) {
         if (!integer.test(value)) {
             return syntax;
         }
         const digits = value.trim().replaceAll('_', '');
-        if (/^[+-]?\d+$/u.test(digits)) {
+        if (/^[+-]?\d+$/.test(digits)) {
             const n = BigInt(digits);
             if (n < range[0] || n > range[1]) {
                 return `value "${value}" is out of range for type ${display(base)}`;
@@ -108,10 +106,10 @@ export function literalError(
     if (t.kind === 'r') {
         return rangeError(cat, value, t.subtype ?? 0, display);
     }
-    if (t.kind === 'c' && t.columns !== undefined) {
+    if (t.kind === 'c' && t.columns != null) {
         const fields = recordFields(value);
         return fields === 'malformed' ||
-            (fields !== undefined && fields !== t.columns.length)
+            (fields != null && fields !== t.columns.length)
             ? `malformed record literal: "${value}"`
             : undefined;
     }
@@ -142,23 +140,24 @@ export function literalError(
         case OID.cidr:
             return inetError(value) ? syntax : undefined;
         case OID.macaddr:
-            return /^[\da-f:.\-\s]*$/iu.test(value) && /[\da-f]/iu.test(value)
+            return /^[\da-f:.\-\s]*$/i.test(value) && /[\da-f]/i.test(value)
                 ? undefined
                 : syntax;
         case OID.bytea: {
-            const hex = /^\\x(.*)$/su.exec(value)?.[1];
-            const bad =
-                hex === undefined ? undefined : /[^\da-f\s]/iu.exec(hex)?.[0];
-            return bad === undefined
+            const hex = /^\\x(.*)$/s.exec(value)?.[1];
+            // By code point (u), so that a digit beyond the BMP is reported whole
+            const bad = hex == null ? undefined : /[^\da-f\s]/iu.exec(hex)?.[0];
+            return bad == null
                 ? undefined
                 : `invalid hexadecimal digit: "${bad}"`;
         }
         case OID.bit:
         case OID.varbit: {
-            const hex = /^x/iu.test(value);
-            const digits = /^[bx]/iu.test(value) ? value.slice(1) : value;
+            const hex = /^x/i.test(value);
+            const digits = /^[bx]/i.test(value) ? value.slice(1) : value;
+            // By code point (u), as for bytea above
             const bad = (hex ? /[^\da-f]/iu : /[^01]/u).exec(digits)?.[0];
-            return bad === undefined
+            return bad == null
                 ? undefined
                 : `"${bad}" is not a valid ${hex ? 'hexadecimal' : 'binary'} digit`;
         }
@@ -179,7 +178,7 @@ function dateTimeError(
 ): string | undefined {
     const v = value.trim().toLowerCase();
     const time = type === OID.time || type === OID.timetz;
-    if (!/\d/u.test(v)) {
+    if (!/\d/.test(v)) {
         const words = time
             ? ['now', 'allballs']
             : [
@@ -196,8 +195,8 @@ function dateTimeError(
     }
     const range = `date/time field value out of range: "${value}"`;
     const clock = (text: string): boolean => {
-        const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/u.exec(text);
-        if (m === null) {
+        const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?/.exec(text);
+        if (m == null) {
             return true;
         }
         const [h, min, sec] = [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
@@ -210,8 +209,8 @@ function dateTimeError(
     if (time) {
         return clock(v) ? undefined : range;
     }
-    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ t]+(.*))?$/u.exec(v);
-    if (m === null) {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ t]+(.*))?$/.exec(v);
+    if (m == null) {
         return undefined;
     }
     const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -220,7 +219,7 @@ function dateTimeError(
     if (month < 1 || month > 12 || day < 1 || day > (days[month - 1] ?? 31)) {
         return range;
     }
-    return type !== OID.date && m[4] !== undefined && !clock(m[4])
+    return type !== OID.date && m[4] != null && !clock(m[4])
         ? range
         : undefined;
 }
@@ -238,22 +237,22 @@ const intervalUnits = new Set(
 /** Interval input that Postgres refuses: no digit at all, or one quantity of an unknown unit. */
 function intervalError(value: string): boolean {
     const v = value.trim().toLowerCase();
-    if (!/\d/u.test(v)) {
+    if (!/\d/.test(v)) {
         return !['infinity', '-infinity', '+infinity'].includes(v);
     }
-    const unit = /^[+-]?\d+(?:\.\d+)?\s+([a-z]+)$/u.exec(v)?.[1];
-    return unit !== undefined && !intervalUnits.has(unit);
+    const unit = /^[+-]?\d+(?:\.\d+)?\s+([a-z]+)$/.exec(v)?.[1];
+    return unit != null && !intervalUnits.has(unit);
 }
 
 /** inet and cidr input that Postgres refuses: no address at all, or an IPv4 field too large. */
 function inetError(value: string): boolean {
     const v = value.trim();
-    if (!/[\d:]/u.test(v)) {
+    if (!/[\d:]/.test(v)) {
         return true;
     }
-    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)(?:\/(\d+))?$/u.exec(v);
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)(?:\/(\d+))?$/.exec(v);
     return (
-        m !== null &&
+        m != null &&
         (m.slice(1, 5).some(octet => Number(octet) > 255) ||
             Number(m[5] ?? 0) > 32)
     );
@@ -274,12 +273,12 @@ function rangeError(
         return undefined;
     }
     const malformed = `malformed range literal: "${value}"`;
-    const m = /^[[(](.*)[\])]$/su.exec(v);
+    const m = /^[[(](.*)[\])]$/s.exec(v);
     const inner = m?.[1];
-    if (inner === undefined) {
+    if (inner == null) {
         return malformed;
     }
-    if (/["\\]/u.test(inner)) {
+    if (/["\\]/.test(inner)) {
         // Quoted bounds are not followed.
         return undefined;
     }
@@ -292,16 +291,16 @@ function rangeError(
             bound === ''
                 ? undefined
                 : literalError(cat, bound, subtype, display);
-        if (error !== undefined) {
+        if (error != null) {
             return error;
         }
     }
     const [lower, upper] = bounds.map(b => b.trim());
     if (
-        lower !== undefined &&
-        upper !== undefined &&
-        /^[+-]?\d+$/u.test(lower) &&
-        /^[+-]?\d+$/u.test(upper) &&
+        lower != null &&
+        upper != null &&
+        /^[+-]?\d+$/.test(lower) &&
+        /^[+-]?\d+$/.test(upper) &&
         BigInt(lower) > BigInt(upper)
     ) {
         return 'range lower bound must be less than or equal to range upper bound';
@@ -319,7 +318,7 @@ function recordFields(value: string): number | 'malformed' | undefined {
         return 'malformed';
     }
     const inner = v.slice(1, -1);
-    if (/["\\()]/u.test(inner)) {
+    if (/["\\()]/.test(inner)) {
         return undefined;
     }
     return inner.split(',').length;

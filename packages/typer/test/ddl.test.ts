@@ -14,10 +14,9 @@ describe('DDL scenarios: static catalog vs PGlite', () => {
             const expected = (knownDdl[scenario.name] ?? []).map(d =>
                 `${d.kind} ${d.sql ?? ''}`.trim()
             );
-            expect(
-                got.toSorted(),
-                differences.map(d => `${d.kind}: ${d.detail}`).join('\n')
-            ).toEqual(expected.toSorted());
+            expect(got.sort(), differences.map(d => `${d.kind}: ${d.detail}`).join('\n')).toEqual(
+                expected.sort()
+            );
             // What must never happen, known or not: a NOT NULL or a type Postgres does not have.
             expect(
                 differences.filter(d => d.kind === 'unsound-not-null' || d.kind === 'wrong-type')

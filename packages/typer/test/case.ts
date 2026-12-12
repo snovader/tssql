@@ -9,6 +9,11 @@ export interface Case {
     nullableParams?: number[];
     /** Where the case comes from, or what it checks. */
     note?: string;
+    /**
+     * Whether its author expected Postgres to refuse the statement: written with the statement,
+     * before it was run, and held against what Postgres says.
+     */
+    invalid?: boolean;
     /** Values for the statement's parameters, to run it against the suite's seed data. */
     args?: unknown[];
 }
@@ -16,9 +21,9 @@ export interface Case {
 /** A case, its whitespace collapsed as the mapper sends statements. */
 export function q(sql: string, nullable?: string[], note?: string): Case {
     return {
-        sql: sql.replaceAll(/\s+/gu, ' ').trim(),
+        sql: sql.replaceAll(/\s+/g, ' ').trim(),
         ...(nullable && { nullable }),
-        ...(note !== undefined && { note })
+        ...(note != null && { note })
     };
 }
 
@@ -28,7 +33,7 @@ export function q(sql: string, nullable?: string[], note?: string): Case {
  * `[...]`, a parameter `?`.
  */
 export function variants(template: string): string[] {
-    const parts = template.split(/(\[[^\]]*\])/u);
+    const parts = template.split(/(\[[^\]]*\])/);
     const optional = parts.filter(p => p.startsWith('['));
     const out: string[] = [];
     for (let mask = 0; mask < 2 ** optional.length; mask++) {
@@ -44,7 +49,7 @@ export function variants(template: string): string[] {
             })
             .join('')
             .replaceAll('?', () => `$${++n}`);
-        out.push(text.replaceAll(/\s+/gu, ' ').trim());
+        out.push(text.replaceAll(/\s+/g, ' ').trim());
     }
     return out;
 }

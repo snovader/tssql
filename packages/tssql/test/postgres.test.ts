@@ -1,3 +1,4 @@
+// tssql/postgres: a query run with postgres.js over PGlite
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import postgres from 'postgres';
 import { sql } from '../source/index.ts';

@@ -343,6 +343,32 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         return undefined;
     };
 
+    /** What a `${}` is: a fragment, a choice between two fragments, or a value */
+    function slotOf(expression: Node, scope: Scope | undefined): Slot {
+        const fragment = fragmentOf(expression, scope);
+        if (fragment) {
+            return {
+                kind: 'fragment',
+                node: expression,
+                template: fragment
+            };
+        }
+        const e = unwrap(expression)!;
+        if (e.type === 'ConditionalExpression') {
+            const consequent = fragmentOf(e.consequent, scope);
+            const alternate = consequent && fragmentOf(e.alternate, scope);
+            if (consequent && alternate) {
+                return {
+                    kind: 'choice',
+                    node: e,
+                    test: e.test,
+                    arms: [consequent, alternate]
+                };
+            }
+        }
+        return { kind: 'value', node: expression };
+    }
+
     function template(node: Node): Template | undefined {
         const known = templates.get(node);
         if (known) {
@@ -357,30 +383,9 @@ export function scan(source: string, modules: string[]): Scan | undefined {
         const scope = scopes.get(node);
         const quasi = node.quasi as Node;
         const last = quasi.quasis.length - 1;
-        const slots = (quasi.expressions as Node[]).map((expression): Slot => {
-            const fragment = fragmentOf(expression, scope);
-            if (fragment) {
-                return {
-                    kind: 'fragment',
-                    node: expression,
-                    template: fragment
-                };
-            }
-            const e = unwrap(expression)!;
-            if (e.type === 'ConditionalExpression') {
-                const consequent = fragmentOf(e.consequent, scope);
-                const alternate = consequent && fragmentOf(e.alternate, scope);
-                if (consequent && alternate) {
-                    return {
-                        kind: 'choice',
-                        node: e,
-                        test: e.test,
-                        arms: [consequent, alternate]
-                    };
-                }
-            }
-            return { kind: 'value', node: expression };
-        });
+        const slots = (quasi.expressions as Node[]).map(expression =>
+            slotOf(expression, scope)
+        );
         const t: Template = {
             node,
             tag,

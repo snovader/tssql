@@ -36,13 +36,14 @@ function sqlFiles(dir: string): string[] {
 
 const shopFiles = sqlFiles(join(here, 'shop', 'migrations'));
 
-/** Statements from a JSON file of `{ sql, category?, note?, args? }`. */
+/** Statements from a JSON file of `{ sql, category?, note?, invalid?, args? }`. */
 function jsonCases(file: string): Case[] {
     return (
         JSON.parse(readFileSync(file, 'utf8')) as Array<{
             sql: string;
             category?: string;
             note?: string;
+            invalid?: boolean;
             args?: unknown[];
         }>
     ).map(c => {
@@ -51,20 +52,17 @@ function jsonCases(file: string): Case[] {
             undefined,
             [c.category, c.note].filter(Boolean).join(': ')
         );
-        if (c.args !== undefined) {
+        if (c.invalid != null) {
+            made.invalid = c.invalid;
+        }
+        if (c.args != null) {
             made.args = c.args;
         }
         return made;
     });
 }
 
-const heldout = (
-    JSON.parse(
-        readFileSync(join(here, 'shop', 'heldout.json'), 'utf8')
-    ) as Array<{
-        sql: string;
-    }>
-).map(c => q(c.sql));
+const heldout = jsonCases(join(here, 'shop', 'heldout.json'));
 
 export const suites: Suite[] = [
     { name: 'blog', files: [join(here, 'blog', 'schema.sql')], cases: blog },

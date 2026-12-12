@@ -33,7 +33,7 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
         PgliteDescriber.open(suite.files)
     ]);
     try {
-        if (suite.seed !== undefined) {
+        if (suite.seed != null) {
             await pg.exec(readFileSync(suite.seed, 'utf8'));
         }
         const outcomes: Outcome[] = [];
@@ -41,10 +41,10 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
             const own = schema.type(c.sql);
             const postgres = await pg.type(c.sql);
             const run =
-                suite.seed !== undefined &&
+                suite.seed != null &&
                 own.kind === 'typed' &&
                 postgres.kind === 'typed' &&
-                (own.params.length === 0 || c.args !== undefined)
+                (own.params.length === 0 || c.args != null)
                     ? await execute(pg, c, own)
                     : undefined;
             outcomes.push({
@@ -54,7 +54,7 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
                 difference: compare(c.sql, own, postgres),
                 wrongNulls: wrongNulls(c, own),
                 unsound: run ?? [],
-                ran: run !== undefined
+                ran: run != null
             });
         }
         return { schema, outcomes };
@@ -97,7 +97,7 @@ async function execute(
 }
 
 function wrongNulls(c: Case, own: Typing): string[] {
-    if (c.nullable === undefined || own.kind !== 'typed') {
+    if (c.nullable == null || own.kind !== 'typed') {
         return [];
     }
     const truth = new Set(c.nullable);
@@ -109,7 +109,7 @@ function wrongNulls(c: Case, own: Typing): string[] {
 /** A typing in one line. */
 export function short(t: Typing): string {
     if (t.kind === 'error') {
-        return `error: ${t.message}${t.position === undefined ? '' : ` @${t.position}`}`;
+        return `error: ${t.message}${t.position == null ? '' : ` @${t.position}`}`;
     }
     if (t.kind === 'gave-up') {
         return `gave up: ${t.reason}`;

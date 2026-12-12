@@ -1,3 +1,5 @@
+// The JSON-RPC framing, over in-memory streams: what the server answers a
+// request, a notification and a message that it can't read
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'hypotes';
 import { serve, ErrorCode, type Handler } from '../source/rpc.ts';

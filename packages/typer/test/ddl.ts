@@ -99,7 +99,7 @@ export async function runScenario(scenario: Scenario): Promise<ScenarioRun> {
             const own = schema.type(sql);
             const postgres = await pg.type(sql);
             const d = compare(sql, own, postgres);
-            if (d !== undefined) {
+            if (d != null) {
                 differences.push({
                     kind: d.kind,
                     sql,
@@ -121,7 +121,7 @@ export async function runScenario(scenario: Scenario): Promise<ScenarioRun> {
             );
             for (const column of own.columns) {
                 const notNull = truth.get(column.name);
-                if (notNull !== undefined && notNull === column.nullable) {
+                if (notNull != null && notNull === column.nullable) {
                     differences.push({
                         kind: notNull ? 'missed-not-null' : 'unsound-not-null',
                         sql,
@@ -131,7 +131,7 @@ export async function runScenario(scenario: Scenario): Promise<ScenarioRun> {
             }
         }
         for (const sql of scenario.statements ?? []) {
-            await check(sql.replaceAll(/\s+/gu, ' ').trim());
+            await check(sql.replaceAll(/\s+/g, ' ').trim());
         }
         return run;
     } finally {

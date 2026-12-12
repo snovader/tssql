@@ -1,3 +1,5 @@
+// The protocol's methods as the server answers them, called without a
+// TypeScript process, over projects written to temporary folders
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +35,7 @@ afterAll(() => {
 });
 
 describe('the server', () => {
-    it('survives a project that fails to open, and says so for its files', async () => {
+    it("opens a project whose .env can't be read, and says so for its files", async () => {
         const unhandled: unknown[] = [];
         const record = (reason: unknown): void => {
             unhandled.push(reason);
@@ -43,22 +45,20 @@ describe('the server', () => {
             // A .env that is a folder makes reading it throw
             const dir = projectDir({ '.env': null });
             const mapper = handlers();
-            await expect(
-                mapper.openProject({
-                    configFileName: join(dir, 'tsconfig.json'),
-                    projectHandle: 'p',
-                    options: { databaseUrlEnv: 'TSSQL_TEST_UNSET_URL' },
-                    compilerOptions: {}
-                })
-            ).rejects.toThrow(/EISDIR/);
+            await mapper.openProject({
+                configFileName: join(dir, 'tsconfig.json'),
+                projectHandle: 'p',
+                options: { databaseUrlEnv: 'TSSQL_TEST_UNSET_URL' },
+                compilerOptions: {}
+            });
             const result = await mapper.transform({
                 fileName: queries,
                 content,
                 projectHandle: 'p'
             });
-            expect(result.diagnostics?.[0]).toMatchObject({
-                code: Code.Internal,
-                messageText: expect.stringMatching(/no project for this file/)
+            expect(result.diagnosticDirectives?.unusedExpectDirectiveDiagnostics[0]).toMatchObject({
+                code: Code.Unavailable,
+                messageText: expect.stringMatching(/^\.env: EISDIR/)
             });
             await new Promise(done => {
                 setImmediate(done);
@@ -100,7 +100,19 @@ describe('the server', () => {
         });
     });
 
-    it("doesn't start PGlite for a project that is closed", async () => {
+    it('says for a file without a project that it has none', async () => {
+        const result = await handlers().transform({
+            fileName: queries,
+            content,
+            projectHandle: 'never opened'
+        });
+        expect(result.diagnostics?.[0]).toMatchObject({
+            code: Code.Internal,
+            messageText: expect.stringMatching(/no project for this file/)
+        });
+    });
+
+    it('says that a project is closed, for a statement that comes after', async () => {
         const { project } = await Project.open({
             configFileName: join(fixtures, 'basic', 'tsconfig.json'),
             projectHandle: 'p',
@@ -115,7 +127,7 @@ describe('the server', () => {
         });
     });
 
-    it("doesn't start PGlite for an invalid statement once the project is closed", async () => {
+    it('rejects an invalid statement once the project is closed, rather than start PGlite', async () => {
         const { project } = await Project.open({
             configFileName: join(fixtures, 'basic', 'tsconfig.json'),
             projectHandle: 'p',

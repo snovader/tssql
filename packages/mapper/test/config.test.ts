@@ -1,3 +1,5 @@
+// The mapper's options as `parseOptions` reads them, and the `.env` file that
+// may name the database
 import { describe, expect, it } from 'hypotes';
 import { parseDotenv, parseOptions } from '../source/config.ts';
 
