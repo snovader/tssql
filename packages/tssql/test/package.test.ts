@@ -260,6 +260,13 @@ describe('with the content mapper and the typer, packed and installed beside it'
         expect(existsSync(join(modules, '@tssql/typer/dist/builtins.json'))).toBe(true);
     });
 
+    it("holds the repository's licence in each package", () => {
+        const licence = readFileSync(join(packageDirectory, '../../LICENSE'), 'utf8');
+        for (const name of ['tssql', '@tssql/mapper', '@tssql/typer']) {
+            expect(readFileSync(join(modules, name, 'LICENSE'), 'utf8')).toBe(licence);
+        }
+    });
+
     it("types the statements under tsc, and reports the SQL error in Postgres' words", () => {
         const { status, stdout } = run(
             tscBin,

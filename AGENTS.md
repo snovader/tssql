@@ -271,6 +271,9 @@ review does.
   module loads with `import()` stays a chunk of its own, so the bundle loads no
   more at first than the source. The typer's build copies `builtins.json` into
   `dist/`.
+- Each package has a copy of the repository's `LICENSE`, which Yarn packs
+  whatever `files` says. `tssql`'s `test/package.test.ts` checks that the copies
+  match it, so change them together.
 - Pack and publish only with Yarn, which replaces the exports and imports with
   those of `publishConfig`, as `scripts/require-yarn.ts` checks. The packages
   are at version 0.0.0 and unpublished: don't publish, tag, or change a version
