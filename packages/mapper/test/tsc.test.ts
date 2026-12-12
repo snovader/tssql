@@ -126,7 +126,7 @@ describe('tsc', () => {
     it('says when there is nothing to type against', async () => {
         const result = await tsc('no-db', [], noDatabase);
         expect(result.output).toMatch(
-            /^src\/q\.tssql\(3,26\): error tssql1003: tssql has nothing to type this statement against/
+            /^src\/q\.tssql\(3,26\): error tssql1003: tssql has nothing to type the statements against/
         );
     });
 });
@@ -142,7 +142,7 @@ const semanticError = (kind: string): string =>
     `${at(`mixed-errors/${kind}`, 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
 const syntaxError = (kind: string): string =>
     `${at(`mixed-errors/${kind}`, 'src/queries.tssql', '`;\n\nexport const getPost')}: error tssql1001: syntax error at end of input`;
-const noDatabaseError = `${at('mixed-errors/failure', 'src/queries.tssql', 'sql`')}: error tssql1003: tssql has nothing to type this statement against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or TSSQL_FIXTURE_NEVER_SET in the environment or in .env.`;
+const noDatabaseError = `${at('mixed-errors/failure', 'src/queries.tssql', 'sql`')}: error tssql1003: tssql has nothing to type the statements against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or TSSQL_FIXTURE_NEVER_SET in the environment or in .env.`;
 
 describe('tsrs', () => {
     it.each([
@@ -154,7 +154,9 @@ describe('tsrs', () => {
             mixed(kind),
             mixed(kind, 'tsconfig.alone.json')
         ]),
-        mixed('semantic', 'tsconfig.diagnostics.json')
+        mixed('semantic', 'tsconfig.diagnostics.json'),
+        'cascade/sql-error',
+        'cascade/broken-schema'
     ])('runs the mapper as tsc does, for %s', async project => {
         const [byTsc, byTsrs, byTscNoCheck, byTsrsNoCheck] = await Promise.all([
             tsc(project, [], noDatabase),
@@ -229,13 +231,54 @@ describe('tsc, with nothing to type against', () => {
     });
 });
 
+// One SQL mistake, one error: the projects under test/fixtures/cascade use the
+// rows of statements that don't type, in .tssql files and in main.ts
+describe('tsc, with a statement whose row other code uses', () => {
+    const sqlError = `${at('cascade/sql-error', 'src/users.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
+
+    it('prints the SQL error alone: the row is any, so its uses raise nothing', async () => {
+        expect(await tsc('cascade/sql-error', [], noDatabase)).toEqual({
+            code: 2,
+            output: sqlError
+        });
+    });
+
+    it('prints nothing under --noCheck, which drops the semantic error', async () => {
+        expect(await tsc('cascade/sql-error', ['--noCheck'], noDatabase)).toEqual({
+            code: 0,
+            output: ''
+        });
+    });
+
+    it('declares the row as any, where it would have been the columns', async () => {
+        const out = outDir('module');
+        await tsc('cascade/sql-error', emit(out), noDatabase);
+        expect(readFileSync(join(out, 'users.d.ts'), 'utf8')).toMatch(
+            /^export declare const userByEmail: \(email: string\) => import\("tssql"\)\.Query<any, any>;$/m
+        );
+    });
+});
+
+describe('tsc, with migrations that Postgres refuses', () => {
+    // Postgres gives no position for a foreign key to a missing table: the error is at the
+    // start of the statement, which the migration's line 4 begins
+    const refused = (file: string): string =>
+        `${at('cascade/broken-schema', file, 'sql`')}: error tssql1004: Postgres refuses the schema files, so tssql types none of the statements: migrations/002_posts.sql:4:1: relation "accounts" does not exist`;
+    const once = { code: 2, output: lines(refused('src/posts.tssql'), refused('src/users.tssql')) };
+
+    it("prints Postgres' error once per file, at the migration's line, checking or not", async () => {
+        expect(await tsc('cascade/broken-schema', [], noDatabase)).toEqual(once);
+        expect(await tsc('cascade/broken-schema', ['--noCheck'], noDatabase)).toEqual(once);
+    });
+});
+
 describe('tsc, with a SQL error in a file that starts with // @ts-nocheck', () => {
     const sqlError = `${at('nocheck', 'src/queries.tssql', 'nmae')}: error tssql1001: column "nmae" does not exist. Perhaps you meant to reference the column "users.name".`;
-    // What follows from the statement failing, in the file that reads its row
-    const unknownRow = `${at('nocheck', 'src/main.ts', 'user.id')}: error TS18046: 'user' is of type 'unknown'.`;
 
+    // What `any` for the row of a statement with an error costs: main.ts reads the row, and
+    // nothing there fails either
     it('drops a semantic SQL error by default: TypeScript reports no directive of such a file', async () => {
-        expect(await tsc('nocheck', [], noDatabase)).toEqual({ code: 2, output: unknownRow });
+        expect(await tsc('nocheck', [], noDatabase)).toEqual({ code: 0, output: '' });
     });
 
     it('prints the SQL error, and nothing else, with sqlErrors: "diagnostics"', async () => {

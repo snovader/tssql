@@ -1,6 +1,8 @@
-// The static typer with Postgres (PGlite) behind it, and the verify run over both.
+// The static typer with Postgres (PGlite) behind it, the verify run over both, and where
+// PGlite places the error of a schema file that it refuses.
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { verify, CheckedTyper } from '../source/pglite.ts';
+import { SchemaError } from '../source/ddl.ts';
+import { verify, CheckedTyper, PgliteDescriber } from '../source/pglite.ts';
 import { Schema, type SqlType, type Typing } from '../source/typer.ts';
 import { shopSchema } from './corpus/index.ts';
 
@@ -160,5 +162,59 @@ describe('verify', () => {
             ['missed-error', 'select 1::text(5)'],
             ['gave-up', 'select json_array(select id from orders)']
         ]);
+    });
+});
+
+describe('PgliteDescriber.open, with a schema file that Postgres refuses', () => {
+    async function refusal(sql: string): Promise<SchemaError> {
+        const error: unknown = await PgliteDescriber.open([
+            { file: 'a.sql', sql: 'create table a (id int primary key);' },
+            { file: 'b.sql', sql }
+        ]).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(SchemaError);
+        return error as SchemaError;
+    }
+
+    it("places the error at Postgres' position, as a line and column of the file", async () => {
+        const error = await refusal('create table b (id int);\ncreate table c (x nosuch);');
+        expect(error.message).toBe('b.sql:2:19: type "nosuch" does not exist');
+        expect(error.reason).toBe('type "nosuch" does not exist');
+        expect(error).toMatchObject({ file: 'b.sql', position: 44, line: 2, column: 19 });
+    });
+
+    // Where Postgres gives no position, the place is the start of the statement that it
+    // refused: the expected lines are those of each statement's first word, by hand
+    it('places an error without a position at the start of its statement, past comments', async () => {
+        const fk = await refusal(
+            '-- b\ncreate table b (id int);\n/* a /* nested */ comment */\ncreate table c (\n  a int references nope (id)\n);'
+        );
+        expect(fk.message).toBe('b.sql:4:1: relation "nope" does not exist');
+    });
+
+    it('counts the statements before the error, a COMMIT among them', async () => {
+        const again = await refusal(
+            'begin;\ncreate table b (id int);\ncommit;\n    create table b (id int);'
+        );
+        expect(again.message).toBe('b.sql:4:5: relation "b" already exists');
+    });
+
+    it('counts a character outside the BMP as two, as a TypeScript column does', async () => {
+        const astral = await refusal(
+            'create table "😀" (id int);  create table c (a int references nope (id));'
+        );
+        expect(astral.message).toBe('b.sql:1:30: relation "nope" does not exist');
+    });
+
+    // Postgres counts characters in its positions: the expected places are those of `nosuch`
+    // and `xyz` in UTF-16 code units, by hand
+    it("counts a character outside the BMP as two in Postgres' own position too", async () => {
+        const sameLine = await refusal(
+            'create table "😀😀😀" (id int); create table c (x nosuch);'
+        );
+        expect(sameLine.message).toBe('b.sql:1:51: type "nosuch" does not exist');
+        expect(sameLine.position).toBe(51);
+
+        const nextLine = await refusal('create table "😀😀😀" (id int);\nxyz;');
+        expect(nextLine.message).toBe('b.sql:2:1: syntax error at or near "xyz"');
     });
 });

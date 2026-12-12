@@ -9,6 +9,11 @@
 // the database gave its parameter. A statement's errors go through `report` (report.ts), each at its
 // place in the file and with its kind: a statement that can't be typed at all (no database, too
 // many variants) is a failure, which no run of TypeScript should drop.
+//
+// One SQL mistake makes one error. A statement with an error gets `any` for its row and its
+// cardinality (`UNTYPED`), so that the code that uses it adds no errors of its own. When nothing
+// can type the project's statements, such as when Postgres refuses the schema files, the reason
+// is reported once per file, on its first statement.
 import {
     Code,
     SpanMapKind,
@@ -55,6 +60,16 @@ export function identity(source: string): TransformResult {
     };
 }
 
+/**
+ * The type arguments of a statement whose error the file reports: `any` for its row and how many
+ * rows it returns, and values of any type. TypeScript does the same for a module it can't find:
+ * its imports are `any`, and the one error is at the import. With `unknown`, each use of the row
+ * would be an error too (`'row' is of type 'unknown'`), in every file that uses it, burying the
+ * mistake. What `any` costs: where TypeScript drops the SQL error, under `--noCheck` or in a file
+ * with `// @ts-nocheck`, nothing else shows it either.
+ */
+const UNTYPED = '<any, unknown[], any>';
+
 export async function transform(
     source: string,
     options: TransformOptions
@@ -89,14 +104,28 @@ export async function transform(
         length: t.tagEnd - t.node.start
     });
 
+    const untyped = (t: Template): void => {
+        if (!t.typed) {
+            insertions.push({ at: t.tagEnd, text: UNTYPED });
+        }
+    };
+
+    // The reason that nothing types a statement holds for all of them: it is said once, on the
+    // file's first statement
+    const first = scanned.roots.reduce((a, b) =>
+        b.node.start < a.node.start ? b : a
+    );
     for (const root of scanned.roots) {
         if ('unavailable' in options.typer) {
-            diagnostics.push({
-                messageText: options.typer.unavailable,
-                ...tagRange(root),
-                code: options.typer.code,
-                kind: 'failure'
-            });
+            if (root === first) {
+                diagnostics.push({
+                    messageText: options.typer.unavailable,
+                    ...tagRange(root),
+                    code: options.typer.code,
+                    kind: 'failure'
+                });
+            }
+            untyped(root);
             continue;
         }
         const count = 2 ** choicesOf(root).length;
@@ -107,6 +136,7 @@ export async function transform(
                 code: Code.TooManyVariants,
                 kind: 'failure'
             });
+            untyped(root);
             continue;
         }
 
@@ -136,6 +166,7 @@ export async function transform(
         }
         if (failures.length > 0) {
             diagnostics.push(...placeFailures(failures, total, root, source));
+            untyped(root);
             continue;
         }
 

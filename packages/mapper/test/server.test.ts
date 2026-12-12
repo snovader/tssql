@@ -161,7 +161,8 @@ describe('the server', () => {
             const result = await project.transform(content);
             expect(result.diagnostics?.[0], typer).toMatchObject({
                 code: Code.Unavailable,
-                messageText: 'schema.sql: syntax error at or near "tabel"'
+                messageText:
+                    'Postgres refuses the schema files, so tssql types none of the statements: schema.sql:2:8: syntax error at or near "tabel"'
             });
             await project.close();
         }
@@ -189,7 +190,8 @@ describe('the server', () => {
         expect(
             bad.diagnosticDirectives?.unusedExpectDirectiveDiagnostics.map(d => d.messageText)
         ).toEqual([
-            'column "nmae" does not exist. Not confirmed by Postgres (PGlite), which refused the schema files: schema.sql: extension "nope" is not available.'
+            // Postgres places no error of CREATE EXTENSION: it is at the statement's line
+            `column "nmae" does not exist. Not confirmed by Postgres (PGlite), which refused the schema files: schema.sql:${schema.split('\n').length + 1}:1: extension "nope" is not available.`
         ]);
         // What the static typer gives up on, nothing can type: a failure, which isn't a directive
         const unknown = await project.transform(
