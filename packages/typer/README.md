@@ -11,14 +11,13 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,638 statements in 13 suites). Column names,
+- **Statements** (`test/corpus`, 1,641 statements in 13 suites). Column names,
   column types, parameter types and errors (message and position) must agree
   with Postgres. Two suites, `review` and `review-extra`, come with seed rows:
-  every statement of theirs that both typers accept, and that takes no
-  parameters or has arguments in the corpus, is also run, and a column the
-  static typer calls NOT NULL must hold no NULL, and the row count must fit the
-  cardinality.
-- **DDL scenarios** (`test/corpus/ddl`, 110 schema scripts). Postgres and the
+  every statement of theirs that both typers accept is also run, and a column
+  the static typer calls NOT NULL must hold no NULL, and the row count must fit
+  the cardinality.
+- **DDL scenarios** (`test/corpus/ddl`, 111 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 
@@ -28,8 +27,8 @@ and the counts.
 
 |               | checked                 | agree      | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ---------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,638                   | 1,579      | 1           | 30           | 0          | 19      | 9               | 0 of 437 run     |
-| DDL scenarios | 110 scripts, 443 checks | 89 scripts | 1           | 8            | 0          | 21      | 2               | 0                |
+| Statements    | 1,641                   | 1,579      | 1           | 30           | 0          | 22      | 9               | 0 of 437 run     |
+| DDL scenarios | 111 scripts, 446 checks | 89 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -51,11 +50,11 @@ parameter can, and a statement that returns rows has the cardinality `many`.
 
 ### Statements the static typer gives up on
 
-MERGE, CALL, `JSON_TABLE`, `TABLESAMPLE`, `JSON_ARRAY(query)`, `%TYPE`, a `*`
-outside a select list (`row(t.*)`), fields of anonymous records, writing through
-a view, `UPDATE ... SET (a, b) = (subquery)`, `UPDATE` of a field of a composite
-column, a recursive query with SEARCH or CYCLE, and reading a view whose query
-it gave up on.
+MERGE, CALL, `JSON_TABLE`, `TABLESAMPLE`, `JSON_ARRAY(query)`, a `*` outside a
+select list (`row(t.*)`), fields of anonymous records, writing through a view,
+`UPDATE ... SET (a, b) = (subquery)`, `UPDATE` of a field of a composite column,
+a recursive query with SEARCH or CYCLE, and reading a view whose query it gave
+up on.
 
 ### Errors it does not report (the statement is typed)
 
@@ -127,9 +126,10 @@ it gave up on.
   hold NULLs, though Postgres marks it NOT NULL.
 - **CREATE OPERATOR, CREATE CAST and CREATE AGGREGATE** are followed in their
   plain forms (the result of a user-defined operator or aggregate is always
-  nullable). Ordered-set aggregates, the old aggregate syntax, and an operator
-  whose function isn't found are skipped with a warning, and a statement that
-  uses one by its name gives up. Operator classes are skipped with a warning.
+  nullable). Ordered-set aggregates, the old aggregate syntax, an operator whose
+  function isn't found, and a function with `%TYPE` in its signature are skipped
+  with a warning, and a statement that uses one by its name gives up. Operator
+  classes are skipped with a warning.
 - **Extensions.** Their types are kept opaque and their functions and operators
   unknown: statements that use them give up. A type that nothing in the schema
   files defines is taken for an extension's where the files create one, with a

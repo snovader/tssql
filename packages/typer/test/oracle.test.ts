@@ -31,6 +31,15 @@ for (const suite of suites) {
                 // Whatever else differs, what the static typer says of a statement must hold when
                 // it is run.
                 expect(o.unsound, `static: ${short(o.static)}`).toEqual([]);
+                // A suite with seed rows runs every statement that both typers accept: one with
+                // parameters needs its arguments in the corpus.
+                if (
+                    suite.seed != null &&
+                    o.static.kind === 'typed' &&
+                    o.postgres.kind === 'typed'
+                ) {
+                    expect(o.ran, 'not run: the case needs args').toBe(true);
+                }
                 // Where the statement's author said whether Postgres refuses it, Postgres agrees.
                 if (c.invalid != null) {
                     expect(o.postgres.kind === 'error', `postgres: ${short(o.postgres)}`).toBe(

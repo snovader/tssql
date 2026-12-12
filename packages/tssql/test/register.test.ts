@@ -1,10 +1,16 @@
 // `node --import tssql/register`: the fixture app, which imports a .tssql file,
-// run by Node in another process
+// run by Node in another process, and what the hook refuses as `tssql strip` does
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { fixture, node, temporaryDirectory, APP_OUTPUT } from './support/process.ts';
+import {
+    fixture,
+    node,
+    packageDirectory,
+    temporaryDirectory,
+    APP_OUTPUT
+} from './support/process.ts';
 
 const main = join(fixture('app'), 'main.ts');
 
@@ -87,5 +93,34 @@ describe('in node_modules', () => {
         expect(status).toBe(1);
         expect(stderr).toContain("Node doesn't strip types in node_modules");
         expect(stderr).toContain('tssql strip');
+    });
+});
+
+describe('syntax that needs more than stripping', () => {
+    const directory = temporaryDirectory();
+    const source = join(directory.path, 'src');
+    const NOT_SUPPORTED = 'TypeScript enum is not supported in strip-only mode';
+
+    beforeAll(() => {
+        mkdirSync(source);
+        writeFileSync(join(source, 'kinds.tssql'), 'export enum Kind { A }\n');
+        writeFileSync(join(source, 'main.mjs'), "import './kinds.tssql';\n");
+    });
+
+    afterAll(() => {
+        directory.remove();
+    });
+
+    it('fails in tssql/register as it does in tssql strip', () => {
+        const registered = node(['--import', 'tssql/register', join(source, 'main.mjs')]);
+        const stripped = node([join(packageDirectory, 'source/cli.ts'), 'strip', 'src', 'dist'], {
+            cwd: directory.path
+        });
+
+        expect(registered.status).toBe(1);
+        expect(registered.stderr).toContain(NOT_SUPPORTED);
+        expect(stripped.status).toBe(1);
+        expect(stripped.stderr).toContain(NOT_SUPPORTED);
+        expect(stripped.stderr).toContain(join('src', 'kinds.tssql'));
     });
 });
