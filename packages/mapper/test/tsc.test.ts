@@ -58,10 +58,10 @@ describe('tsc', () => {
         expect((await tsc('drivers', emit(out), noDatabase)).output).toBe('');
         const d = readFileSync(join(out, 'queries.d.ts'), 'utf8');
         expect(d).toMatch(
-            /^export type PostStatus = SqlType<"post_status", "draft" \| "published" \| "archived">;$/m
+            /^export type PostStatus = SqlType<'post_status', "draft" \| "published" \| "archived">;$/m
         );
-        expect(d).toMatch(/^export type Views = SqlType<"int8", number>;$/m);
-        expect(d).toMatch(/^export type Tags = SqlType<"text\[\]", string\[\]>;$/m);
+        expect(d).toMatch(/^export type Views = SqlType<'int8', number>;$/m);
+        expect(d).toMatch(/^export type Tags = SqlType<'text\[\]', string\[\]>;$/m);
         expect(d).toMatch(
             /viewsOf: \(id: number\) => import\("tssql"\)\.Query<\{\s*views: number;\s*\}, "zero-or-one"> & import\("tssql"\)\.TypedFor<"pglite">;/
         );

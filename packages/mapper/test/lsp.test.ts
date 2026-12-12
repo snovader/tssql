@@ -190,6 +190,43 @@ describe('the language server', () => {
         );
     });
 
+    it('shows the type that a SqlType got on hover, in the .tssql file and where it is imported', async () => {
+        const open = (file: string): { uri: string; text: string } => {
+            const path = join(fixtures, 'drivers', 'src', file);
+            const opened = { uri: pathToFileURL(path).href, text: readFileSync(path, 'utf8') };
+            client.notify('textDocument/didOpen', {
+                textDocument: { ...opened, languageId: 'typescript', version: 1 }
+            });
+            return opened;
+        };
+        const hover = async (
+            file: { uri: string; text: string },
+            needle: string,
+            offset: number
+        ): Promise<string> => {
+            const result = await client.request<{ contents: { value: string } }>(
+                'textDocument/hover',
+                {
+                    textDocument: { uri: file.uri },
+                    position: positionIn(file.text, needle, offset)
+                }
+            );
+            return result.contents.value;
+        };
+        // TypeScript prints a union's members in an order of its own
+        const labels = (shown: string): string[] =>
+            (/type PostStatus = (.*)/.exec(shown)?.[1] ?? '').split(' | ').sort();
+        const expected = ['"archived"', '"draft"', '"published"'];
+
+        // After the type that the mapper wrote into the line above, positions still map back
+        const queries = open('queries.tssql');
+        expect(labels(await hover(queries, 'status: PostStatus', 10))).toEqual(expected);
+        expect(await hover(queries, 'type Views', 6)).toBe('type Views = number');
+
+        const main = open('main.ts');
+        expect(labels(await hover(main, 'status: PostStatus', 10))).toEqual(expected);
+    });
+
     it('goes to the definition in the .tssql file from a .ts file', async () => {
         interface Location {
             uri?: string;

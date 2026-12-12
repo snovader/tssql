@@ -60,10 +60,14 @@ value of it to:
 
 The type follows `driver`, and has no mark of it: `SqlType<'int8'>` is `string`
 with pg and `number` with PGlite. A name that the schema doesn't have is an
-error at its place, like a statement's. The mapper fills in `SqlType` only in a
-`.tssql` file, where it's imported from one of `modules`, and only where no type
-in the file has its local name. A `.ts` file imports the type from the `.tssql`
-file; elsewhere, `SqlType` is `unknown`.
+error at its place, like a statement's. The argument has to be the name of one
+type and nothing more: text that would end the cast, such as
+`'int4) from users where (true'`, is the error tssql1006.
+
+The mapper fills in `SqlType` only in a `.tssql` file, where it's imported from
+one of `modules`, under any local name or as `t.SqlType` of `import * as t`. It
+leaves alone a name that a type declared in the file has too. A `.ts` file
+imports the type from the `.tssql` file; elsewhere, `SqlType` is `unknown`.
 
 ## Use
 

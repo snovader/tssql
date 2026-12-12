@@ -6,7 +6,7 @@
 //
 // It also finds each `SqlType<'name'>`, the type of the schema that the mapper fills in: a
 // reference to `SqlType` imported from the tag's module, under whatever local name, where no type
-// declared in the file has that name.
+// declared in the file has that name, or as `t.SqlType` of the module's namespace.
 /* oxlint-disable typescript/no-explicit-any, typescript/no-unsafe-argument, typescript/no-unsafe-assignment, typescript/no-unsafe-member-access -- the walk reads oxc's ESTree nodes by their keys, through the loose `Node` */
 import { parseSync } from 'oxc-parser';
 
@@ -308,9 +308,17 @@ function bind(
     return { scopes, typeReferences, typeNames };
 }
 
-/** The local names of `SqlType`, imported from the tag's modules, as a type or as a value */
-function sqlTypeNames(program: Node, modules: string[]): Set<string> {
+/** How a file names `SqlType` of the tag's modules */
+interface SqlTypeNames {
+    /** Its local names, imported as a type or as a value */
+    names: Set<string>;
+    /** The namespaces that hold it, as `t` of `import * as t`, where it is `t.SqlType` */
+    namespaces: Set<string>;
+}
+
+function sqlTypeNames(program: Node, modules: string[]): SqlTypeNames {
     const names = new Set<string>();
+    const namespaces = new Set<string>();
     for (const statement of program.body as Node[]) {
         if (
             statement.type !== 'ImportDeclaration' ||
@@ -319,7 +327,9 @@ function sqlTypeNames(program: Node, modules: string[]): Set<string> {
             continue;
         }
         for (const s of statement.specifiers as Node[]) {
-            if (
+            if (s.type === 'ImportNamespaceSpecifier') {
+                namespaces.add(s.local.name);
+            } else if (
                 s.type === 'ImportSpecifier' &&
                 (s.imported.name ?? s.imported.value) === 'SqlType'
             ) {
@@ -327,7 +337,27 @@ function sqlTypeNames(program: Node, modules: string[]): Set<string> {
             }
         }
     }
-    return names;
+    return { names, namespaces };
+}
+
+/**
+ * Whether a type reference names `SqlType`: by a local name that no type declared in the file
+ * has, or as a member of a namespace of the tag's module
+ */
+function namesSqlType(
+    name: Node,
+    { names, namespaces }: SqlTypeNames,
+    typeNames: Set<string>
+): boolean {
+    if (name.type === 'Identifier') {
+        return names.has(name.name) && !typeNames.has(name.name);
+    }
+    return (
+        name.type === 'TSQualifiedName' &&
+        name.left.type === 'Identifier' &&
+        namespaces.has(name.left.name) &&
+        name.right.name === 'SqlType'
+    );
 }
 
 /** The references to `SqlType` that the mapper fills in: those with one type argument */
@@ -336,20 +366,17 @@ function sqlTypes(
     modules: string[],
     { typeReferences, typeNames }: Bound
 ): TypeReference[] {
-    const names = sqlTypeNames(program, modules);
-    if (names.size === 0) {
+    const named = sqlTypeNames(program, modules);
+    if (named.names.size === 0 && named.namespaces.size === 0) {
         return [];
     }
 
     const types: TypeReference[] = [];
     for (const node of typeReferences) {
-        const name = node.typeName as Node;
         const params = (node.typeArguments?.params ?? []) as Node[];
         if (
-            name.type !== 'Identifier' ||
-            !names.has(name.name) ||
-            typeNames.has(name.name) ||
-            params.length !== 1
+            params.length !== 1 ||
+            !namesSqlType(node.typeName as Node, named, typeNames)
         ) {
             continue;
         }

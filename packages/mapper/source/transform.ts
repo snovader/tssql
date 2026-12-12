@@ -262,6 +262,16 @@ async function sqlType(
         };
     }
 
+    const notOneType: Found = {
+        messageText: `'${reference.name}' is not the name of one type.`,
+        ...whole,
+        code: Code.SqlTypeName,
+        kind: 'semantic'
+    };
+    if (!staysInCast(reference.name)) {
+        return notOneType;
+    }
+
     const text = `${castPrefix}${reference.name})`;
     const result = await typer.statement(text);
     if (result.ok && result.columns.length === 1) {
@@ -269,12 +279,7 @@ async function sqlType(
         return { type: type.endsWith(' | null') ? type.slice(0, -7) : type };
     }
     if (result.ok) {
-        return {
-            messageText: `'${reference.name}' is not the name of one type.`,
-            ...whole,
-            code: Code.SqlTypeName,
-            kind: 'semantic'
-        };
+        return notOneType;
     }
 
     // Where the error is in the name, and the literal holds the name as it is
@@ -300,6 +305,45 @@ async function sqlType(
         code: Code.Database,
         kind: result.kind
     };
+}
+
+/** A character that an identifier of Postgres goes on with, after which `$` starts no string */
+const IDENTIFIER_CHARACTER = /[\w$\u0080-\uFFFF]/;
+
+/**
+ * Whether a name stays inside the parentheses of `cast(null as name)`, so that the statement
+ * types the name and nothing else: `int4) from users where (true` would end the cast, and go on
+ * as the rest of a statement. Outside a quoted identifier, the name's parentheses pair up, as in
+ * `numeric(10, 2)`, and nothing starts a string or a comment, which could hide one, or ends the
+ * statement. No type's name needs those.
+ */
+function staysInCast(name: string): boolean {
+    let depth = 0;
+    let quoted = false;
+    for (let i = 0; i < name.length; i++) {
+        const c = name.charAt(i);
+        if (c === '"') {
+            // A doubled quote inside a quoted identifier ends it and starts it again
+            quoted = !quoted;
+        } else if (quoted) {
+            continue;
+        } else if (c === '(') {
+            depth++;
+        } else if (c === ')') {
+            if (--depth < 0) {
+                return false;
+            }
+        } else if (
+            c === "'" ||
+            c === ';' ||
+            name.startsWith('--', i) ||
+            name.startsWith('/*', i) ||
+            (c === '$' && !IDENTIFIER_CHARACTER.test(name.charAt(i - 1)))
+        ) {
+            return false;
+        }
+    }
+    return depth === 0 && !quoted;
 }
 
 /**

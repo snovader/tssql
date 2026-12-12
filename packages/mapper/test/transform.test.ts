@@ -443,6 +443,52 @@ describe('SqlType', () => {
         }
     });
 
+    it("takes SqlType as a member of the module's namespace", async () => {
+        const source = "import type * as t from 'tssql';\ntype S = t.SqlType<'post_status'>;";
+        expect(after((await run(source, typesOf('"draft"'))).text)).toBe(
+            `type S = t.SqlType<'post_status', "draft">;`
+        );
+
+        const other = "import type * as t from 'other';\ntype S = t.SqlType<'post_status'>;";
+        expect((await run(other, typesOf('"draft"'))).text).toBe(other);
+    });
+
+    // A typer that types whatever it is given, as Postgres types `select cast(null as int4)
+    // from users where (true)`: the name alone has to show that it is no type's
+    it('refuses a name that would end the cast and go on as a statement', async () => {
+        const names = [
+            'int4) from users where (true',
+            'int4 /* ( */ ) from users where ( /* ) */ true',
+            "numeric('(') ) from users where ( ')' = ')'",
+            'numeric($$($$) ) from users where ($$)$$ is null',
+            'int4); select (1',
+            '"int4'
+        ];
+        for (const name of names) {
+            const source = `import type { SqlType } from 'tssql';\ntype S = SqlType<${JSON.stringify(name)}>;`;
+            const result = await run(
+                source,
+                fakeTyper(() => ok({ x: 'number | null' }))
+            );
+            expect(
+                result.diagnostics?.map(d => d.code),
+                name
+            ).toEqual([Code.SqlTypeName]);
+            expect(result.text, name).toBe(source);
+        }
+    });
+
+    it('takes a name with a type modifier, a quoted identifier, or a $', async () => {
+        for (const name of ['numeric(10, 2)', '"odd) name"[]', 'billing.cost$', '"a""b"']) {
+            const source = `import type { SqlType } from 'tssql';\ntype S = SqlType<'${name}'>;`;
+            const result = await run(
+                source,
+                fakeTyper(() => ok({ x: 'string | null' }))
+            );
+            expect(after(result.text), name).toBe(`type S = SqlType<'${name}', string>;`);
+        }
+    });
+
     it('says why nothing is typed when there is no database', async () => {
         const source = "import type { SqlType } from 'tssql';\ntype S = SqlType<'post_status'>;";
         const result = await run(source, { unavailable: 'no database', code: Code.NoDatabase });
