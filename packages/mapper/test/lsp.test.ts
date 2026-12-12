@@ -169,6 +169,27 @@ describe('the language server', () => {
         );
     });
 
+    it("shows a column's note on hover: a type the schema files don't define", async () => {
+        const file = join(fixtures, 'extension-type', 'src', 'main.ts');
+        const main = readFileSync(file, 'utf8');
+        client.notify('textDocument/didOpen', {
+            textDocument: {
+                uri: pathToFileURL(file).href,
+                languageId: 'typescript',
+                version: 1,
+                text: main
+            }
+        });
+        const result = await client.request<{ contents: { value: string } }>('textDocument/hover', {
+            textDocument: { uri: pathToFileURL(file).href },
+            position: positionIn(main, 'row.email', 5)
+        });
+        // Plain text puts the documentation right after the signature, as for any declaration
+        expect(result.contents.value).toBe(
+            '(property) email: stringtssql: type "citext" is defined nowhere in the schema files. The static typer takes it for an extension\'s, whose values arrive as text. If no extension makes it, the schema files are wrong.'
+        );
+    });
+
     it('goes to the definition in the .tssql file from a .ts file', async () => {
         interface Location {
             uri?: string;

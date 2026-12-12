@@ -184,4 +184,67 @@ describe('the server', () => {
         ]);
         await project.close();
     });
+
+    it('types schema files with a DO block that runs DDL as "pglite" does, and says why', async () => {
+        // The idempotent idiom: the static typer can't know what the block made, and would give
+        // up on every statement
+        const dir = projectDir({
+            'schema.sql': `do $$ begin
+                create type mood as enum ('ok', 'sad');
+            exception when duplicate_object then null;
+            end $$;
+            create table users (id serial primary key, name text not null, mood mood not null, bio text);`
+        });
+        const { project } = await Project.open({
+            configFileName: join(dir, 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        const result = await project.transform(
+            'import { sql } from "tssql";\nexport const q = () => sql`select id, name, mood, bio from users`;'
+        );
+        expect(result.diagnosticDirectives).toBeUndefined();
+        // NOT NULL as Postgres' catalog says, and the one nullable column says why it may be
+        expect(result.text).toContain(
+            'sql<{ id: number; name: string; mood: "ok" | "sad"; \n/** tssql: typed by Postgres (PGlite), which may take a column to be nullable that isn\'t, since the static typer can\'t follow the schema files: schema.sql: a DO block runs DDL that the static catalog cannot follow. */\nbio: string | null }, []>'
+        );
+        await project.close();
+    });
+
+    it("says on hover that a type the schema files don't define is taken for an extension's", async () => {
+        const dir = projectDir({
+            'schema.sql':
+                'create extension citext;\ncreate table u (id int primary key, email citext not null, aliases citext[]);'
+        });
+        const text =
+            'import { sql } from "tssql";\nexport const q = () => sql`select id, email, aliases from u`;';
+        const note =
+            '/** tssql: type "citext" is defined nowhere in the schema files. The static typer takes it for an extension\'s, whose values arrive as text. If no extension makes it, the schema files are wrong. */';
+        const { project } = await Project.open({
+            configFileName: join(dir, 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql' },
+            compilerOptions: {}
+        });
+        const result = await project.transform(text);
+        // A note, not an error: the build passes, as it did before the note
+        expect(result.diagnosticDirectives).toBeUndefined();
+        expect(result.diagnostics).toBeUndefined();
+        expect(result.text).toContain(
+            `sql<{ id: number; \n${note}\nemail: string; \n${note}\naliases: string[] | null }, []>`
+        );
+        await project.close();
+        // Where Postgres checks the statement and agrees, the type is the extension's
+        const checked = await Project.open({
+            configFileName: join(dir, 'tsconfig.json'),
+            projectHandle: 'p',
+            options: { schema: 'schema.sql', typer: 'checked' },
+            compilerOptions: {}
+        });
+        expect((await checked.project.transform(text)).text).toContain(
+            'sql<{ id: number; email: string; aliases: string[] | null }, []>'
+        );
+        await checked.project.close();
+    });
 });

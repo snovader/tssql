@@ -353,10 +353,10 @@ export class StaticCatalog {
     readonly extensions = new Set<string>();
     readonly warnings: Warning[] = [];
     /**
-     * Why the schema files cannot be followed to the end (a DO block that runs DDL): statements
-     * are then not typed statically, because the catalog may be wrong.
+     * Why the schema files cannot be followed to the end (a DO block that runs DDL), and where:
+     * statements are then not typed statically, because the catalog may be wrong.
      */
-    unfollowed: string | undefined;
+    unfollowed: Warning | undefined;
     searchPath = ['public'];
     /** The session's search_path while a SET LOCAL holds; restored at the transaction's end. */
     sessionPath: string[] | undefined;

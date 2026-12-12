@@ -176,6 +176,10 @@ export async function transform(
 const ident = (name: string): string =>
     /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name);
 
+/** A JSDoc comment on one line, which nothing in the text can end early */
+const doc = (text: string): string =>
+    `/** ${text.replaceAll('*/', '*\\/').replaceAll(/\s+/g, ' ')} */`;
+
 /** `{ id: number; name: string }`, or `never` for a statement that returns no rows. */
 function rowType(
     result: StatementTypes,
@@ -202,11 +206,17 @@ function rowType(
                 code: Code.Database
             });
         }
-        // Delete first, so the last one also takes the last place, as in the row object.
+        // Delete first, so the last one also takes the last place, as in the row object. A note
+        // is the column's documentation, which hovering it shows, and which declarations that
+        // print the row type leave out. It starts a line: after `{` or `;` on the same line, it
+        // would be their trailing comment, not the column's.
         byName.delete(c.name);
-        byName.set(c.name, c.type);
+        byName.set(
+            c.name,
+            `${c.note === undefined ? '' : `\n${doc(c.note)}\n`}${ident(c.name)}: ${c.type}`
+        );
     }
-    return `{ ${[...byName].map(([name, type]) => `${ident(name)}: ${type}`).join('; ')} }`;
+    return `{ ${[...byName.values()].join('; ')} }`;
 }
 
 /** One diagnostic per distinct error; one that only some variants hit says which. */

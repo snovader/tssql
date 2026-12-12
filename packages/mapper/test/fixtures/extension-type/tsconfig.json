@@ -1,0 +1,12 @@
+{
+    "extends": "../tsconfig.base.json",
+    "contentMappers": [
+        {
+            "package": "@tssql/mapper",
+            "options": {
+                "schema": "schema.sql"
+            }
+        }
+    ],
+    "include": ["src"]
+}

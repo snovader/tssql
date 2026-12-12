@@ -1,0 +1,3 @@
+import { sql } from "tssql";
+
+export const emails = () => sql`select id, email from users`;

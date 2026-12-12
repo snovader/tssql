@@ -69,6 +69,8 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
     let base = rollsBack ? cat.snapshot() : undefined;
     let savepoints: Array<[string, () => void]> = [];
     for (const s of stmts) {
+        const warned = cat.warnings.length;
+        const followed = cat.unfollowed === undefined;
         try {
             apply(cat, s.stmt);
             const kind = rollsBack ? transaction(s.stmt) : undefined;
@@ -95,12 +97,28 @@ export function applySql(cat: StaticCatalog, sql: string, file?: string): void {
                     ...(file !== undefined && { file }),
                     message: e.message
                 });
+            } else if (e instanceof SqlError && !followed) {
+                // After a DO block that ran DDL, the catalog may lack what the block made (the
+                // type of `DO $$ BEGIN CREATE TYPE ... EXCEPTION WHEN duplicate_object ...`):
+                // the error may be the catalog's, not the file's.
+                cat.warnings.push({
+                    message: `${e.message}, as far as the static catalog can tell after the DO block`
+                });
             } else if (e instanceof SqlError) {
                 // The parser's locations are offsets in the whole file.
                 const at = e.location ?? s.stmt_location ?? 0;
                 throw new SchemaError(e.message, file, charPosition(sql, at));
             } else {
                 throw e;
+            }
+        }
+        if (file !== undefined) {
+            // What this statement left unfollowed is this file's
+            for (const w of cat.warnings.slice(warned)) {
+                w.file ??= file;
+            }
+            if (followed && cat.unfollowed !== undefined) {
+                cat.unfollowed.file ??= file;
             }
         }
     }
@@ -423,7 +441,7 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         if (/\b(?:create|alter|drop|execute|rename)\b/iu.test(code)) {
             const message =
                 'a DO block runs DDL that the static catalog cannot follow';
-            cat.unfollowed ??= message;
+            cat.unfollowed ??= { message };
             cat.warnings.push({
                 message: `${message}; statements are not typed statically`
             });
