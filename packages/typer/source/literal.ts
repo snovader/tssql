@@ -105,9 +105,6 @@ export function literalError(
     if (base === OID.bool) {
         return isBoolean(value) ? undefined : syntax;
     }
-    if (base === OID.float4 || base === OID.float8) {
-        return undefined;
-    }
     if (t.kind === 'r') {
         return rangeError(cat, value, t.subtype ?? 0, display);
     }

@@ -3114,16 +3114,14 @@ export class Inferrer {
 
     /** LIMIT, OFFSET and frame offsets may not read columns. */
     #variableFree(n: Node, scope: Scope, clause: string): void {
-        for (const node of walkNodes(n)) {
+        // A subquery's columns are its own: it is passed over, and what follows it is read.
+        for (const node of walkNodes(n, x => 'SubLink' in x)) {
             const ref = get(node as Node, 'ColumnRef');
             if (ref !== undefined && this.#entryOf(ref, scope) !== undefined) {
                 throw new SqlError(
                     `argument of ${clause} must not contain variables`,
                     ref.location
                 );
-            }
-            if ('SubLink' in node) {
-                return;
             }
         }
     }
@@ -4577,16 +4575,23 @@ const inRangeOffsets: Record<number, number[] | undefined> = {
     [OID.timetz]: [OID.interval]
 };
 
-/** Every node of a parse tree, depth first. */
-function* walkNodes(n: unknown): Iterable<Record<string, unknown>> {
+/** Every node of a parse tree, depth first, but for what is under a node that `skip` holds for. */
+function* walkNodes(
+    n: unknown,
+    skip?: (node: Record<string, unknown>) => boolean
+): Iterable<Record<string, unknown>> {
     if (Array.isArray(n)) {
         for (const x of n) {
-            yield* walkNodes(x);
+            yield* walkNodes(x, skip);
         }
     } else if (typeof n === 'object' && n !== null) {
-        yield n as Record<string, unknown>;
-        for (const v of Object.values(n)) {
-            yield* walkNodes(v);
+        const node = n as Record<string, unknown>;
+        yield node;
+        if (skip?.(node) === true) {
+            return;
+        }
+        for (const v of Object.values(node)) {
+            yield* walkNodes(v, skip);
         }
     }
 }

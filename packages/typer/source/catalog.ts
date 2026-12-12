@@ -147,6 +147,11 @@ export interface Column {
     derivedNotNull?: boolean;
     /** The name of the column's NOT NULL constraint, which DROP CONSTRAINT may name. */
     notNullName?: string;
+    /**
+     * The column is there only for a parent's: dropped from the parent, it is dropped here. One
+     * the table also declares itself stays.
+     */
+    inherited?: boolean;
 }
 
 export interface Key {
@@ -181,6 +186,8 @@ export interface Relation {
     untyped?: string;
     /** Tables that inherit from this one, or are its partitions: its ALTERs reach them. */
     children?: Relation[];
+    /** A partition of its parent, and not a table that inherits: dropped with its parent. */
+    partition?: boolean;
     /** A view's query, and the search_path it was created under, to see what it depends on. */
     definition?: { query: unknown; aliases: string[]; searchPath: string[] };
 }
@@ -674,9 +681,16 @@ export class StaticCatalog {
         return undefined;
     }
 
-    /** Where an unqualified CREATE puts things: the first schema of the search path. */
+    /**
+     * Where an unqualified CREATE puts things: the first schema of the search path that exists.
+     * A path may name schemas that are not there (dropped, or never made), which are skipped.
+     */
     get creationSchema(): string {
-        return this.searchPath[0] ?? 'public';
+        return (
+            this.searchPath.find(s => this.schemas.has(s)) ??
+            this.searchPath[0] ??
+            'public'
+        );
     }
 
     *#allTypes(): Iterable<PgType> {

@@ -1023,13 +1023,14 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         for (const c of p.columns) {
             const merged = rel.columns.find(x => x.name === c.name);
             if (merged === undefined) {
-                rel.columns.push({ ...c });
+                rel.columns.push({ ...c, inherited: true });
             } else {
                 merged.notNull ||= c.notNull;
             }
         }
         if (b.partbound !== undefined) {
             rel.keys.push(...structuredClone(p.keys));
+            rel.partition = true;
         }
     }
     if (b.ofTypename !== undefined) {
@@ -1068,8 +1069,12 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             );
             if (existing === undefined) {
                 rel.columns.push(def.column);
-            } else if (def.column !== existing && def.column.notNull) {
-                existing.notNull = true;
+            } else if (def.column !== existing) {
+                // Declared here as well as inherited: the table's own from now on.
+                delete existing.inherited;
+                if (def.column.notNull) {
+                    existing.notNull = true;
+                }
             }
             addColumnKeys(rel, def);
             checks.push(...def.checks);
@@ -1099,6 +1104,7 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
                 }
                 const copy: Column = { ...c };
                 delete copy.notNullName;
+                delete copy.inherited;
                 if (!identity) {
                     delete copy.identity;
                     delete copy.identityAlways;
@@ -1293,11 +1299,20 @@ function alterRelation(
         return;
     }
     for (const child of rel.children ?? []) {
-        const inherited = cmds.filter(
-            c =>
-                inheritedAlters.has(c.subtype ?? '') ||
-                (c.subtype === 'AT_AddConstraint' &&
-                    get(c.def, 'Constraint')?.contype === 'CONSTR_NOTNULL')
+        // A column the child declares itself stays when the parent's is dropped, as its own.
+        const inherited = cmds.filter(c =>
+            c.subtype === 'AT_DropColumn'
+                ? child.columns.find(x => x.name === c.name)?.inherited === true
+                : inheritedAlters.has(c.subtype ?? '') ||
+                  (c.subtype === 'AT_AddConstraint' &&
+                      get(c.def, 'Constraint')?.contype === 'CONSTR_NOTNULL')
+        );
+        // The columns the child gets from this ALTER are there for the parent's alone.
+        const added = new Set(
+            inherited
+                .filter(c => c.subtype === 'AT_AddColumn')
+                .map(c => get(c.def, 'ColumnDef')?.colname)
+                .filter(n => !child.columns.some(x => x.name === n))
         );
         try {
             alterRelation(cat, child, inherited, true);
@@ -1306,6 +1321,12 @@ function alterRelation(
                 throw e;
             }
             // A child that already has the column, say: Postgres merges the definitions.
+        } finally {
+            for (const x of child.columns) {
+                if (added.has(x.name)) {
+                    x.inherited = true;
+                }
+            }
         }
     }
 }
@@ -1473,8 +1494,6 @@ const ignoredAlters = new Set([
     'AT_ClusterOn',
     'AT_SetRelOptions',
     'AT_ResetRelOptions',
-    'AT_AttachPartition',
-    'AT_DetachPartition',
     'AT_SetLogged',
     'AT_SetUnLogged',
     'AT_AlterConstraint'
@@ -1609,12 +1628,69 @@ function alterCommand(
             }
             return;
         }
+        case 'AT_AttachPartition': {
+            const child = findRelation(cat, get(c.def, 'PartitionCmd')?.name);
+            adopt(rel, child);
+            child.partition = true;
+            // A partition's columns are all its parent's.
+            for (const x of child.columns) {
+                x.inherited = true;
+            }
+            // The parent's keys become the partition's as well.
+            for (const k of rel.keys) {
+                const has = child.keys.some(
+                    x =>
+                        x.columns.length === k.columns.length &&
+                        x.columns.every(n => k.columns.includes(n))
+                );
+                if (!has) {
+                    child.keys.push(structuredClone(k));
+                }
+            }
+            return;
+        }
+        case 'AT_DetachPartition': {
+            const child = findRelation(cat, get(c.def, 'PartitionCmd')?.name);
+            disown(rel, child);
+            delete child.partition;
+            return;
+        }
+        case 'AT_AddInherit':
+            // ALTER TABLE child INHERIT parent: the table altered is the child.
+            adopt(findRelation(cat, get(c.def, 'RangeVar')), rel);
+            return;
+        case 'AT_DropInherit':
+            disown(findRelation(cat, get(c.def, 'RangeVar')), rel);
+            return;
         default:
             if (!ignoredAlters.has(c.subtype ?? '')) {
                 cat.warnings.push({
                     message: `ALTER TABLE ${rel.name}: ${c.subtype} is not modelled`
                 });
             }
+    }
+}
+
+/** A table that inherits from another from now on, or is its partition: the parent's ALTERs reach it. */
+function adopt(parent: Relation, child: Relation): void {
+    if (parent.children?.includes(child) !== true) {
+        (parent.children ??= []).push(child);
+    }
+}
+
+/** A table that no longer inherits from another, or is no longer its partition. */
+function disown(parent: Relation, child: Relation): void {
+    if (parent.children?.includes(child) !== true) {
+        throw new SqlError(
+            child.partition === true
+                ? `relation "${child.name}" is not a partition of relation "${parent.name}"`
+                : `relation "${parent.name}" is not a parent of relation "${child.name}"`
+        );
+    }
+    parent.children = parent.children.filter(c => c !== child);
+    // What it inherited is its own now.
+    for (const x of child.columns) {
+        delete x.inherited;
     }
 }
 
@@ -1815,8 +1891,9 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                     }
                 }
                 cat.removeProcs(p => p.schema === name);
+                // The search path goes on naming it, as Postgres' does: a schema of that name
+                // made later is on the path again.
                 cat.schemas.delete(name);
-                cat.searchPath = cat.searchPath.filter(n => n !== name);
                 break;
             }
             case 'OBJECT_EXTENSION':
@@ -1932,14 +2009,22 @@ function dropRelation(
 ): void {
     const key = `${rel.schema}.${rel.name}`;
     const what = `${rel.kind === 'table' ? 'table' : rel.kind === 'matview' ? 'materialized view' : 'view'} ${rel.name}`;
+    // Partitions are part of their table and go with it. Tables that inherit from it, like the
+    // views that read it, are objects of their own: they refuse the drop but under CASCADE.
+    const partitions = (rel.children ?? []).filter(c => c.partition === true);
     const dependents = [
         ...[...cat.relations.values()].filter(v => v.dependsOn.includes(key)),
-        ...(rel.children ?? [])
+        ...(rel.children ?? []).filter(c => c.partition !== true)
     ];
     if (dependents.length > 0 && !cascade) {
         throw new SqlError(
             `cannot drop ${what} because other objects depend on it`
         );
+    }
+    for (const p of partitions) {
+        if (cat.relations.get(`${p.schema}.${p.name}`) === p) {
+            dropRelation(cat, p, cascade);
+        }
     }
     for (const d of dependents) {
         if (cat.relations.get(`${d.schema}.${d.name}`) === d) {

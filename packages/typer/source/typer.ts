@@ -203,8 +203,10 @@ export class Schema implements StatementTyper {
             // A parameter that may be NULL (`coalesce($1, x)`, `$1 is null`) makes what is
             // computed from it nullable, wherever in the statement that is: read it again
             // knowing which those are, until no more turn up.
+            // Each pass but the last finds at least one more, so there are no more passes than
+            // parameters.
             let nullable = new Set<number>();
-            for (let pass = 0; pass < 4; pass++) {
+            for (let pass = 0; pass <= inferred.params.length; pass++) {
                 const found = new Set(
                     inferred.params.flatMap((p, i) =>
                         p.nullable ? [i + 1] : []

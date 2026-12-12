@@ -977,5 +977,121 @@ export const scenarios: Scenario[] = [
             create table t (id int, a text default ';'); /* another; */
             create function f() returns text language sql as $body$ select ';' $body$;
             create table u (id int)`
+    },
+    {
+        name: 'a schema dropped and created again stays on the search path',
+        ddl: `
+            drop schema public cascade;
+            create schema public;
+            create table users (id int primary key, name text);
+            create view names as select id, name from users;`,
+        statements: [
+            'select id, name from users',
+            'select id from public.users'
+        ]
+    },
+    {
+        name: 'a dropped schema is skipped on the search path, and creation goes to the next',
+        ddl: `
+            create schema app;
+            set search_path to app, public;
+            create table a (id int);
+            drop schema app cascade;
+            create table b (id int);
+            create schema app;
+            create table c (id int);`,
+        statements: ['select * from a', 'select * from b', 'select * from c']
+    },
+    {
+        name: 'a detached partition no longer follows its parent',
+        ddl: `
+            create table ev (id int not null, d date not null, note text) partition by range (d);
+            create table ev_2023 partition of ev for values from ('2023-01-01') to ('2024-01-01');
+            create table ev_2024 partition of ev for values from ('2024-01-01') to ('2025-01-01');
+            alter table ev detach partition ev_2023;
+            alter table ev add column source text;
+            alter table ev drop column note;`,
+        statements: [
+            'select source from ev_2023',
+            'select note from ev_2023',
+            'select source from ev_2024',
+            'select note from ev_2024'
+        ]
+    },
+    {
+        name: 'an attached partition follows its parent',
+        ddl: `
+            create table ev (id int not null, d date not null) partition by range (d);
+            create table ev_old (id int not null, d date not null);
+            alter table ev attach partition ev_old for values from ('2000-01-01') to ('2001-01-01');
+            alter table ev add column source text;
+            alter table ev alter column id drop not null;`,
+        statements: ['select source from ev_old']
+    },
+    {
+        name: 'INHERIT and NO INHERIT added later',
+        ddl: `
+            create table base (id int not null, a text);
+            create table kid (id int not null, a text, own int);
+            create table gone (extra int) inherits (base);
+            alter table kid inherit base;
+            alter table gone no inherit base;
+            alter table base add column b date;
+            alter table base drop column a;`,
+        statements: [
+            'select b from kid',
+            'select b from gone',
+            'select a from gone',
+            'select a from kid'
+        ]
+    },
+    {
+        name: 'a column dropped from a parent stays in a child that declares it too',
+        ddl: `
+            create table base (id int, a text, b text);
+            create table plain () inherits (base);
+            create table own (a text, extra int) inherits (base);
+            create table deep () inherits (own);
+            alter table base drop column a;
+            alter table base drop column b;
+            alter table base add column c int;
+            alter table base drop column c;`,
+        statements: [
+            'select a from plain',
+            'select a from own',
+            'select a from deep'
+        ]
+    },
+    {
+        name: 'dropping a partitioned table takes its partitions along',
+        ddl: `
+            create table m (d date, v int) partition by range (d);
+            create table m1 partition of m for values from ('2024-01-01') to ('2025-01-01');
+            create table m2 partition of m for values from ('2025-01-01') to ('2026-01-01') partition by list (v);
+            create table m2a partition of m2 for values in (1);
+            create table keep (id int);
+            drop table m;`,
+        statements: [
+            'select * from m1',
+            'select * from m2a',
+            'select * from keep'
+        ]
+    },
+    {
+        name: 'dropping a table that others inherit from is refused without CASCADE',
+        ddl: `
+            create table base (id int);
+            create table kid () inherits (base);
+            drop table base;`
+    },
+    {
+        name: 'LIMIT and OFFSET take no column, before or after a subquery',
+        ddl: 'create table t (id int, n int);',
+        statements: [
+            'select * from t limit (select 1) + t.n',
+            'select * from t limit t.n + (select 1)',
+            'select * from t offset (select 2) + n',
+            'select * from t limit (select max(n) from t)'
+        ]
     }
 ];
