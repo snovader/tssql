@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,776 statements in 16 suites). Column names,
+- **Statements** (`test/corpus`, 1,794 statements in 16 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Five suites, `review`,
   `review-extra`, `triggers`, `nullability` and `json`, come with seed rows:
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,785                   | 1,719       | 1           | 30           | 0          | 26      | 9               | 0 of 568 run     |
+| Statements    | 1,794                   | 1,728       | 1           | 30           | 0          | 26      | 9               | 0 of 568 run     |
 | DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -119,10 +119,14 @@ schema files in it. The mapper has one over postgres.js, for a database.
 
 Every describer gets the same answer for a statement, a `Typing` as the static
 typer's: the types as plain data, read from `pg_type`; what can be NULL, as
-described below; and the cardinality `many`, or `none` where the describer says
-that the statement returns no rows. The typer keeps the answers of the last
-1,000 statements by their text, as `CheckedTyper` does. It rejects where the
-describer does, as for a lost connection, and doesn't keep that.
+described below; and the cardinality `many`, or `none` for a statement that
+returns no rows. A describer says whether a statement returns rows in
+`returnsRows`. One that can't, as postgres.js can't tell a statement without
+rows from rows without columns, leaves it out, and the statement tells: of the
+statements described with no columns, only a SELECT returns rows. The typer
+keeps the answers of the last 1,000 statements by their text, as `CheckedTyper`
+does. It rejects where the describer does, as for a lost connection, and doesn't
+keep that.
 
 `PgliteDescriber.open(files, options)` starts PGlite and runs the schema files
 in it. It loads the extensions that the files create from PGlite's contrib

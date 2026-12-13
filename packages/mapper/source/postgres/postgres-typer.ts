@@ -2,8 +2,8 @@
 // project's schema files in it, or the database that DATABASE_URL names. `@tssql/typer` types
 // what the describer gives, and keeps the answers by the statement's text, which is what makes
 // typing on every keystroke in an editor cheap. What can be NULL it reads from the statement and
-// the catalog, and how many rows a statement returns is `many`, or `none` where the describer
-// says that it returns none: Postgres doesn't say more.
+// the catalog, and how many rows a statement returns is `many`, or `none` where it returns
+// none: Postgres doesn't say more.
 import { DescribedTyper, type Describer } from '@tssql/typer';
 import { statementResult } from '../statement-result.ts';
 import type { Driver, StatementResult, Typer } from '../typer.ts';

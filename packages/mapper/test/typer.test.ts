@@ -399,9 +399,12 @@ describe('a running Postgres, through postgres.js', () => {
             // Only postgres.js parses an array of an enum
             drivers: ['postgres']
         });
-        // postgres.js reads no rows as rows of no columns: it can't tell an UPDATE from
+        // postgres.js reads no rows as rows of no columns: the statement tells an UPDATE from
         // `select from users`
         expect(await typer.statement('update users set name = $1')).toMatchObject({
+            cardinality: 'none'
+        });
+        expect(await typer.statement('select from users')).toMatchObject({
             cardinality: 'many'
         });
         expect(await typer.statement('select nmae from users')).toMatchObject({
@@ -432,6 +435,9 @@ describe('a running Postgres, through postgres.js', () => {
             'select count(*), array_agg(name), max(created_at) from users',
             "select 'sad'::mood as m, array['sad']::mood[] as ms, null as n, row(1, 'a') as r",
             'select from users',
+            'update users set name = $1 where id = $2',
+            'delete from posts',
+            'insert into things (id, meta) values ($1, $2)',
             'select nmae from users',
             'select id from users where'
         ];

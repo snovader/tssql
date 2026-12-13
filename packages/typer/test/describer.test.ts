@@ -1,6 +1,7 @@
 // The typer over a describer: that a type read from a database's pg_type is the plain data that
 // the static typer makes of the same schema, that an answer is kept by the statement's text
-// unless it was none, and which search_path PGlite describes with.
+// unless it was none, whether a statement returns rows where the describer doesn't say, and
+// which search_path PGlite describes with.
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { DescribedTyper, type Describer, type Description } from '../source/describer.ts';
 import { PgliteDescriber } from '../source/pglite.ts';
@@ -193,6 +194,60 @@ describe('DescribedTyper', () => {
         await expect(typer.type('delete from t')).rejects.toThrow('connection lost');
         expect((await typer.type('delete from t')).kind).toBe('typed');
         expect(asked).toBe(2);
+    });
+});
+
+// The corpus holds every statement of its own to this. These are statements that the static
+// typer gives up on or that are no statement at all, which the corpus has no place for.
+describe("a describer that doesn't say whether a statement returns rows", () => {
+    let pg: PgliteDescriber;
+
+    beforeAll(async () => {
+        pg = await PgliteDescriber.open(kinds);
+    });
+
+    afterAll(() => pg.close());
+
+    it('gets what PGlite says, from the statement', async () => {
+        const untold = new DescribedTyper({
+            async describe(sql) {
+                const described = await pg.describe(sql);
+                if (described.kind === 'described') {
+                    delete described.returnsRows;
+                }
+                return described;
+            },
+            query: (text, values) => pg.query(text, values)
+        });
+        const statements = {
+            'select from kinds': 'many',
+            'table kinds': 'many',
+            'select id into copied from kinds': 'none',
+            'create table copied as select from kinds': 'none',
+            'call noop()': 'none',
+            'set search_path = public': 'none',
+            'do $$ begin end $$': 'none',
+            '': 'none',
+            '   ': 'none'
+        };
+        await pg.exec('create procedure noop() language sql as $$ select 1 $$');
+        for (const [sql, cardinality] of Object.entries(statements)) {
+            const told = typed(await pg.type(sql));
+            expect(told.cardinality, sql).toBe(cardinality);
+            expect(await untold.type(sql), sql).toEqual(told);
+        }
+    });
+
+    it('takes a statement that its parser refuses to return rows', async () => {
+        // Postgres 19 takes what libpg-query's Postgres 18 grammar doesn't
+        const newer = new DescribedTyper({
+            describe: () => Promise.resolve({ kind: 'described', columns: [], params: [] }),
+            query: () => Promise.resolve([])
+        });
+        expect(await newer.type('selec from a later grammar')).toMatchObject({
+            kind: 'typed',
+            cardinality: 'many'
+        });
     });
 });
 
