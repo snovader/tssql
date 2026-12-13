@@ -73,6 +73,22 @@ export const cases: Case[] = [
         'k'
     ]),
     q('delete from derived where id = 2 returning old.*', ['a', 'g']),
+    // ...read beside a star, or in parentheses
+    q(
+        'insert into derived (id, a) values (3, null) returning new.*, old.k as old_k',
+        ['a', 'g', 'old_k']
+    ),
+    q(
+        'insert into derived (id, a) values (4, null) on conflict (id) do update set a = null returning new.*, old.id as old_id',
+        ['a', 'g', 'old_id']
+    ),
+    q('delete from derived where id = 2 returning old.*, new.id as new_id', [
+        'a',
+        'g',
+        'new_id'
+    ]),
+    q("insert into derived (id, a) values (3, 'b') returning (old).k", ['k']),
+    q('delete from derived where id = 2 returning (new).k', ['k']),
     // An alias's column names rename the table's columns: `id` is label, `name` is id
     q("select id || '' as v from items as x(name, id)", ['v']),
     q('select name + 1 as v from items as x(name, id)', [])

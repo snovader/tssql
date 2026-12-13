@@ -19,7 +19,8 @@ beforeAll(async () => {
 afterAll(() => pg.close());
 
 describe('strictNotNull against PGlite', () => {
-    for (const name of [...strictNotNull].toSorted()) {
+    const names = [...strictNotNull].sort();
+    for (const name of names) {
         it(`${name}() gives a value for non-null arguments`, () => expectValues(name));
     }
 });

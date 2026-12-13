@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,771 statements in 16 suites). Column names,
+- **Statements** (`test/corpus`, 1,776 statements in 16 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Five suites, `review`,
   `review-extra`, `triggers`, `nullability` and `json`, come with seed rows:
@@ -24,7 +24,7 @@ typer refuses or gives up on.
 - **What can be NULL in a described statement.** PGlite's answer to each
   statement gets its nullability from `describedNullability()`, described below.
   It must call nullable every column that can be NULL: by the hand-written truth
-  where a statement has one (122 statements), and otherwise by the static
+  where a statement has one (127 statements), and otherwise by the static
   typer's answer, where its types agree with Postgres'.
 - **Functions that keep a value.** Each function that the analysis calls NOT
   NULL over non-null arguments is called on PGlite with edge values of its
@@ -37,7 +37,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,771                   | 1,705       | 1           | 30           | 0          | 26      | 9               | 0 of 554 run     |
+| Statements    | 1,776                   | 1,710       | 1           | 30           | 0          | 26      | 9               | 0 of 559 run     |
 | DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -126,7 +126,10 @@ can be NULL. A column is nullable where it comes from:
 - an aggregate other than `count()`, or a window function other than
   `row_number()` and the ranks, or `ntile()` of a NULL;
 - a VARIADIC call whose array may be NULL, as in `concat(variadic tags)`;
-- `old.*` of an INSERT, or `new.*` of a DELETE, in RETURNING;
+- a row that RETURNING reads but that may not be there: OLD of an INSERT, or NEW
+  of a DELETE, as `old.*`, `old.k` or `(old).k`. Beside such a read, a column of
+  the row that the analysis can't line up with its target, as one of a `*`, is
+  nullable too;
 - a column that two FROM items have, a USING column among them.
 
 A function call is NOT NULL only where the function is listed. Postgres' strict

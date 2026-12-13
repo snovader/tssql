@@ -149,10 +149,11 @@ class Analysis {
      */
     #setReturningCalls = 0;
     /**
-     * A write's RETURNING names `old.*` or `new.*` of a row that may not be there: OLD of an
-     * INSERT, NEW of a DELETE. Every column of it is NULL then.
+     * A write's RETURNING reads a row that may not be there, OLD of an INSERT or NEW of a
+     * DELETE, as `old.*`, `old.k` or `(old).k`. Each of its columns is NULL then, and a column
+     * that the analysis can't line up with its target may be one of them.
      */
-    #missingRowStar = false;
+    #readsMissingRow = false;
 
     constructor(
         described: Described,
@@ -206,9 +207,7 @@ class Analysis {
                 insert != null,
                 del != null
             );
-            this.#missingRowStar = targets.some(t =>
-                missing.has(starQualifier(get(t, 'ResTarget')?.val) ?? '')
-            );
+            this.#readsMissingRow = readsRow(targets, missing);
             this.#narrow(update?.whereClause ?? del?.whereClause);
             if (update != null) {
                 this.#newRow(update.targetList ?? []);
@@ -440,12 +439,13 @@ class Analysis {
                     !this.#isNarrowed(ref) && (base || this.#refNullable(ref))
                 );
             }
-            // From `t.*` or `*`: nullable if any relation over that table may be NULL.
+            // From `t.*`, `*` or another expression over a table's column, such as `(old).k`:
+            // nullable if any relation over that table may be NULL.
             const owners = this.#rels.filter(r => r.table?.oid === c.table);
             return (
                 base ||
                 this.#groupingSets ||
-                this.#missingRowStar ||
+                this.#readsMissingRow ||
                 owners.length === 0 ||
                 owners.some(r => r.nullable) ||
                 this.#rels.some(r => r.opaque)
@@ -939,12 +939,23 @@ function isStar(n: Node | undefined): boolean {
     );
 }
 
-/** The qualifier of `q.*`, where the expression is one. */
-function starQualifier(n: Node | undefined): string | undefined {
-    const fields = get(n, 'ColumnRef')?.fields ?? [];
-    return is(fields.at(-1), 'A_Star')
-        ? strs(fields.slice(0, -1)).at(-1)
-        : undefined;
+/** Whether a column reference in the targets starts with one of the names, as `old.k` does. */
+function readsRow(targets: Node[], names: Set<string>): boolean {
+    if (names.size === 0) {
+        return false;
+    }
+    let reads = false;
+    visit(targets, (kind, n) => {
+        const first = get(n, 'ColumnRef')?.fields?.[0];
+        if (
+            kind === 'ColumnRef' &&
+            is(first, 'String') &&
+            names.has(str(first))
+        ) {
+            reads = true;
+        }
+    });
+    return reads;
 }
 
 /**

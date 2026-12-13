@@ -90,7 +90,10 @@ const edgeValues: Record<string, string[]> = {
     anymultirange: ["'{}'::int4multirange", "'{[1,)}'::int4multirange"]
 };
 
-/** At most this many calls of an overload: the first values of each argument come first. */
+/**
+ * Calls of an overload beyond those that try each value of each argument: the whole product of
+ * the values where it is no larger, else this many spread evenly over it.
+ */
 const maxCalls = 200;
 
 export interface Overload {
@@ -99,7 +102,11 @@ export interface Overload {
     args: string[];
 }
 
-/** Calls of an overload with each combination of edge values; none where a type has none. */
+/**
+ * Calls of an overload with edge values; none where a type has none. Every value of each
+ * argument is tried with the others at their first, so that a function of many arguments meets
+ * NaN and infinity in each, and then combinations of them.
+ */
 export function edgeCalls(o: Overload): string[] {
     const lists = o.args.map(type =>
         (edgeValues[type] ?? []).map(v =>
@@ -109,19 +116,35 @@ export function edgeCalls(o: Overload): string[] {
     if (lists.some(l => l.length === 0)) {
         return [];
     }
-    let combos: string[][] = [[]];
-    for (const list of lists) {
-        const longer: string[][] = [];
-        for (const c of combos) {
-            for (const v of list) {
-                if (longer.length < maxCalls) {
-                    longer.push(c.concat(v));
-                }
-            }
+    const call = (values: string[]): string =>
+        `pg_catalog."${o.name}"(${values.join(', ')})`;
+    const calls = new Set<string>();
+
+    for (const [i, list] of lists.entries()) {
+        for (const v of list) {
+            calls.add(call(lists.map((l, j) => (j === i ? v : l[0]))));
         }
-        combos = longer;
     }
-    return combos.map(c => `pg_catalog."${o.name}"(${c.join(', ')})`);
+
+    // The product's combinations, numbered with the last argument varying fastest
+    const total = lists.reduce((n, l) => n * l.length, 1);
+    const count = Math.min(total, maxCalls);
+    for (let k = 0; k < count; k++) {
+        calls.add(call(combination(lists, Math.floor((k * total) / count))));
+    }
+    return [...calls];
+}
+
+/** The combination of values that an index into the product of the lists numbers. */
+function combination(lists: string[][], index: number): string[] {
+    const values: string[] = [];
+    let rest = index;
+    for (let i = lists.length - 1; i >= 0; i--) {
+        const list = lists[i];
+        values.push(list[rest % list.length]);
+        rest = Math.floor(rest / list.length);
+    }
+    return values.reverse();
 }
 
 /**
