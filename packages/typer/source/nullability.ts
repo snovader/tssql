@@ -10,15 +10,21 @@
 //   join, unless a strict test ANDed into WHERE (`p.title = $1`, `p.id is not null`) rules that
 //   side's NULL rows out. A test narrows the column it names, resolved as Postgres resolves the
 //   name, and no other of the same name. An UPDATE's RETURNING shows the new row, so WHERE's
-//   tests don't narrow what SET assigns, nor anything a BEFORE UPDATE trigger may change.
+//   tests don't narrow what SET assigns, a generated column, nor anything a BEFORE UPDATE
+//   trigger may change. `old.*` of an INSERT and `new.*` of a DELETE are rows that aren't there.
+//   An alias's column names rename a table's columns.
 // - An expression is non-null where Postgres' rules say so: a literal, count(), exists(),
-//   coalesce() with a non-null argument, a strict function or operator of Postgres' own over
-//   non-null arguments, unless it is one of the exceptions that is NULL for some of them.
+//   coalesce() with a non-null argument, an operator of Postgres' own over non-null operands,
+//   unless it is one of the exceptions that is NULL for some of them. A function call is non-null
+//   only where strictness.ts lists the function as giving a value for non-null arguments: the
+//   catalog's and the system's functions give NULL for an object that isn't there, too many to
+//   be sure of listing as exceptions.
 // - A parameter may be NULL where the statement handles one: an INSERT or UPDATE of a nullable
 //   column (MERGE's included), coalesce($1, ...), `$1 is null`, `is [not] distinct from $1`.
 //
 // It errs toward nullable: what it can't follow (a set operation, a CTE, a subquery in FROM, a
-// function or operator that the database defines, an overload it can't tell apart) is nullable.
+// function or operator that the database defines, an overload it can't tell apart, a function
+// it doesn't list) is nullable.
 import { loadModule, parseSync } from 'libpg-query';
 import {
     conjuncts,
@@ -44,7 +50,8 @@ import {
     nonStrictButNotNull,
     rangeBounds,
     srfMayYieldNull,
-    strictButMayReturnNull,
+    strictMayReturnNull,
+    strictNotNull,
     strictTests,
     windowNotNull
 } from './strictness.ts';
@@ -141,6 +148,11 @@ class Analysis {
      * are padded with NULLs: more than one makes each nullable.
      */
     #setReturningCalls = 0;
+    /**
+     * A write's RETURNING names `old.*` or `new.*` of a row that may not be there: OLD of an
+     * INSERT, NEW of a DELETE. Every column of it is NULL then.
+     */
+    #missingRowStar = false;
 
     constructor(
         described: Described,
@@ -189,6 +201,14 @@ class Analysis {
                 await this.#from(item, false);
             }
             targets = modify.returningClause?.exprs ?? [];
+            const missing = missingRows(
+                modify.returningClause?.options ?? [],
+                insert != null,
+                del != null
+            );
+            this.#missingRowStar = targets.some(t =>
+                missing.has(starQualifier(get(t, 'ResTarget')?.val) ?? '')
+            );
             this.#narrow(update?.whereClause ?? del?.whereClause);
             if (update != null) {
                 this.#newRow(update.targetList ?? []);
@@ -227,7 +247,8 @@ class Analysis {
             this.#rels.push({ name, nullable, opaque: true });
             return;
         }
-        const table = await this.#catalog.tableNamed(relname, rv.schemaname);
+        const found = await this.#catalog.tableNamed(relname, rv.schemaname);
+        const table = found && renamed(found, strs(rv.alias?.colnames));
         this.#rels.push({
             name,
             nullable,
@@ -369,24 +390,28 @@ class Analysis {
     }
 
     /**
-     * An UPDATE's RETURNING shows the new row: WHERE tested the old one. What SET assigns, and
-     * with a BEFORE UPDATE trigger every column, is not narrowed.
+     * An UPDATE's RETURNING shows the new row: WHERE tested the old one. What SET assigns, a
+     * generated column, which Postgres computes again, and with a BEFORE UPDATE trigger every
+     * column, is not narrowed.
      */
     #newRow(targetList: Node[]): void {
         const target = this.#rels[0];
         if (target == null) {
             return;
         }
-        const assigned = new Set(
-            targetList.map(t => get(t, 'ResTarget')?.name)
-        );
+        const changed = new Set(targetList.map(t => get(t, 'ResTarget')?.name));
+        for (const c of target.table?.columns ?? []) {
+            if (c.generated) {
+                changed.add(c.name);
+            }
+        }
         const triggered = target.table?.updateTrigger === true;
         for (let i = this.#narrowed.length - 1; i >= 0; i--) {
             const n = this.#narrowed[i];
             if (
                 n != null &&
                 n.rel === target &&
-                (triggered || assigned.has(n.column))
+                (triggered || changed.has(n.column))
             ) {
                 this.#narrowed.splice(i, 1);
             }
@@ -420,6 +445,7 @@ class Analysis {
             return (
                 base ||
                 this.#groupingSets ||
+                this.#missingRowStar ||
                 owners.length === 0 ||
                 owners.some(r => r.nullable) ||
                 this.#rels.some(r => r.opaque)
@@ -511,9 +537,7 @@ class Analysis {
         const operators = this.#operators(b);
         if (
             operators.length === 0 ||
-            operators.some(o =>
-                strictButMayReturnNull.has(o.code.replace(/^pg_catalog\./, ''))
-            )
+            operators.some(o => this.#operatorMayReturnNull(b, o))
         ) {
             return true;
         }
@@ -522,6 +546,39 @@ class Analysis {
             o == null ? [] : (get(o, 'RowExpr')?.args ?? [o])
         );
         return operands.some(o => this.#nullable(o));
+    }
+
+    /**
+     * Whether an operator that the call may resolve to is one of the exceptions to strictness,
+     * and its operands may be of its types: `path + path` is, but not `id + 1`.
+     */
+    #operatorMayReturnNull(b: Body<'A_Expr'>, o: Operator): boolean {
+        return (
+            strictMayReturnNull(o.code.replace(/^pg_catalog\./, '')) &&
+            (b.lexpr == null || this.#mayBeOperand(b.lexpr, o.left)) &&
+            this.#mayBeOperand(b.rexpr, o.right)
+        );
+    }
+
+    /**
+     * Whether an operand may be of an operator's type, as far as the analysis can tell: of the
+     * type, or of its category, but for the user-defined category, whose types (jsonb, tsvector)
+     * have little in common. A string literal may be of any type.
+     */
+    #mayBeOperand(n: Node | undefined, type: number): boolean {
+        const category = loadBuiltins().types.get(type)?.category;
+        if (category == null || category === 'P') {
+            return true;
+        }
+        const literal = get(n, 'A_Const');
+        if (literal != null) {
+            const own = literalCategory(literal);
+            return own == null || own === category;
+        }
+        return this.#mayBeOf(
+            n,
+            t => t.oid === type || (category !== 'U' && t.category === category)
+        );
     }
 
     /**
@@ -545,13 +602,24 @@ class Analysis {
         );
     }
 
-    /** A cast keeps its argument's nullability, but for jsonb's casts to numbers and booleans. */
+    /**
+     * A cast keeps its argument's nullability, but for jsonb's casts to numbers and booleans, and
+     * a timestamp's to a time of day.
+     */
     #castNullable(b: Body<'TypeCast'>): boolean {
         if (this.#nullable(b.arg)) {
             return true;
         }
         // They turn a JSON null into SQL NULL.
-        return this.#mayBeOf(b.arg, isJson) && jsonNullBecomesNull(b.typeName);
+        if (this.#mayBeOf(b.arg, isJson) && jsonNullBecomesNull(b.typeName)) {
+            return true;
+        }
+        // An infinite timestamp has no time of day.
+        const target = builtinTypeOf(b.typeName);
+        return (
+            this.#mayBeOf(b.arg, isTimestamp) &&
+            (target == null || target === OID.time || target === OID.timetz)
+        );
     }
 
     #callNullable(b: Body<'FuncCall'>): boolean {
@@ -594,7 +662,10 @@ class Analysis {
             return false;
         }
         if (proc.kind === 'w') {
-            return !windowNotNull.has(proc.name);
+            // ntile() is NULL for a NULL argument; the others not listed may be for any.
+            return windowNotNull.has(proc.name)
+                ? false
+                : proc.name !== 'ntile' || argsNullable;
         }
         if (proc.kind !== 'f' || call.over != null) {
             // Other aggregates are NULL over no rows, or over a window frame with none.
@@ -607,7 +678,15 @@ class Analysis {
             return true;
         }
         if (proc.strict) {
-            return argsNullable || this.#mayReturnNull(proc, args);
+            return (
+                argsNullable ||
+                !strictNotNull.has(proc.name) ||
+                this.#mayReturnNull(proc, args)
+            );
+        }
+        // A VARIADIC call passes its array as it is, and concat() of a NULL one is NULL.
+        if (call.func_variadic === true && this.#nullable(args.at(-1))) {
+            return true;
         }
         // concat_ws() and format() are NULL when the separator or the format is.
         if (proc.name === 'concat_ws' || proc.name === 'format') {
@@ -624,15 +703,11 @@ class Analysis {
         return !nonStrictButNotNull.has(proc.name);
     }
 
-    /** Whether a strict function may be NULL for arguments that are not. */
+    /**
+     * Whether a strict function that strictNotNull lists may be NULL for arguments that are not,
+     * by an overload that may be: lower() and upper() of a range, substring() by a pattern.
+     */
     #mayReturnNull(proc: Proc, args: Node[]): boolean {
-        if (strictButMayReturnNull.has(proc.name)) {
-            // Conversions that are NULL only from a JSON null.
-            return !(
-                castsThatKeepValues.has(proc.name) &&
-                !args.some(a => this.#mayBeOf(a, isJson))
-            );
-        }
         if (rangeBounds.has(proc.name)) {
             return args.some(a => this.#mayBeOf(a, isRange));
         }
@@ -864,6 +939,60 @@ function isStar(n: Node | undefined): boolean {
     );
 }
 
+/** The qualifier of `q.*`, where the expression is one. */
+function starQualifier(n: Node | undefined): string | undefined {
+    const fields = get(n, 'ColumnRef')?.fields ?? [];
+    return is(fields.at(-1), 'A_Star')
+        ? strs(fields.slice(0, -1)).at(-1)
+        : undefined;
+}
+
+/**
+ * The names that a write's RETURNING gives a row that may not be there: OLD of an INSERT, which
+ * is there only where ON CONFLICT DO UPDATE updates one, and NEW of a DELETE. `WITH (OLD AS o)`
+ * renames them.
+ */
+function missingRows(
+    options: Node[],
+    insert: boolean,
+    del: boolean
+): Set<string> {
+    const names = { old: 'old', new: 'new' };
+    for (const o of options) {
+        const option = get(o, 'ReturningOption');
+        if (option?.value == null) {
+            continue;
+        }
+        if (option.option === 'RETURNING_OPTION_OLD') {
+            names.old = option.value;
+        } else if (option.option === 'RETURNING_OPTION_NEW') {
+            names.new = option.value;
+        }
+    }
+    const missing = new Set<string>();
+    if (insert) {
+        missing.add(names.old);
+    }
+    if (del) {
+        missing.add(names.new);
+    }
+    return missing;
+}
+
+/** A table as an alias's column names rename it: the first columns, in order. */
+function renamed(table: Table, colnames: string[]): Table {
+    if (colnames.length === 0) {
+        return table;
+    }
+    return {
+        ...table,
+        columns: table.columns.map((c, i) => {
+            const alias = colnames[i];
+            return alias == null ? c : { ...c, name: alias };
+        })
+    };
+}
+
 /** Whether a function takes this many arguments. */
 function accepts(p: Proc, count: number): boolean {
     const max = p.args.length;
@@ -903,6 +1032,9 @@ function literalCategory(
 
 const isJson = (type: BaseType): boolean =>
     type.oid === OID.json || type.oid === OID.jsonb;
+
+const isTimestamp = (type: BaseType): boolean =>
+    type.oid === OID.timestamp || type.oid === OID.timestamptz;
 
 const isRange = (type: BaseType): boolean =>
     type.kind === 'r' || type.kind === 'm';

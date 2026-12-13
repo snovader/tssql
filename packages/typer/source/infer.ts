@@ -72,7 +72,7 @@ import {
     nonStrictButNotNull,
     rangeBounds,
     srfMayYieldNull,
-    strictButMayReturnNull,
+    strictMayReturnNull,
     strictTests,
     windowNotNull
 } from './strictness.ts';
@@ -2313,7 +2313,13 @@ export class Inferrer {
             this.#cat.type(this.#cat.baseType(target))?.category !== 'S' &&
             this.#cat.baseType(target) !== OID.jsonb &&
             this.#cat.baseType(target) !== OID.json;
-        if (fromJsonNull) {
+        // An infinite timestamp has no time of day: its cast to time is NULL.
+        const from = this.#cat.baseType(arg.type);
+        const to = this.#cat.baseType(target);
+        const timeOfInfinity =
+            (from === OID.timestamp || from === OID.timestamptz) &&
+            (to === OID.time || to === OID.timetz);
+        if (fromJsonNull || timeOfInfinity) {
             arg.nullable = true;
         }
         // '[]'::jsonb, or json built in the statement and cast to jsonb, keeps its shape.
@@ -2718,7 +2724,7 @@ export class Inferrer {
             (l?.nullable ?? false) ||
             r.nullable ||
             res.user === true ||
-            strictButMayReturnNull.has(res.code);
+            strictMayReturnNull(res.code);
         return { type: res.ret, nullable, strength: 0 };
     }
 
@@ -3552,7 +3558,7 @@ export class Inferrer {
             const second = proc.args[1];
             return (
                 anyNullable ||
-                (strictButMayReturnNull.has(fname) &&
+                (strictMayReturnNull(fname) &&
                     !(
                         castsThatKeepValues.has(fname) &&
                         !args.some(
@@ -3564,6 +3570,10 @@ export class Inferrer {
                     second != null &&
                     this.#cat.type(second)?.category === 'S')
             );
+        }
+        // A VARIADIC call passes its array as it is, and concat() of a NULL one is NULL.
+        if (b.func_variadic === true && (args.at(-1)?.nullable ?? true)) {
+            return true;
         }
         // concat_ws() and format() are NULL when the separator or the format is.
         if (fname === 'concat_ws' || fname === 'format') {
@@ -3798,11 +3808,19 @@ export class Inferrer {
         }
         if (b.whereClause) {
             this.#narrow(b.whereClause, scope);
-            // WHERE tests the old row; RETURNING shows the new value of what SET assigns.
+            // WHERE tests the old row; RETURNING shows the new value of what SET assigns, and of
+            // a generated column, which Postgres computes again.
             for (const t of b.targetList ?? []) {
                 const name = get(t, 'ResTarget')?.name;
                 if (name != null) {
                     scope.narrowed.delete(`${target.id}.${name}`);
+                }
+            }
+            if ((b.targetList ?? []).length > 0) {
+                for (const c of rel.columns) {
+                    if (c.generated != null) {
+                        scope.narrowed.delete(`${target.id}.${c.name}`);
+                    }
                 }
             }
             // A BEFORE ROW trigger may change any column of the new row, but to break NOT NULL.

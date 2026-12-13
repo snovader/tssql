@@ -13,6 +13,8 @@ export interface TableColumn {
     notNull: boolean;
     /** pg_attribute.atttypid: a domain's own OID, not its base type's. */
     type: number;
+    /** Stored or virtual: Postgres computes it from the row's other columns. */
+    generated: boolean;
 }
 
 export interface Table {
@@ -50,6 +52,7 @@ interface ColumnRow {
     attnum: number;
     attnotnull: boolean;
     type: number;
+    generated: boolean;
     rules: boolean;
 }
 
@@ -74,7 +77,7 @@ export class DatabaseCatalog {
         }
         const rows = (await this.#query(
             `select c.oid::int as oid, c.relname, a.attname, a.attnum::int as attnum, a.attnotnull,
-                a.atttypid::int as type,
+                a.atttypid::int as type, a.attgenerated <> '' as generated,
                 exists (select from pg_rewrite r where r.ev_class = c.oid and r.rulename <> '_RETURN') as rules
             from pg_class c join pg_attribute a on a.attrelid = c.oid
             where c.oid = any($1::int[]) and a.attnum > 0 and not a.attisdropped
@@ -94,7 +97,8 @@ export class DatabaseCatalog {
                         name: r.attname,
                         attnum: r.attnum,
                         notNull: r.attnotnull,
-                        type: r.type
+                        type: r.type,
+                        generated: r.generated
                     })),
                     updateTrigger: triggered.has(oid),
                     rules: first.rules

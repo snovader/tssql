@@ -65,13 +65,19 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
                 (own.params.length === 0 || c.args != null)
                     ? await execute(pg, c, own)
                     : undefined;
+            const difference = compare(c.sql, own, postgres);
             outcomes.push({
                 case: c,
                 static: own,
                 postgres,
-                difference: compare(c.sql, own, postgres),
+                difference,
                 wrongNulls: wrongNulls(c, own),
-                describedNotNull: describedNotNull(c, own, postgres),
+                describedNotNull: describedNotNull(
+                    c,
+                    own,
+                    postgres,
+                    difference
+                ),
                 unsound: run?.unsound ?? [],
                 ran: run != null,
                 jsonChecked: run?.jsonChecked ?? 0
@@ -229,7 +235,12 @@ function wrongNulls(c: Case, own: Typing): string[] {
         .map(col => col.name);
 }
 
-function describedNotNull(c: Case, own: Typing, postgres: Typing): string[] {
+function describedNotNull(
+    c: Case,
+    own: Typing,
+    postgres: Typing,
+    difference: Difference | undefined
+): string[] {
     if (postgres.kind !== 'typed') {
         return [];
     }
@@ -239,7 +250,7 @@ function describedNotNull(c: Case, own: Typing, postgres: Typing): string[] {
             .filter(col => truth.has(col.name) && !col.nullable)
             .map(col => col.name);
     }
-    if (own.kind !== 'typed' || compare(c.sql, own, postgres) != null) {
+    if (own.kind !== 'typed' || difference != null) {
         return [];
     }
     return postgres.columns

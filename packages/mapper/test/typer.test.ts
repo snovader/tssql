@@ -37,6 +37,12 @@ const schema = `
     );
     create table lefts (x int not null);
     create table rights (x int not null);
+    create table derived (
+        id int primary key,
+        a text,
+        g text generated always as (a || '!') stored,
+        k int not null default 1
+    );
 `;
 
 let db: Describer;
@@ -265,6 +271,69 @@ describe('nullability where a non-null input can give NULL', () => {
                 )
             ).done_at
         ).toBe('Date | null');
+    });
+
+    it('a function of the catalog, which is NULL for an object that is not there', async () => {
+        // Each is NULL here, run on PGlite: no comment, no such role, no such relation
+        const r = await row(
+            "select obj_description('things'::regclass, 'pg_class') as d, to_regrole('nope') as r, pg_relation_size(0::oid) as s"
+        );
+        expect(r.d).toBe('string | null');
+        expect(r.r).toMatch(/\| null$/);
+        expect(r.s).toMatch(/\| null$/);
+    });
+
+    it('a function it lists keeps a value for non-null arguments', async () => {
+        expect(
+            await row('select lower(title) as l, length(title) as n, now() as t from posts')
+        ).toEqual({ l: 'string', n: 'number', t: 'Date' });
+    });
+
+    it('ntile() of a NULL, and a VARIADIC call of a NULL array', async () => {
+        expect((await row('select ntile(body::int) over () as n from posts')).n).toBe(
+            'number | null'
+        );
+        expect((await row('select ntile(2) over () as n from posts')).n).toBe('number');
+        expect((await row('select concat(variadic null::text[]) as c')).c).toBe('string | null');
+        expect((await row("select concat(variadic array['a']) as c")).c).toBe('string');
+    });
+
+    it("UPDATE's RETURNING gives a generated column the value Postgres computes again", async () => {
+        expect((await row('update derived set a = null where g is not null returning g')).g).toBe(
+            'string | null'
+        );
+    });
+
+    it('RETURNING old.* of an INSERT and new.* of a DELETE, rows that are not there', async () => {
+        expect(await row("insert into derived (id, a) values (3, 'b') returning old.*")).toEqual({
+            id: 'number | null',
+            a: 'string | null',
+            g: 'string | null',
+            k: 'number | null'
+        });
+        expect((await row('delete from derived where id = 3 returning new.*')).k).toBe(
+            'number | null'
+        );
+        expect((await row('delete from derived where id = 3 returning old.*')).k).toBe('number');
+    });
+
+    it("a table's column as its alias renames it", async () => {
+        // `id` is done_at
+        expect((await row("select id + interval '1 day' as v from things as x(a, b, id)")).v).toBe(
+            'Date | null'
+        );
+        expect((await row('select a + 1 as v from things as x(a, b, id)')).v).toBe('number');
+    });
+
+    it('an operator that is NULL where a path or an intersection is not there', async () => {
+        expect((await row("select meta @? 'strict $.a' as e from things")).e).toBe(
+            'boolean | null'
+        );
+        expect((await row("select '((0,0),(1,1))'::box # '((5,5),(6,6))'::box as b")).b).toMatch(
+            /\| null$/
+        );
+        // Only the overloads that the operands may resolve to count: not `path + path` here
+        expect((await row('select id + 1 as v from things')).v).toBe('number');
     });
 
     it('a strict test narrows the column it names, not another of the same name', async () => {
