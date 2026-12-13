@@ -243,6 +243,61 @@ export const known = new Map<string, Known>(
     )
 );
 
+/**
+ * Statements whose columns the analysis of a described statement (nullability.ts) calls NOT
+ * NULL, where the truth it is held against calls them nullable: each with those columns, and why.
+ * Without a hand-written truth, the static typer's answer stands in for it, and may be the one
+ * that's wrong.
+ */
+const describedGroups: Array<{
+    why: string;
+    statements: Array<[sql: string, columns: string[]]>;
+}> = [
+    {
+        why: 'the static typer, standing in for the truth, calls nullable whatever reads a column that ROLLUP groups; coalesce() and IS NULL over one are not NULL in the subtotal rows, as running them shows',
+        statements: [
+            [
+                "select coalesce(status::text, 'all') as status, count(*) from visits group by rollup (status)",
+                ['status']
+            ],
+            [
+                'select clinic_id is null as total, clinic_id + 1 as next, count(*) from visits group by rollup (clinic_id)',
+                ['total']
+            ]
+        ]
+    },
+    {
+        why: "the static typer, standing in for the truth, takes the fields of `(p).*` for a composite type's, which have no NOT NULL; p is a table's row, whose NOT NULL columns Postgres describes as the table's",
+        statements: [
+            [
+                'select (p).*, (p).mrn, p.home, (p.home).city, (p).home.street from patients p where patient_id = 1',
+                [
+                    'patient_id',
+                    'mrn',
+                    'given_name',
+                    'family_name',
+                    'born_on',
+                    'tags',
+                    'registered_at',
+                    'priority',
+                    'mrn'
+                ]
+            ]
+        ]
+    }
+];
+
+export const knownDescribed = new Map<
+    string,
+    { columns: string[]; why: string }
+>(
+    describedGroups.flatMap(g =>
+        g.statements.map(
+            ([sql, columns]) => [sql, { columns, why: g.why }] as const
+        )
+    )
+);
+
 /** The known differences of the DDL scenarios: by scenario, each a kind, its statement, and why. */
 export const knownDdl: Record<
     string,

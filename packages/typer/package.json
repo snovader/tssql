@@ -55,6 +55,7 @@
     "build": "rolldown -c && tsc -p tsconfig.dist.json",
     "dump-builtins": "node scripts/dump-builtins.ts",
     "prepack": "node ../../scripts/require-yarn.ts && yarn build",
-    "report": "node scripts/report.ts"
+    "report": "node scripts/report.ts",
+    "strictness-sweep": "node scripts/strictness-sweep.ts"
   }
 }

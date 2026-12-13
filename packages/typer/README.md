@@ -11,16 +11,27 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,743 statements in 15 suites). Column names,
+- **Statements** (`test/corpus`, 1,776 statements in 16 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
-  a syntax error) must agree with Postgres. Four suites, `review`,
-  `review-extra`, `triggers` and `json`, come with seed rows: every statement of
-  theirs that both typers accept is also run, and a column the static typer
-  calls NOT NULL must hold no NULL, the row count must fit the cardinality, and
-  every JSON value must fit its shape (218 values).
+  a syntax error) must agree with Postgres. Five suites, `review`,
+  `review-extra`, `triggers`, `nullability` and `json`, come with seed rows:
+  every statement of theirs that both typers accept is also run, and a column
+  the static typer calls NOT NULL must hold no NULL, the row count must fit the
+  cardinality, and every JSON value must fit its shape (218 values).
 - **DDL scenarios** (`test/corpus/ddl`, 125 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
+- **What can be NULL in a described statement.** PGlite's answer to each
+  statement gets its nullability from `describedNullability()`, described below.
+  It must call nullable every column that can be NULL: by the hand-written truth
+  where a statement has one (136 statements), and otherwise by the static
+  typer's answer, where its types agree with Postgres'.
+- **Functions that keep a value.** Each function that the analysis calls NOT
+  NULL over non-null arguments is called on PGlite with edge values of its
+  arguments' types: empty, zero, NaN, infinity, the first and last dates and
+  times, an empty array, a JSON null. None may give NULL. So is each call that
+  both typers tell apart by its field or its overload, as `extract()` of each
+  field over each type of value.
 
 `test/known.ts` lists every difference that is allowed, with its reason;
 anything else fails the tests. `node scripts/report.ts` prints the differences
@@ -28,14 +39,16 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,743                   | 1,677       | 1           | 30           | 0          | 26      | 9               | 0 of 526 run     |
+| Statements    | 1,785                   | 1,719       | 1           | 30           | 0          | 26      | 9               | 0 of 568 run     |
 | DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
-A wrong type, a column wrongly called NOT NULL, or a wrong cardinality is a bug:
-none is known. Where the static typer cannot follow something that could change
-a type, it gives up instead, and says why.
+A wrong type, a column wrongly called NOT NULL, or a wrong cardinality is a bug.
+Where the static typer cannot follow something that could change a type, it
+gives up instead, and says why. The known gaps below include one that can give a
+wrong NOT NULL: a function of Postgres' own that is NULL for some non-null
+arguments, which no check has found.
 
 A table's triggers and rules count. A BEFORE ROW trigger may skip the row it
 runs for, or change it, so the static typer takes every enabled one to do both;
@@ -85,8 +98,77 @@ the reasons of the two, not the places.
 
 Where Postgres types a statement in the static typer's place, after an error
 that it doesn't confirm or a give-up, the answer has a note that says so.
-Postgres describes types only, so in that answer every column can be NULL, no
-parameter can, and a statement that returns rows has the cardinality `many`.
+Postgres describes types only, so what can be NULL in that answer is read from
+the statement by `describedNullability()`, and a statement that returns rows has
+the cardinality `many`.
+
+## What can be NULL in a described statement
+
+A database's describe gives a statement's types, but not what can be NULL.
+`describedNullability(text, described, catalog)` reads that from the statement
+next to the database's catalog. `described` is what the describe gave: each
+column's table OID and column number (0 for an expression), and the parameters'
+types. `catalog` is a `DatabaseCatalog`, which reads the database through a
+query function, `(text, values) => rows`, and caches what it read for its life.
+The answer says, for each column, whether it can be NULL, and for each
+parameter, whether it may be. The mapper uses it for a project that a database
+types, and `PgliteDescriber.type()` for its answers.
+
+It follows fewer of the static typer's rules, from the same knowledge:
+builtins.json, and the exceptions to strictness in `strictness.ts`. It may call
+a column nullable that is not, but it is meant never to call NOT NULL one that
+can be NULL. A column is nullable where it comes from:
+
+- a CTE, a subquery or a function in FROM, a set operation, or a write that a
+  rule may rewrite;
+- a function or an operator that the schema or an extension defines, or one
+  whose overloads it can't tell apart, where one of them may be NULL;
+- a function of Postgres' own that it doesn't list as giving a value for
+  non-null arguments, which the static typer may call NOT NULL;
+- an aggregate other than `count()`, or a window function other than
+  `row_number()` and the ranks, or `ntile()` of a NULL;
+- a VARIADIC call whose array may be NULL, as in `concat(variadic tags)`;
+- a row that RETURNING reads but that may not be there: OLD of an INSERT, or NEW
+  of a DELETE, as `old.*`, `old.k` or `(old).k`. Beside such a read, a column of
+  the row that the analysis can't line up with its target, as one of a `*`, is
+  nullable too;
+- a column that two FROM items have, a USING column among them.
+
+A function call is NOT NULL only where the function is listed. Postgres' strict
+functions are NULL for a NULL argument, and the static typer takes the others to
+give a value. But the catalog's and the system's functions give NULL for an
+object that isn't there, as `obj_description()`, `has_table_privilege()` and
+`to_regrole()` do, and others give it for a value such as infinity or NaN, as
+`extract(day from ...)` and `scale()` do. They are too many to be sure of
+listing as exceptions. The list holds the functions that statements commonly
+call, each checked with edge values on PGlite. Operators are decided by their
+exceptions, which are few.
+
+A few functions are NULL for some calls only. Both typers tell those calls apart
+by the overload that the call resolves to, and by its literal arguments:
+
+- `extract()` and `date_part()` are NULL of an infinite date, timestamp or
+  interval, for a field that doesn't grow with it, as the day of a timestamp or
+  the minute of an interval. Of a date or a timestamp, the year, decade,
+  century, millennium, epoch, Julian day and ISO year give a value. Of an
+  interval, the year, decade, century, millennium, day, hour and epoch do. Every
+  field of a time of day gives a value or an error. A field that isn't a literal
+  may be any.
+- `time()` and `timetz()` are NULL of an infinite timestamp, but not of a time
+  of day or an interval.
+- `area()` is NULL of an open path, but not of a box or a circle.
+- `to_number()` is NULL for an empty format. A literal format that isn't empty
+  gives a value.
+
+`scale()` and `min_scale()` stay nullable: any numeric may be NaN or infinite.
+The analysis knows an argument's type where it is a table's column, a cast or a
+parameter. Where it doesn't, as for an expression, every overload counts.
+
+A table's alias with column names, as in `things as x(a, b)`, renames its
+columns. A strict test ANDed into WHERE narrows the column it names, and no
+other of the same name. In an UPDATE's RETURNING it narrows neither what SET
+assigns, nor a generated column, nor, where a BEFORE UPDATE row trigger may
+fire, any column. A strict test in an inner join's ON narrows nothing.
 
 ## JSON built in a statement
 
@@ -164,6 +246,40 @@ on, and a write that a rule rewrites: one with RETURNING on a table with a DO
 INSTEAD rule on its event, and an INSERT with ON CONFLICT or a write in WITH on
 a table with any rule on its event.
 
+### Nullable where Postgres' answer isn't
+
+The static typer calls a column nullable where it can't be in two cases that the
+corpus shows. `test/known.ts` lists them, since the analysis of the described
+statement calls the column NOT NULL, and the static typer's answer stands in for
+the truth there.
+
+- Under ROLLUP, CUBE or GROUPING SETS, whatever reads a grouped column is
+  nullable, as `coalesce(status::text, 'all')` and `clinic_id is null` are,
+  though neither is NULL in the subtotal rows.
+- The fields of `(p).*` are a composite type's, which have no NOT NULL, though
+  `p` is a table's row.
+
+### NOT NULL where Postgres gives NULL
+
+- **Functions of Postgres' own.** The static typer calls a strict function NOT
+  NULL over non-null arguments, unless `strictness.ts` lists it as one that may
+  be NULL. `node scripts/strictness-sweep.ts` makes the list: it calls every
+  strict function of `pg_catalog` on PGlite with edge values of its arguments'
+  types, and prints those that gave NULL and aren't listed. It leaves out what
+  changes the server's state or reads its files, Postgres' internal functions,
+  and overloads with an argument of a type it has no values for: it has values
+  for 2,054 of the other 2,258. A function it left out, or a value it didn't
+  try, may be NULL where the static typer says it isn't. The analysis of a
+  described statement doesn't have this gap.
+
+### A database of another version
+
+`builtins.json` holds Postgres 19's functions, operators and casts. The analysis
+of a described statement reads them for a database that `DATABASE_URL` names
+too, whatever its version. A function or operator that the database has and
+Postgres 19 doesn't is nullable; one whose strictness or result differs between
+the versions is read as Postgres 19 has it.
+
 ### Errors it does not report (the statement is typed)
 
 - **Literals.** Input is checked for integers, numerics, floats, booleans, uuid,
@@ -204,6 +320,8 @@ a table with any rule on its event.
 - The grammar is libpg-query's, of Postgres 18, while the built-in catalog is
   Postgres 19's: Postgres 19 syntax (`lag(x) IGNORE NULLS`) is a syntax error
   here.
+- `RETURNING WITH (OLD AS o, NEW AS n)`: the static typer doesn't know the new
+  names, and reports `o.*` as a missing FROM-clause entry.
 
 ### Schema files
 
@@ -256,3 +374,7 @@ a table with any rule on its event.
 of `package.json` name the source, and those of its `publishConfig` name
 `dist/`, which `yarn pack` and `yarn npm publish` use; npm would pack the
 source's, so `prepack` refuses any package manager but Yarn.
+
+When PGlite's version of Postgres changes, `node scripts/dump-builtins.ts`
+writes `builtins.json` again, and `node scripts/strictness-sweep.ts` prints the
+functions that `strictness.ts` should then list as exceptions.

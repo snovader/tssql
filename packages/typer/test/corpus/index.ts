@@ -8,6 +8,7 @@ import { cases as blog } from './blog/cases.ts';
 import { cases as json } from './json/cases.ts';
 import { cases as kysely } from './kysely/cases.ts';
 import { cases as landscape } from './landscape/cases.ts';
+import { cases as nullability } from './nullability/cases.ts';
 import { cases as shop } from './shop/cases.ts';
 import { cases as grouping } from './shop/grouping.ts';
 import { cases as probe } from './shop/probe.ts';
@@ -129,6 +130,14 @@ export const suites: Suite[] = [
         files: [join(here, 'review', 'schema.sql')],
         cases: jsonCases(join(here, 'review', 'cases-extra.json')),
         seed: join(here, 'review', 'seed.sql')
+    },
+    // Functions and operators of Postgres' own that are NULL for arguments that are not, and the
+    // rows a write's RETURNING shows, with seed rows.
+    {
+        name: 'nullability',
+        files: [join(here, 'nullability', 'schema.sql')],
+        cases: nullability,
+        seed: join(here, 'nullability', 'seed.sql')
     },
     // JSON built in statements, with seed rows: Postgres describes the values as json only, so
     // each value that comes back is held against the shape the static typer gives it.

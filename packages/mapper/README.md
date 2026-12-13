@@ -305,9 +305,9 @@ in two modes:
   once.
 - With `schema` and `"typer": "pglite"`, the Postgres typer in
   `source/postgres/` over PGlite: Postgres checks and describes every statement,
-  and the mapper works out what can be NULL from the statement, less precisely
-  than the static typer does. A schema file that the static typer refuses is
-  typed this way too.
+  and `@tssql/typer`'s `describedNullability()` works out what can be NULL from
+  the statement and the catalog, less precisely than the static typer does. A
+  schema file that the static typer refuses is typed this way too.
 - Without `schema`, the Postgres typer over the database that `DATABASE_URL`
   names.
 

@@ -126,7 +126,7 @@ describe('CheckedTyper over PGlite', () => {
         });
     });
 
-    it('returns Postgres’ types for what the static typer gives up on, all nullable, with a note', async () => {
+    it('returns Postgres’ types for what the static typer gives up on, with a note, and nullable where the analysis of the statement does not follow it', async () => {
         const got = await typer.type('select json_array(select id from orders) as ids');
         expect(got.kind).toBe('typed');
         if (got.kind !== 'typed') {

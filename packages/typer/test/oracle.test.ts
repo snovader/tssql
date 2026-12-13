@@ -1,12 +1,13 @@
 // The static typer against Postgres (PGlite) over the whole corpus: names, column types,
 // parameter types and errors must agree, but for the differences known.ts lists; nullability
 // must match the hand-written truth; and where a suite has seed rows, the rows a statement
-// returns must fit the static answer.
+// returns must fit the static answer. Postgres' answer gets its nullability from the analysis of
+// the described statement, which must call nullable every column that can be NULL.
 import { beforeAll, describe, expect, it } from 'hypotes';
 import { columnType } from '../source/render.ts';
 import type { Typing } from '../source/typer.ts';
 import { suites } from './corpus/index.ts';
-import { known } from './known.ts';
+import { known, knownDescribed } from './known.ts';
 import { runSuite, short, type Outcome } from './oracle.ts';
 
 /** Statements whose hand-written nullability the checker cannot judge column by column. */
@@ -57,6 +58,14 @@ for (const suite of suites) {
                         o.postgres.kind === 'error' && o.postgres.syntax,
                         `postgres: ${short(o.postgres)}`
                     ).toBe(c.syntax);
+                }
+                // The analysis of the described statement calls no column NOT NULL that can be
+                // NULL, but where known.ts says why.
+                const notNull = knownDescribed.get(c.sql);
+                if (notNull == null) {
+                    expect(o.describedNotNull, `postgres: ${short(o.postgres)}`).toEqual([]);
+                } else {
+                    expect(o.describedNotNull, notNull.why).toEqual(notNull.columns);
                 }
                 const expected = known.get(c.sql);
                 const got = o.difference;

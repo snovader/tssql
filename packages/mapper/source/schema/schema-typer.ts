@@ -56,15 +56,9 @@ export class SchemaTyper implements Typer {
         if (schema.unfollowed != null) {
             throw new Unfollowed(located(schema.unfollowed));
         }
-        const typer = new CheckedTyper(schema, files, {
-            root,
-            confirm,
-            // What Postgres types gets the Postgres typer's nullability
-            describer: async () => {
-                const { openDescriber } = await import('./pglite-describer.ts');
-                return openDescriber(files, root, schema.catalog.searchPath);
-            }
-        });
+        // What Postgres types gets the nullability that `@tssql/typer` reads from the statement
+        // and PGlite's catalog
+        const typer = new CheckedTyper(schema, files, { root, confirm });
         return new SchemaTyper(typer, driver, confirm === 'all');
     }
 

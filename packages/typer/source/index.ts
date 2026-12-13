@@ -1,7 +1,20 @@
-// @tssql/typer: Postgres statements typed from SQL schema files, with no database. The PGlite
-// cross-check and the verify run are in '@tssql/typer/pglite', so that importing this module
-// never loads PGlite.
+// @tssql/typer: Postgres statements typed from SQL schema files, with no database, and what can be
+// NULL in a statement that a database described. The PGlite cross-check and the verify run are in
+// '@tssql/typer/pglite', so that importing this module never loads PGlite.
+export {
+    DatabaseCatalog,
+    type Query,
+    type Table,
+    type TableColumn,
+    type UserDefined
+} from './database-catalog.ts';
 export { SchemaError } from './ddl.ts';
+export {
+    type ColumnOrigin,
+    type Described,
+    describedNullability,
+    type Nullability
+} from './nullability.ts';
 export {
     columnType,
     type Driver,

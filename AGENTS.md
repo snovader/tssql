@@ -29,6 +29,10 @@ intent, not a requirement to preserve every detail.
   errors reach TypeScript. In the typer, `ddl.ts` builds the catalog from schema
   files, `resolve.ts` has Postgres' rules of type resolution, `infer.ts` types a
   statement, and `render.ts` writes Postgres types as TypeScript.
+  `strictness.ts` holds what `infer.ts` and `nullability.ts` know of where
+  Postgres' functions and operators are NULL, and `nullability.ts` reads what
+  can be NULL in a statement that a database described, for the mapper's
+  Postgres typer and `PgliteDescriber`.
 - Each source file starts with a comment that says what the module is for and
   why it is as it is. Keep it true when the module changes.
 - Search for existing implementations and related abstractions before adding

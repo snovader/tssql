@@ -1,23 +1,27 @@
 // One statement's types as TypeScript: the database describes it, the catalog names its types,
-// the statement itself says what can be NULL. How many rows it returns is `many`, or `none` where
+// and `@tssql/typer` reads what can be NULL from the statement and the catalog. How many rows it returns is `many`, or `none` where
 // the database says it returns none: Postgres doesn't say more. Answers are cached by the
 // statement's text, which is what makes typing on every keystroke in an editor cheap.
+import { describedNullability, DatabaseCatalog } from '@tssql/typer';
 import type { Describer } from '../describe/types.ts';
 import { decodedAlike } from '../drivers.ts';
 import type { Driver, StatementResult, Typer } from '../typer.ts';
 import { Catalog } from './catalog.ts';
-import { nullability } from './nullability.ts';
 import { inputType, outputType } from './render.ts';
 
 export class PostgresTyper implements Typer {
     readonly #db: Describer;
     readonly #catalog: Catalog;
+    readonly #tables: DatabaseCatalog;
     readonly #driver: Driver;
     readonly #cache = new Map<string, Promise<StatementResult>>();
 
     constructor(db: Describer, driver: Driver) {
         this.#db = db;
         this.#catalog = new Catalog(db);
+        this.#tables = new DatabaseCatalog((text, values) =>
+            db.query(text, values)
+        );
         this.#driver = driver;
     }
 
@@ -41,11 +45,10 @@ export class PostgresTyper implements Typer {
             ...described.params,
             ...described.columns.map(c => c.type)
         ]);
-        const nulls = await nullability(
+        const nulls = await describedNullability(
             text,
-            described.columns,
-            described.params.length,
-            this.#catalog
+            { columns: described.columns, params: described.params },
+            this.#tables
         );
         const row = decodedAlike(
             described.columns,
