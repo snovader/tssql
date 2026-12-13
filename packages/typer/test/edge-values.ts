@@ -31,16 +31,38 @@ const edgeValues: Record<string, string[]> = {
         "'-Infinity'"
     ],
     boolean: ['true', 'false'],
-    date: ["'infinity'", "'-infinity'", "'2020-01-01'"],
+    date: [
+        "'infinity'",
+        "'-infinity'",
+        "'2020-01-01'",
+        "'4713-01-01 BC'",
+        "'5874897-12-31'"
+    ],
     'timestamp without time zone': [
         "'infinity'",
         "'-infinity'",
-        "'2020-01-01'"
+        "'2020-01-01 12:34:56.789'",
+        "'4713-01-01 BC'",
+        "'294276-12-31 23:59:59.999999'"
     ],
-    'timestamp with time zone': ["'infinity'", "'-infinity'", "'2020-01-01'"],
-    'time without time zone': ["'00:00'"],
-    'time with time zone': ["'00:00+00'"],
-    interval: ["'infinity'", "'-infinity'", "'1 day'", "'0'"],
+    'timestamp with time zone': [
+        "'infinity'",
+        "'-infinity'",
+        "'2020-01-01 12:34:56.789+00'",
+        "'4713-01-01 00:00+00 BC'",
+        "'294276-12-30 23:59:59.999999+00'"
+    ],
+    'time without time zone': ["'00:00'", "'24:00'", "'23:59:59.999999'"],
+    'time with time zone': ["'00:00+00'", "'24:00-15:59'", "'00:00+15:59'"],
+    interval: [
+        "'infinity'",
+        "'-infinity'",
+        "'1 day'",
+        "'0'",
+        "'1 mon 2 days 03:04:05.678'",
+        "'178000000 years'",
+        "'-178000000 years'"
+    ],
     bytea: ["''", "'\\x00'"],
     json: ["'null'", "'{}'", "'[]'", "'1'", "'[null]'", '\'{"a": null}\''],
     jsonb: ["'null'", "'{}'", "'[]'", "'1'", "'[null]'", '\'{"a": null}\''],
@@ -90,6 +112,14 @@ const edgeValues: Record<string, string[]> = {
     anymultirange: ["'{}'::int4multirange", "'{[1,)}'::int4multirange"]
 };
 
+/** The edge values of a type, by format_type()'s name for it, cast to it; none where it has none. */
+export function edgeValuesOf(type: string): string[] {
+    const values = edgeValues[type] ?? [];
+    return type.startsWith('any') || type === 'record'
+        ? values
+        : values.map(v => `${v}::${type}`);
+}
+
 /**
  * Calls of an overload beyond those that try each value of each argument: the whole product of
  * the values where it is no larger, else this many spread evenly over it.
@@ -108,11 +138,7 @@ export interface Overload {
  * NaN and infinity in each, and then combinations of them.
  */
 export function edgeCalls(o: Overload): string[] {
-    const lists = o.args.map(type =>
-        (edgeValues[type] ?? []).map(v =>
-            type.startsWith('any') || type === 'record' ? v : `${v}::${type}`
-        )
-    );
+    const lists = o.args.map(edgeValuesOf);
     if (lists.some(l => l.length === 0)) {
         return [];
     }

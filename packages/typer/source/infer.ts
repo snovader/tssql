@@ -29,6 +29,7 @@ import {
     listItems,
     locationOf,
     str,
+    stringLiteral,
     strs,
     visit,
     GiveUp,
@@ -72,6 +73,7 @@ import {
     nonStrictButNotNull,
     rangeBounds,
     srfMayYieldNull,
+    strictCallMayReturnNull,
     strictMayReturnNull,
     strictTests,
     windowNotNull
@@ -3558,7 +3560,9 @@ export class Inferrer {
             const second = proc.args[1];
             return (
                 anyNullable ||
-                (strictMayReturnNull(fname) &&
+                (strictCallMayReturnNull(fname, proc.args, i =>
+                    stringLiteral(b.args?.[i])
+                ) &&
                     !(
                         castsThatKeepValues.has(fname) &&
                         !args.some(

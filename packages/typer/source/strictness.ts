@@ -11,16 +11,134 @@
 // listing as exceptions. The exceptions are those that scripts/strictness-sweep.ts finds by
 // calling every strict function of pg_catalog with edge values on PGlite, which leaves some out.
 // test/strictness.test.ts calls each function of strictNotNull so.
+//
+// A few functions are NULL for some overloads, or some literal arguments, and not for others:
+// extract() of the day of an infinite timestamp is NULL, but not of its year, nor of any field of
+// a time of day. strictCallMayReturnNull() tells those apart, for both, where a call shows its
+// overload and its literal arguments; test/strictness.test.ts calls each that it says is not
+// NULL with edge values.
+import { OID } from './catalog.ts';
 
 /**
  * Whether a strict function may be NULL for some inputs that are not: a missing key or element,
  * no match, a JSON null converted to SQL NULL, an object that isn't there, NaN or infinity. A
  * strict function or operator otherwise is NULL only for a NULL input. Named by pg_proc.proname,
- * as an operator's oprcode is.
+ * as an operator's oprcode is. A call of a function that strictCallsToldApart lists may not be:
+ * see strictCallMayReturnNull().
  */
 export function strictMayReturnNull(name: string): boolean {
     // The statistics functions, for a backend or an object they have none of
     return strictButMayReturnNull.has(name) || name.startsWith('pg_stat_get_');
+}
+
+/**
+ * Whether a call of a strict function may be NULL for non-null arguments, where its overload and
+ * its literal arguments tell more than its name, as strictCallsToldApart lists them; for another
+ * function, as strictMayReturnNull() says.
+ *
+ * @param types The overload's argument types, pg_proc.proargtypes.
+ * @param literal A string literal argument's value, by its index; undefined for another argument.
+ */
+export function strictCallMayReturnNull(
+    name: string,
+    types: number[],
+    literal: (index: number) => string | undefined
+): boolean {
+    switch (name) {
+        case 'extract':
+        case 'date_part':
+            return !datePartNotNull(literal(0), types[1]);
+        // An infinite timestamp has no time of day.
+        case 'time':
+        case 'timetz':
+            return types[0] === OID.timestamp || types[0] === OID.timestamptz;
+        // An open path has no area.
+        case 'area':
+            return types[0] === OID.path;
+        // With an empty format
+        case 'to_number':
+            return !nonEmptyFormat(literal(1));
+        default:
+            return strictMayReturnNull(name);
+    }
+}
+
+/** The functions that strictCallMayReturnNull() tells apart by their calls. */
+export const strictCallsToldApart = new Set([
+    'extract',
+    'date_part',
+    'time',
+    'timetz',
+    'area',
+    'to_number'
+]);
+
+/**
+ * The fields of extract() and date_part() that give a value for every value of a type, by the
+ * type. A time of day is never infinite, and every field gives it a value or an error. Of an
+ * infinite date, timestamp or interval, a field that doesn't grow with it is NULL, such as the
+ * day of a timestamp, or the minute of an interval. Each name is as fieldName() makes it, an
+ * alias of Postgres' tables in datetime.c included.
+ */
+const datePartFieldsNotNull = datePartFields();
+
+function datePartFields(): Map<number, Set<string> | 'every'> {
+    const years = words(
+        'c cent centuries century dec decade decades decs',
+        'mil millennia millennium mils y year years yr yrs'
+    );
+    const dated = new Set(years.concat(words('epoch j jd julian isoyear')));
+    const interval = new Set(
+        years.concat(words('d day days h hour hours hr hrs epoch'))
+    );
+    return new Map<number, Set<string> | 'every'>([
+        [OID.date, dated],
+        [OID.timestamp, dated],
+        [OID.timestamptz, dated],
+        [OID.interval, interval],
+        [OID.time, 'every'],
+        [OID.timetz, 'every']
+    ]);
+}
+
+/** The names that lines of them separated by spaces hold. */
+function words(...lines: string[]): string[] {
+    return lines.join(' ').split(' ');
+}
+
+/**
+ * Whether extract() or date_part() of a field gives a value for every non-null value of a type:
+ * for any field of a time of day, and for the fields of datePartFieldsNotNull, where the field
+ * is a literal. A field that isn't one may be any.
+ */
+function datePartNotNull(
+    field: string | undefined,
+    type: number | undefined
+): boolean {
+    const fields = type == null ? undefined : datePartFieldsNotNull.get(type);
+    return (
+        fields === 'every' ||
+        (fields != null && field != null && fields.has(fieldName(field)))
+    );
+}
+
+/**
+ * A field's name as Postgres looks it up: in lower case, of ASCII letters only, as
+ * downcase_truncate_identifier() makes it in a multibyte encoding, and cut at TOKMAXLEN, the 10
+ * bytes that datetime.c compares, which are characters for its names, so that 'Microseconds' is
+ * 'microsecon'.
+ */
+function fieldName(field: string): string {
+    return field.replaceAll(/[A-Z]/g, c => c.toLowerCase()).slice(0, 10);
+}
+
+/**
+ * Whether to_number()'s format is a literal that it gives a value for: one that isn't empty, nor
+ * of INT_MAX / NUM_MAX_ITEM_SIZ bytes or more (formatting.c), which no literal of a statement
+ * nears. A UTF-16 code unit is at most 3 bytes of UTF-8, so a format under 2^20 is far below.
+ */
+function nonEmptyFormat(format: string | undefined): boolean {
+    return format != null && format.length > 0 && format.length < 2 ** 20;
 }
 
 const strictButMayReturnNull = new Set([
@@ -149,8 +267,8 @@ const strictButMayReturnNull = new Set([
     'area',
     'path_add',
     'path_distance',
-    // Of NaN or infinity. Of an infinite date or timestamp, a field that doesn't grow with it,
-    // such as the day, is NULL; the year and the epoch are infinite.
+    // Of NaN or infinity. Of an infinite date, timestamp or interval, a field that doesn't grow
+    // with it, such as the day of a timestamp, is NULL; the year and the epoch are infinite.
     'scale',
     'min_scale',
     'date_part',

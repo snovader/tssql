@@ -47,6 +47,40 @@ export const cases: Case[] = [
         "select scale('NaN'::numeric) as s, extract(day from 'infinity'::timestamp) as d, to_number('1', '') as n",
         ['s', 'd', 'n']
     ),
+    // extract() and date_part() of a field that grows with an infinite value, or of a time of
+    // day, which isn't infinite, give a value; of another field, NULL for infinity
+    q(
+        "select extract(epoch from at) as e, extract(Year from at) as y, extract('Millennium' from ts) as m, date_part('century', ts) as c, extract(isoyear from d) as i, extract(julian from d) as j from moments",
+        []
+    ),
+    q(
+        "select extract(day from at) as d, extract(hour from ts) as h, date_part('month', d) as m, extract(timezone from at) as z from moments",
+        ['d', 'h', 'm', 'z']
+    ),
+    q(
+        "select extract(hour from tod) as h, extract(minute from todz) as m, date_part('Microseconds', tod) as u, date_part('timezone', todz) as z from moments",
+        []
+    ),
+    q(
+        "select extract(day from span) as d, extract(hour from span) as h, extract(epoch from span) as e, extract(minute from span) as m, date_part('month', span) as n from moments",
+        ['m', 'n']
+    ),
+    q(
+        "select date_part(case when id = 2 then 'day' else 'year' end, at) as f from moments",
+        ['f']
+    ),
+    // time() of a timestamp, or of a date cast to one, but not of a time of day or an interval
+    q(
+        'select pg_catalog.time(at) as t, pg_catalog.time(d) as u, pg_catalog.timetz(at) as z from moments',
+        ['t', 'u', 'z']
+    ),
+    q(
+        'select pg_catalog.time(todz) as t, pg_catalog.timetz(tod) as z, pg_catalog.time(span) as s from moments where id = 1',
+        []
+    ),
+    // Of a path, which may be open, but not of a box or a circle; of a format that isn't empty
+    q('select area(b) as b, area(c) as c, area(p) as p from moments', ['p']),
+    q("select to_number(id::text, '9') as n from moments", []),
     // An infinite timestamp has no time of day
     q(
         "select 'infinity'::timestamptz::time as t, 'infinity'::timestamp::time as u, '2020-01-01'::date::timestamp as d",

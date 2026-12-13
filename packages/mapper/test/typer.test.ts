@@ -298,6 +298,21 @@ describe('nullability where a non-null input can give NULL', () => {
         expect((await row("select concat(variadic array['a']) as c")).c).toBe('string');
     });
 
+    it('extract() by its field and the type of its value, time() and area() by their overloads', async () => {
+        // Of an infinite timestamp, run on PGlite: the epoch is infinite, the day is NULL
+        expect(
+            await row(
+                'select extract(epoch from created_at) as e, extract(day from created_at) as d from users'
+            )
+        ).toEqual({ e: 'string', d: 'string | null' });
+        // A time of day is never infinite, and only an open path has no area
+        expect(
+            await row(
+                "select extract(hour from $1::time) as h, pg_catalog.time(created_at) as t, area('((0,0),(1,1))'::box) as a from users"
+            )
+        ).toEqual({ h: 'string', t: 'string | null', a: 'number' });
+    });
+
     it("UPDATE's RETURNING gives a generated column the value Postgres computes again", async () => {
         expect((await row('update derived set a = null where g is not null returning g')).g).toBe(
             'string | null'

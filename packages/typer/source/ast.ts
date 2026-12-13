@@ -48,6 +48,13 @@ export function strs(list: Node[] | undefined): string[] {
     return (list ?? []).map(str);
 }
 
+/** The value of a string literal, as `'day'` or `$$day$$`; undefined for another node. */
+export function stringLiteral(n: Node | undefined): string | undefined {
+    const literal = get(n, 'A_Const')?.sval;
+    // The parser leaves out an empty string's value.
+    return literal == null ? undefined : (literal.sval ?? '');
+}
+
 /** Where a node starts in the statement, as a byte offset, when the parser recorded one. */
 export function locationOf(n: Node | undefined): number | undefined {
     if (n == null) {

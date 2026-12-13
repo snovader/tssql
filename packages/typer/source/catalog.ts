@@ -32,6 +32,7 @@ export const OID = {
     json: 114,
     float4: 700,
     float8: 701,
+    path: 602,
     unknown: 705,
     bpchar: 1042,
     varchar: 1043,

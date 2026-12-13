@@ -24,12 +24,14 @@ typer refuses or gives up on.
 - **What can be NULL in a described statement.** PGlite's answer to each
   statement gets its nullability from `describedNullability()`, described below.
   It must call nullable every column that can be NULL: by the hand-written truth
-  where a statement has one (127 statements), and otherwise by the static
+  where a statement has one (136 statements), and otherwise by the static
   typer's answer, where its types agree with Postgres'.
 - **Functions that keep a value.** Each function that the analysis calls NOT
   NULL over non-null arguments is called on PGlite with edge values of its
-  arguments' types: empty, zero, NaN, infinity, an empty array, a JSON null.
-  None may give NULL.
+  arguments' types: empty, zero, NaN, infinity, the first and last dates and
+  times, an empty array, a JSON null. None may give NULL. So is each call that
+  both typers tell apart by its field or its overload, as `extract()` of each
+  field over each type of value.
 
 `test/known.ts` lists every difference that is allowed, with its reason;
 anything else fails the tests. `node scripts/report.ts` prints the differences
@@ -37,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,776                   | 1,710       | 1           | 30           | 0          | 26      | 9               | 0 of 559 run     |
+| Statements    | 1,785                   | 1,719       | 1           | 30           | 0          | 26      | 9               | 0 of 568 run     |
 | DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -141,6 +143,26 @@ object that isn't there, as `obj_description()`, `has_table_privilege()` and
 listing as exceptions. The list holds the functions that statements commonly
 call, each checked with edge values on PGlite. Operators are decided by their
 exceptions, which are few.
+
+A few functions are NULL for some calls only. Both typers tell those calls apart
+by the overload that the call resolves to, and by its literal arguments:
+
+- `extract()` and `date_part()` are NULL of an infinite date, timestamp or
+  interval, for a field that doesn't grow with it, as the day of a timestamp or
+  the minute of an interval. Of a date or a timestamp, the year, decade,
+  century, millennium, epoch, Julian day and ISO year give a value. Of an
+  interval, the year, decade, century, millennium, day, hour and epoch do. Every
+  field of a time of day gives a value or an error. A field that isn't a literal
+  may be any.
+- `time()` and `timetz()` are NULL of an infinite timestamp, but not of a time
+  of day or an interval.
+- `area()` is NULL of an open path, but not of a box or a circle.
+- `to_number()` is NULL for an empty format. A literal format that isn't empty
+  gives a value.
+
+`scale()` and `min_scale()` stay nullable: any numeric may be NaN or infinite.
+The analysis knows an argument's type where it is a table's column, a cast or a
+parameter. Where it doesn't, as for an expression, every overload counts.
 
 A table's alias with column names, as in `things as x(a, b)`, renames its
 columns. A strict test ANDed into WHERE narrows the column it names, and no

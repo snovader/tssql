@@ -18,7 +18,8 @@
 //   unless it is one of the exceptions that is NULL for some of them. A function call is non-null
 //   only where strictness.ts lists the function as giving a value for non-null arguments: the
 //   catalog's and the system's functions give NULL for an object that isn't there, too many to
-//   be sure of listing as exceptions.
+//   be sure of listing as exceptions. A few are told apart by the call, as strictness.ts says:
+//   extract() of a time of day, or of a timestamp's year, is non-null; of its day, it isn't.
 // - A parameter may be NULL where the statement handles one: an INSERT or UPDATE of a nullable
 //   column (MERGE's included), coalesce($1, ...), `$1 is null`, `is [not] distinct from $1`.
 //
@@ -33,6 +34,7 @@ import {
     kindOf,
     listItems,
     str,
+    stringLiteral,
     strs,
     visit,
     type Body,
@@ -50,6 +52,8 @@ import {
     nonStrictButNotNull,
     rangeBounds,
     srfMayYieldNull,
+    strictCallMayReturnNull,
+    strictCallsToldApart,
     strictMayReturnNull,
     strictNotNull,
     strictTests,
@@ -629,7 +633,56 @@ class Analysis {
         }
         const args = b.args ?? [];
         const argsNullable = args.some(a => this.#nullable(a));
-        return procs.some(p => this.#procNullable(p, b, args, argsNullable));
+        return this.#overloads(procs, args).some(p =>
+            this.#procNullable(p, b, args, argsNullable)
+        );
+    }
+
+    /**
+     * The overloads that a call of a function of strictCallsToldApart may resolve to, as Postgres
+     * picks them (func_select_candidate): those that take the most of its arguments whose types
+     * are known exactly, or all where none does. `extract(day from at)` over a timestamptz
+     * column resolves to extract(text, timestamptz), but a date may be cast to a timestamp where
+     * no overload takes a date, as time() has none. Other functions keep every overload.
+     */
+    #overloads(procs: Proc[], args: Node[]): Proc[] {
+        if (!strictCallsToldApart.has(procs[0].name)) {
+            return procs;
+        }
+        const types = args.map(a => this.#knownType(a));
+        const exact = (p: Proc): number =>
+            types.filter((t, i) => t != null && t === p.args[i]).length;
+
+        const most = Math.max(...procs.map(exact));
+        return most === 0 ? procs : procs.filter(p => exact(p) === most);
+    }
+
+    /**
+     * An expression's type where the analysis knows it: a table's column, a cast to a type of
+     * Postgres' own, or a parameter. A domain is of its base type, as overloads are chosen.
+     */
+    #knownType(n: Node): number | undefined {
+        const oid = this.#ownType(n);
+        if (oid == null) {
+            return undefined;
+        }
+        return (loadBuiltins().types.get(oid) ?? this.#catalog.baseType(oid))
+            ?.oid;
+    }
+
+    #ownType(n: Node): number | undefined {
+        const param = get(n, 'ParamRef');
+        if (param != null) {
+            return this.#described.params[(param.number ?? 0) - 1];
+        }
+        const cast = get(n, 'TypeCast');
+        if (cast != null) {
+            return builtinTypeOf(cast.typeName);
+        }
+        const column = get(n, 'ColumnRef') == null ? undefined : columnRef(n);
+        return column == null || column === 'star'
+            ? undefined
+            : this.#tableColumn(column)?.type;
     }
 
     /**
@@ -678,11 +731,7 @@ class Analysis {
             return true;
         }
         if (proc.strict) {
-            return (
-                argsNullable ||
-                !strictNotNull.has(proc.name) ||
-                this.#mayReturnNull(proc, args)
-            );
+            return argsNullable || this.#strictMayReturnNull(proc, args);
         }
         // A VARIADIC call passes its array as it is, and concat() of a NULL one is NULL.
         if (call.func_variadic === true && this.#nullable(args.at(-1))) {
@@ -701,6 +750,19 @@ class Analysis {
             return false;
         }
         return !nonStrictButNotNull.has(proc.name);
+    }
+
+    /**
+     * Whether a strict function may be NULL for arguments that are not: unless strictNotNull lists
+     * it, or its overload and literal arguments say it gives a value.
+     */
+    #strictMayReturnNull(proc: Proc, args: Node[]): boolean {
+        if (strictCallsToldApart.has(proc.name)) {
+            return strictCallMayReturnNull(proc.name, proc.args, i =>
+                stringLiteral(args[i])
+            );
+        }
+        return !strictNotNull.has(proc.name) || this.#mayReturnNull(proc, args);
     }
 
     /**
