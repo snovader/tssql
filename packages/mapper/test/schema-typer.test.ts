@@ -6,9 +6,8 @@
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PgliteDescriber } from '@tssql/typer/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { openPglite } from '../source/describe/pglite.ts';
-import type { Describer } from '../source/describe/types.ts';
 import { drivers } from '../source/drivers.ts';
 import { PostgresTyper } from '../source/postgres/postgres-typer.ts';
 import { SchemaTyper } from '../source/schema/schema-typer.ts';
@@ -95,9 +94,9 @@ const shapedJson: Record<string, string[]> = {
         ['names', 'o']
 };
 
-let db: Describer;
+let db: PgliteDescriber;
 beforeAll(async () => {
-    db = await openPglite([file], dir);
+    db = await PgliteDescriber.open([file], { root: dir });
 });
 afterAll(() => db.close());
 
@@ -315,7 +314,7 @@ describe("the fixtures' .tssql files", () => {
         });
 
     it('map to the same TypeScript and diagnostics as with the PGlite typer, cardinality and JSON shapes apart', async () => {
-        const pglite = await openPglite([basicSchema], fixtures);
+        const pglite = await PgliteDescriber.open([basicSchema], { root: fixtures });
         const driver: Driver = 'pg';
         const postgres = new PostgresTyper(pglite, driver);
         const typer = await SchemaTyper.open([basicSchema], fixtures, driver);

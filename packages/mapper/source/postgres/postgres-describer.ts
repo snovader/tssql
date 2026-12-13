@@ -1,13 +1,20 @@
-// Statements described by a running Postgres (a dev database, through postgres.js). Nothing is
-// executed: postgres.js's `describe()` prepares the statement and reads back its types.
-import { isSyntaxError } from '@tssql/typer';
+// Statements described by a running Postgres (a dev database, through postgres.js), as a
+// describer of `@tssql/typer`, which types what it describes. Nothing is executed: postgres.js's
+// `describe()` prepares the statement and reads back its types.
+import {
+    isSyntaxError,
+    type Describer,
+    type Description,
+    type Failed
+} from '@tssql/typer';
 import postgres, { PostgresError } from 'postgres';
-import type { StatementError } from '../typer.ts';
-import type { Described, Describer } from './types.ts';
+
+/** A describer with a connection to end */
+export type OpenDescriber = Describer & { close(): Promise<void> };
 
 export class UnreachableError extends Error {}
 
-export async function openPostgres(url: string): Promise<Describer> {
+export async function openPostgres(url: string): Promise<OpenDescriber> {
     const sql = postgres(url, {
         max: 1,
         connect_timeout: 5,
@@ -24,20 +31,20 @@ export async function openPostgres(url: string): Promise<Describer> {
         );
     }
     return {
-        async describe(text): Promise<Described | StatementError> {
+        async describe(text): Promise<Description | Failed> {
             try {
                 const d = await sql.unsafe(text).describe();
                 // postgres.js takes NoData for a RowDescription without columns, so whether
                 // the statement returns rows is left out
                 return {
-                    ok: true,
-                    params: [...d.types],
+                    kind: 'described',
                     columns: (d.columns ?? []).map(c => ({
                         name: c.name,
                         type: c.type,
                         table: c.table,
                         attnum: c.number
-                    }))
+                    })),
+                    params: [...d.types]
                 };
             } catch (error) {
                 // Only the database's answer is about the statement: a lost
@@ -46,9 +53,9 @@ export async function openPostgres(url: string): Promise<Describer> {
                     throw error;
                 }
                 return {
-                    ok: false,
-                    kind: isSyntaxError(error) ? 'syntax' : 'semantic',
+                    kind: 'error',
                     message: error.message,
+                    syntax: isSyntaxError(error),
                     ...(error.position && { position: Number(error.position) }),
                     ...(error.hint && { hint: error.hint })
                 };

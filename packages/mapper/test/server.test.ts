@@ -236,6 +236,48 @@ describe('the server', () => {
         await project.close();
     });
 
+    // A project is typed by PGlite alone with "typer": "pglite", and where the static typer can't
+    // follow the schema files. PGlite is then opened as it is behind the static typer: the same
+    // statement types in each mode, and differs only in what the static typer knows more of
+    it('opens PGlite alike in every mode: with the extensions it bundles, and a search_path', async () => {
+        const unfollowed =
+            "do $$ begin create type public.mood as enum ('ok'); exception when duplicate_object then null; end $$;";
+        const schemas = {
+            // An extension that PGlite bundles
+            extension:
+                'create extension citext;\ncreate table u (id int primary key, email citext not null);',
+            // As pg_dump writes its files: an empty search_path, and every name qualified
+            dumped: "select pg_catalog.set_config('search_path', '', false);\ncreate table public.u (id int primary key, email text not null);"
+        };
+        const modes: Array<{ typer: string; schema: (sql: string) => string }> = [
+            { typer: 'static', schema: sql => sql },
+            { typer: 'checked', schema: sql => sql },
+            { typer: 'pglite', schema: sql => sql },
+            { typer: 'static', schema: sql => `${sql}\n${unfollowed}` }
+        ];
+        for (const [name, sql] of Object.entries(schemas)) {
+            for (const mode of modes) {
+                const dir = projectDir({ 'schema.sql': mode.schema(sql) });
+                const { project } = await Project.open({
+                    configFileName: join(dir, 'tsconfig.json'),
+                    projectHandle: 'p',
+                    options: { schema: 'schema.sql', typer: mode.typer },
+                    compilerOptions: {}
+                });
+                const result = await project.transform(
+                    'import { sql } from "tssql";\nexport const q = (id: number) => sql`select email from u where id = ${id}`;'
+                );
+                const label = `${name}, ${mode.typer}`;
+                expect(result.diagnostics, label).toBeUndefined();
+                expect(result.diagnosticDirectives, label).toBeUndefined();
+                // The row type is inline, or declared after the file where a column has a note
+                expect(result.text, label).toMatch(/email: string }/);
+                expect(result.text, label).toMatch(/, \[number\], "(zero-or-one|many)">`select/);
+                await project.close();
+            }
+        }
+    });
+
     it("says on hover that a type the schema files don't define is taken for an extension's", async () => {
         const dir = projectDir({
             'schema.sql':

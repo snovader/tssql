@@ -110,7 +110,7 @@ export async function runScenario(scenario: Scenario): Promise<ScenarioRun> {
             }
             return own;
         };
-        for (const [ns, name, kind, columns] of (await pg.query(
+        for (const [ns, name, kind, columns] of (await pg.run(
             relations
         )) as string[][]) {
             const sql = `select * from ${quote(ns ?? '')}.${quote(name ?? '')}`;

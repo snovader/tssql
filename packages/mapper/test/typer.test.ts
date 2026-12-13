@@ -5,11 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
+import { PgliteDescriber } from '@tssql/typer/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import type { Driver } from '../source/config.ts';
-import { openPglite } from '../source/describe/pglite.ts';
-import { openPostgres } from '../source/describe/postgres.ts';
-import type { Describer } from '../source/describe/types.ts';
+import { openPostgres, type OpenDescriber } from '../source/postgres/postgres-describer.ts';
 import { PostgresTyper } from '../source/postgres/postgres-typer.ts';
 
 const schema = `
@@ -45,7 +44,7 @@ const schema = `
     );
 `;
 
-let db: Describer;
+let db: PgliteDescriber;
 const typers = new Map<Driver, PostgresTyper>();
 
 async function types(
@@ -71,7 +70,7 @@ const params = async (text: string): Promise<string[]> => (await types(text)).pa
 beforeAll(async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tssql-'));
     writeFileSync(join(dir, 'schema.sql'), schema);
-    db = await openPglite([join(dir, 'schema.sql')], dir);
+    db = await PgliteDescriber.open([join(dir, 'schema.sql')], { root: dir });
 });
 
 afterAll(() => db.close());
@@ -366,7 +365,7 @@ describe('nullability where a non-null input can give NULL', () => {
 describe('a running Postgres, through postgres.js', () => {
     let server: PGLiteSocketServer;
     let pglite: PGlite;
-    let live: Describer;
+    let live: OpenDescriber;
 
     beforeAll(async () => {
         pglite = await PGlite.create();
@@ -418,6 +417,33 @@ describe('a running Postgres, through postgres.js', () => {
             ok: false,
             kind: 'semantic'
         });
+    });
+
+    // The same Postgres behind both: what differs between a project on PGlite and one on a
+    // database is then the client alone, and that must change no type
+    it('types each statement as PGlite does, whatever the driver', async () => {
+        const statements = [
+            'select * from users',
+            'select * from posts where id = $1 and tags = $2 and views > $3',
+            'select u.email, p.body from users u left join posts p on p.author_id = u.id',
+            "select meta -> 'k' as k, meta ->> 'k' as t, done_at from things where id = $1",
+            'insert into users (name, email, moods) values ($1, $2, $3) returning id, created_at',
+            'update things set done_at = $1 where done_at is not null returning id, done_at',
+            'select count(*), array_agg(name), max(created_at) from users',
+            "select 'sad'::mood as m, array['sad']::mood[] as ms, null as n, row(1, 'a') as r",
+            'select from users',
+            'select nmae from users',
+            'select id from users where'
+        ];
+        for (const driver of ['pg', 'postgres', 'pglite'] as const) {
+            const overDatabase = new PostgresTyper(live, driver);
+            const overPglite = new PostgresTyper(db, driver);
+            for (const statement of statements) {
+                expect(await overDatabase.statement(statement), `${driver}: ${statement}`).toEqual(
+                    await overPglite.statement(statement)
+                );
+            }
+        }
     });
 
     it('rejects for a lost connection, rather than call the statement invalid', async () => {

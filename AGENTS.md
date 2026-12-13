@@ -30,9 +30,10 @@ intent, not a requirement to preserve every detail.
   files, `resolve.ts` has Postgres' rules of type resolution, `infer.ts` types a
   statement, and `render.ts` writes Postgres types as TypeScript.
   `strictness.ts` holds what `infer.ts` and `nullability.ts` know of where
-  Postgres' functions and operators are NULL, and `nullability.ts` reads what
-  can be NULL in a statement that a database described, for the mapper's
-  Postgres typer and `PgliteDescriber`.
+  Postgres' functions and operators are NULL. `describer.ts` types a statement
+  that a Postgres described, for every describer alike: `database-catalog.ts`
+  reads its types from `pg_type`, and `nullability.ts` reads what can be NULL.
+  `pglite.ts` only speaks to PGlite.
 - Each source file starts with a comment that says what the module is for and
   why it is as it is. Keep it true when the module changes.
 - Search for existing implementations and related abstractions before adding
@@ -43,9 +44,9 @@ intent, not a requirement to preserve every detail.
   behavior. Use functions for stateless operations. Caches can own mutable state
   when that is part of their purpose.
 - Introduce interfaces at meaningful boundaries or useful substitution points,
-  as the mapper types statements only through `Typer`, and the Postgres typer
-  reads a database only through `Describer`. A hypothetical future
-  implementation alone needs stronger justification.
+  as the mapper types statements only through `Typer`, and `@tssql/typer` reads
+  a database only through `Describer`. A hypothetical future implementation
+  alone needs stronger justification.
 - A stable domain-facing API can justify a thin delegating wrapper, provided its
   purpose is clear. Do not remove such a wrapper merely because it delegates.
 - Respect package exports. Keep dependencies consistent with the responsibility
@@ -153,9 +154,11 @@ review does.
   `docs/research/sql-error-reporting.md` has the measurements behind the
   default.
 - The mapper types statements only through the `Typer` interface in `typer.ts`,
-  which imports nothing. Every typer renders types with `@tssql/typer/render`,
-  so that a statement gets the same TypeScript from each, apart from NULL,
-  cardinality, and the shapes of JSON built in a statement.
+  which imports nothing. Each of its own typers gets a `Typing` from
+  `@tssql/typer`, which `statement-result.ts` alone writes as TypeScript, with
+  `@tssql/typer/render`, so that a statement gets the same TypeScript from each,
+  apart from NULL, cardinality, and the shapes of JSON built in a statement.
+  Decide nothing about a Postgres type or its NULL in the mapper.
 - What's known of TypeScript's behavior was measured on a version of it. Name
   the version with the measurement, and the issue or pull request of
   microsoft/TypeScript where there is one. Check a claim about `tsc` or the

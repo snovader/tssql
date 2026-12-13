@@ -98,7 +98,7 @@ async function execute(
     let rows: unknown[][];
     await pg.exec('begin');
     try {
-        rows = await pg.query(c.sql, c.args ?? []);
+        rows = await pg.run(c.sql, c.args ?? []);
     } catch {
         // An error of the data's, not of the statement's types: nothing to hold against.
         return undefined;

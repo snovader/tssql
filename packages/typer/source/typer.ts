@@ -4,12 +4,8 @@ import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { loadModule, parseSync } from 'libpg-query';
 import { GiveUp, SqlError } from './ast.ts';
-import {
-    NoArrayType,
-    StaticCatalog,
-    type TypeKind,
-    type Warning
-} from './catalog.ts';
+import { NoArrayType, StaticCatalog, type Warning } from './catalog.ts';
+import { sqlTypeKind } from './database-catalog.ts';
 import { applySql } from './ddl.ts';
 import { displayType, Inferrer, type Cardinality } from './infer.ts';
 import { isJsonType, type JsonShape } from './json.ts';
@@ -308,16 +304,6 @@ export async function typeStatement(
     return schema.type(sql);
 }
 
-const kinds: Record<TypeKind, SqlType['kind']> = {
-    b: 'base',
-    c: 'composite',
-    d: 'domain',
-    e: 'enum',
-    p: 'pseudo',
-    r: 'range',
-    m: 'multirange'
-};
-
 function toSqlType(cat: StaticCatalog, oid: number, depth: number): SqlType {
     const t = cat.type(oid);
     if (t == null || depth > 8) {
@@ -332,7 +318,7 @@ function toSqlType(cat: StaticCatalog, oid: number, depth: number): SqlType {
     const out: SqlType = {
         name: t.name,
         schema: t.schema,
-        kind: isArray ? 'array' : kinds[t.kind],
+        kind: isArray ? 'array' : sqlTypeKind(t.kind),
         category: t.category
     };
     if (isArray) {
