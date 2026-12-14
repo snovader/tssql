@@ -1233,10 +1233,7 @@ function checkForeignKey(
     if (target == null) {
         return;
     }
-    const self =
-        target.relname === rel.name &&
-        (target.schemaname == null || target.schemaname === rel.schema);
-    const to = self ? rel : findRelation(cat, target);
+    const to = referencedTable(cat, rel, target);
     if (refColumns.length === 0) {
         const primary = to.keys.find(k => k.primary);
         if (primary == null) {
@@ -1275,6 +1272,34 @@ function checkForeignKey(
                 : `there is no unique constraint matching given keys for referenced table "${to.name}"`
         );
     }
+}
+
+/**
+ * The table a foreign key references. Postgres finds it by the search path once the table that
+ * the key is on exists, so an unqualified name finds that table only where no schema before its
+ * own has a table of the name. CREATE TABLE checks its foreign keys before the catalog has it.
+ */
+function referencedTable(
+    cat: StaticCatalog,
+    rel: Relation,
+    target: Body<'RangeVar'>
+): Relation {
+    if (target.relname === rel.name) {
+        const schemas =
+            target.schemaname == null
+                ? ['pg_temp', ...cat.searchPath]
+                : [target.schemaname];
+        for (const schema of schemas) {
+            if (schema === rel.schema) {
+                return rel;
+            }
+            const found = cat.relations.get(`${schema}.${rel.name}`);
+            if (found != null) {
+                return found;
+            }
+        }
+    }
+    return findRelation(cat, target);
 }
 
 function addColumnKeys(rel: Relation, def: ColumnDefinition): void {
@@ -1633,9 +1658,17 @@ function alterRelation(
     cmds: Array<Body<'AlterTableCmd'>>,
     recurse: boolean
 ): void {
+    // Postgres adds foreign keys after the statement's other changes (AT_PASS_ADD_OTHERCONSTR),
+    // so a key or a column that a later subcommand adds may be what one references. With one
+    // subcommand there's nothing to wait for, and no snapshot to undo the change.
+    const foreignKeys: Array<() => void> | undefined =
+        cmds.length > 1 ? [] : undefined;
     try {
         for (const cmd of cmds) {
-            alterCommand(cat, rel, cmd, recurse);
+            alterCommand(cat, rel, cmd, recurse, foreignKeys);
+        }
+        for (const check of foreignKeys ?? []) {
+            check();
         }
     } finally {
         nameNotNulls(rel);
@@ -1850,8 +1883,16 @@ function alterCommand(
     cat: StaticCatalog,
     rel: Relation,
     c: Body<'AlterTableCmd'>,
-    recurse: boolean
+    recurse: boolean,
+    foreignKeys?: Array<() => void>
 ): void {
+    const checkForeignKeyLater = (check: () => void): void => {
+        if (foreignKeys == null) {
+            check();
+        } else {
+            foreignKeys.push(check);
+        }
+    };
     const col = (): Column => {
         const found = rel.columns.find(x => x.name === c.name);
         if (found == null) {
@@ -1875,12 +1916,10 @@ function alterCommand(
             const definition = columnDef(cat, def);
             rel.columns.push(definition.column);
             try {
-                if (definition.fk != null) {
-                    checkForeignKey(
-                        cat,
-                        rel,
-                        definition.fk.target,
-                        definition.fk.refColumns
+                const { fk } = definition;
+                if (fk != null) {
+                    checkForeignKeyLater(() =>
+                        checkForeignKey(cat, rel, fk.target, fk.refColumns)
                     );
                 }
                 checkExpressions(cat, rel, definition.checks);
@@ -1957,7 +1996,9 @@ function alterCommand(
         case 'AT_AddConstraint': {
             const con = get(c.def, 'Constraint') ?? {};
             if (con.contype === 'CONSTR_FOREIGN') {
-                checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs));
+                checkForeignKeyLater(() =>
+                    checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs))
+                );
             }
             if (rel.partition && isDeferrableKey(con)) {
                 deferParentsKeys(cat, rel, con);
