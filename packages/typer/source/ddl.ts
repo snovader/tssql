@@ -985,6 +985,8 @@ function columnDef(
     const checks: Node[] = [];
     // DEFERRABLE and INITIALLY DEFERRED come as constraints of their own, after the one they
     // qualify. INITIALLY DEFERRED alone makes it deferrable too, as transformConstraintAttrs does.
+    // NOT DEFERRABLE and INITIALLY IMMEDIATE change nothing, and the next attribute still
+    // qualifies the same constraint: `unique initially immediate deferrable` is deferrable.
     let last: ColumnKey | undefined;
     for (const c of d.constraints ?? []) {
         const con = get(c, 'Constraint');
@@ -995,6 +997,12 @@ function columnDef(
             if (last != null) {
                 last.deferrable = true;
             }
+            continue;
+        }
+        if (
+            con?.contype === 'CONSTR_ATTR_NOT_DEFERRABLE' ||
+            con?.contype === 'CONSTR_ATTR_IMMEDIATE'
+        ) {
             continue;
         }
         last = undefined;

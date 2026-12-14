@@ -55,6 +55,18 @@ export const cases: Case[] = [
         [1],
         "set constraints all deferred; insert into nodes values (1, null, 'again')"
     ),
+    // A column's attributes with INITIALLY IMMEDIATE before DEFERRABLE
+    run(
+        'select * from ordered where id = $1',
+        [3],
+        "set constraints all deferred; insert into ordered values (3, 'c', 'v'), (3, 'd', 'w')"
+    ),
+    run(
+        'select * from ordered where code = $1',
+        ['c'],
+        "set constraints all deferred; insert into ordered values (3, 'c', 'v'), (4, 'c', 'w')"
+    ),
+    run('select * from ordered where tag = $1', ['t']),
     // Table constraints, deferrable or not
     run(
         'select * from pairs where a = $1 and b = $2',

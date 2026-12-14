@@ -16,6 +16,14 @@ create table nodes (
     name text not null
 );
 
+-- A column's attributes in the other order: INITIALLY IMMEDIATE first keeps what follows it on
+-- the same key.
+create table ordered (
+    id int primary key initially immediate deferrable,
+    code text unique initially immediate deferrable,
+    tag text unique not deferrable initially immediate
+);
+
 -- Table constraints.
 create table pairs (
     a int not null,
