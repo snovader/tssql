@@ -175,11 +175,17 @@ export class DatabaseCatalog {
     /**
      * Loads the types and everything they refer to: elements, domains' bases, ranges' subtypes
      * and enums' labels. `sqlType()` and `baseType()` answer for them afterwards.
+     *
+     * The types are published together, once everything they refer to is read. Two statements
+     * are typed at once where two files are, and one that found an array without its element
+     * would get a type that is cut short, which `sqlType()` would keep.
      */
     async loadTypes(oids: Iterable<number>): Promise<void> {
-        let wanted = [...new Set(oids)].filter(
-            oid => oid !== 0 && !this.#types.has(oid)
-        );
+        const loaded = new Map<number, TypeRow | undefined>();
+        const missing = (oid: number): boolean =>
+            oid !== 0 && !this.#types.has(oid) && !loaded.has(oid);
+
+        let wanted = [...new Set(oids)].filter(missing);
         while (wanted.length > 0) {
             const rows = (await this.#query(
                 `select t.oid::int as oid, t.typname::text as name, n.nspname::text as schema,
@@ -198,21 +204,27 @@ export class DatabaseCatalog {
             );
 
             for (const row of rows) {
-                this.#types.set(row.oid, {
+                loaded.set(row.oid, {
                     ...row,
                     labels: labels.get(row.oid) ?? []
                 });
             }
             // An OID that the catalog doesn't have would be asked for again with each statement
             for (const oid of wanted) {
-                if (!this.#types.has(oid)) {
-                    this.#types.set(oid, undefined);
+                if (!loaded.has(oid)) {
+                    loaded.set(oid, undefined);
                 }
             }
 
             wanted = [
                 ...new Set(rows.flatMap(r => [r.elem, r.base, r.subtype]))
-            ].filter(oid => oid !== 0 && !this.#types.has(oid));
+            ].filter(missing);
+        }
+
+        // No await from here: a type and what it refers to appear in the same step. One that
+        // another call published meanwhile is the same row.
+        for (const [oid, row] of loaded) {
+            this.#types.set(oid, row);
         }
     }
 

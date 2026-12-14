@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
 import { DescribedTyper, type Describer, type Description } from '../source/describer.ts';
 import { PgliteDescriber } from '../source/pglite.ts';
-import { Schema, type SqlType } from '../source/typer.ts';
+import { Schema, type SqlType, type Typing } from '../source/typer.ts';
 import { typed } from './helpers.ts';
 
 // A column of each kind of type that pg_type has, and of types under types
@@ -71,6 +71,44 @@ describe('a type read from the database', () => {
             'elated',
             'happy'
         ]);
+    });
+
+    // Types two statements over the same types, the second while the first waits for the answer
+    // to one of its queries, by that query's number
+    async function typeDuringQuery(held: number): Promise<Typing[]> {
+        let asked = 0;
+        let second: Promise<Typing> | undefined;
+        const holding: Describer = {
+            describe: sql => pg.describe(sql),
+            query: async (text, values) => {
+                const mine = ++asked;
+                const rows = await pg.query(text, values);
+                if (mine === held) {
+                    second = typer.type('select ms, d, ss from kinds limit 1');
+                    await second;
+                }
+                return rows;
+            }
+        };
+        const typer = new DescribedTyper(holding);
+
+        const first = await typer.type('select ms, d, ss from kinds');
+        // The first statement has fewer queries than this: nothing was held
+        second ??= typer.type('select ms, d, ss from kinds limit 1');
+        return [first, await second];
+    }
+
+    // Two files of a project are typed at once, so a statement may ask for a type while another
+    // is still reading it. Each of the first statement's queries in turn is held, so that every
+    // point the first can be at is tried.
+    it('is whole for a statement typed while another reads the same type', async () => {
+        const own = typed(schema.type('select ms, d, ss from kinds')).columns.map(c => c.type);
+
+        for (let held = 1; held <= 12; held++) {
+            for (const answer of await typeDuringQuery(held)) {
+                expect(typed(answer).columns.map(c => c.type)).toEqual(own);
+            }
+        }
     });
 
     it('is a pseudo-type named for its OID where the catalog has no such type', async () => {
