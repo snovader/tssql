@@ -725,6 +725,59 @@ export const scenarios: Scenario[] = [
         ]
     },
     {
+        name: 'an unqualified foreign key to a table of the same name finds the search path first',
+        ddl: `
+            create schema a;
+            create schema b;
+            set search_path = a, b;
+            create table a.t (id int unique);
+            create table b.t (id int primary key deferrable, p int references t (id));
+            create table b.u (id int unique);
+            create table a.u (id int primary key, p int references b.u (id));`
+    },
+    {
+        name: 'a foreign key to a deferrable key of a table of the same name earlier on the path is refused',
+        ddl: `
+            create schema a;
+            create schema b;
+            set search_path = a, b;
+            create table a.t (id int unique deferrable);
+            create table b.t (id int primary key, p int references t (id));`
+    },
+    {
+        name: 'a foreign key may reference a key added later in the same ALTER TABLE',
+        ddl: `
+            create table t (a int unique deferrable, b int, x int);
+            alter table t add foreign key (x) references t (a), add constraint t_a unique (a);
+            alter table t add column y int references t (c), add column c int unique;
+            alter table t add foreign key (x) references t (b), add primary key (b);`
+    },
+    {
+        name: 'a foreign key to a deferrable key added in the same ALTER TABLE is refused',
+        ddl: `
+            create table t (a int, x int);
+            alter table t add foreign key (x) references t (a), add constraint t_a unique (a) deferrable;`
+    },
+    {
+        name: 'an ALTER TABLE drops before it adds or sets, whatever the order written',
+        ddl: `
+            create table t (a int, b int, c int not null, unique (a));
+            alter table t add unique (a), drop constraint t_a_key;
+            alter table t add column b text, drop column b;
+            alter table t alter c set not null, alter c drop not null;
+            alter table t drop constraint t_a_key;`,
+        statements: [
+            'insert into t (a, c) values (1, 1) on conflict (a) do nothing',
+            'insert into t (a, c) values (1, 1) on conflict on constraint t_a_key do nothing'
+        ]
+    },
+    {
+        name: 'a column added and dropped in one ALTER TABLE is refused',
+        ddl: `
+            create table t (a int);
+            alter table t add column b int, drop column b;`
+    },
+    {
         name: 'altering a missing table is refused, unless if exists',
         ddl: `
             alter table if exists nope add column a int;
