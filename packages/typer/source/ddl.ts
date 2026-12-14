@@ -419,6 +419,9 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         const notNull = (d.constraints ?? []).some(
             c => get(c, 'Constraint')?.contype === 'CONSTR_NOTNULL'
         );
+        for (const c of d.constraints ?? []) {
+            domainConstraintName(cat, schema, name, get(c, 'Constraint'));
+        }
         newTypeName(cat, schema, name);
         const category = cat.type(cat.baseType(base))?.category ?? 'U';
         cat.addType({
@@ -1043,6 +1046,34 @@ function define(cat: StaticCatalog, d: Body<'DefineStmt'>): void {
     }
 }
 
+/**
+ * Keeps the name of a domain's CHECK or NOT NULL constraint, which the catalog doesn't follow:
+ * a constraint of a table in the schema may not take it. One that its statement doesn't name
+ * is named after the domain, `d_check` or `d_not_null`, with a number where that is taken.
+ */
+function domainConstraintName(
+    cat: StaticCatalog,
+    schema: string,
+    domain: string,
+    c: Body<'Constraint'> | undefined
+): void {
+    const label =
+        c?.contype === 'CONSTR_CHECK'
+            ? 'check'
+            : c?.contype === 'CONSTR_NOTNULL'
+              ? 'not_null'
+              : undefined;
+    if (label == null) {
+        return;
+    }
+    const others = othersOf(cat, schema);
+    if (c?.conname == null) {
+        addOtherStem(others, { table: domain, label });
+    } else {
+        others.names.add(c.conname);
+    }
+}
+
 /** ALTER DOMAIN: what changes whether a value of the domain can be NULL. */
 function alterDomain(cat: StaticCatalog, a: Body<'AlterDomainStmt'>): void {
     const names = strs(a.typeName);
@@ -1055,6 +1086,9 @@ function alterDomain(cat: StaticCatalog, a: Body<'AlterDomainStmt'>): void {
         throw new SqlError(`type "${names.join('.')}" does not exist`);
     }
     const constraint = get(a.def, 'Constraint');
+    if (a.subtype === 'C') {
+        domainConstraintName(cat, t.schema, t.name, constraint);
+    }
     if (a.subtype === 'N') {
         // DROP NOT NULL; 'O' is SET NOT NULL.
         t.notNull = false;
@@ -1312,6 +1346,9 @@ function columnDef(
                     notNullName = given(cat, con.conname);
                 }
                 ownNotNull(column, notNullName);
+                if (con.is_no_inherit) {
+                    column.notNullNoInherit = true;
+                }
                 break;
             case 'CONSTR_NULL':
                 column.notNull = false;
@@ -1429,13 +1466,39 @@ function checkExpressions(
 function nameNotNulls(cat: StaticCatalog, rel: Relation): void {
     for (const c of rel.columns) {
         if (!c.notNull) {
-            delete c.notNullName;
-            delete c.notNullUnsure;
-            delete c.notNullInherited;
+            forgetNotNull(c);
         } else if (c.notNullName == null) {
             Object.assign(c, defaultNotNullName(cat, rel, c.name));
         }
     }
+}
+
+/** A column that has no NOT NULL constraint any more: what the catalog kept of it. */
+function forgetNotNull(column: Column): void {
+    delete column.notNullName;
+    delete column.notNullUnsure;
+    delete column.notNullInherited;
+    delete column.notNullNoInherit;
+}
+
+/** Whether the column has a NOT NULL constraint that the table's children take. */
+const passesNotNull = (column: Column | undefined): boolean =>
+    column?.notNull === true && !column.notNullNoInherit;
+
+/** The tables that `child` inherits from, or is a partition of. */
+function parentsOf(cat: StaticCatalog, child: Relation): Relation[] {
+    return [...cat.relations.values()].filter(r => r.children?.includes(child));
+}
+
+/** Whether a parent of `child` has a NOT NULL constraint on the column that `child` takes. */
+function inheritsNotNull(
+    cat: StaticCatalog,
+    child: Relation,
+    column: string
+): boolean {
+    return parentsOf(cat, child).some(p =>
+        passesNotNull(p.columns.find(c => c.name === column))
+    );
 }
 
 /**
@@ -1446,10 +1509,30 @@ function ownNotNull(column: Column, name: string | undefined): void {
     column.notNull = true;
     delete column.notNullUnsure;
     delete column.notNullInherited;
+    delete column.notNullNoInherit;
     if (name == null) {
         delete column.notNullName;
     } else {
         column.notNullName = name;
+    }
+}
+
+/**
+ * The columns that a CREATE TABLE's PRIMARY KEY, or its table-level NOT NULL, names. Where one
+ * has a parent's NOT NULL constraint alone, the constraint is the table's own from here on,
+ * under the name given or one that Postgres chooses for the table, as a column's NOT NULL makes
+ * it. A UNIQUE constraint doesn't, nor a primary key that ALTER TABLE adds.
+ */
+function declareNotNulls(
+    rel: Relation,
+    columns: string[],
+    name: string | undefined
+): void {
+    for (const n of columns) {
+        const column = rel.columns.find(c => c.name === n);
+        if (column?.notNull === true && column.notNullInherited) {
+            ownNotNull(column, name);
+        }
     }
 }
 
@@ -1474,10 +1557,12 @@ function mayNameNotNull(column: Column, name: string): boolean {
     return (
         column.notNull &&
         column.notNullName != null &&
-        mayBeNamed(
-            { name: column.notNullName, unsure: column.notNullUnsure },
-            name
-        )
+        // One that is unsure of its name may have been renamed since, all the same.
+        (column.notNullName === name ||
+            mayBeNamed(
+                { name: column.notNullName, unsure: column.notNullUnsure },
+                name
+            ))
     );
 }
 
@@ -1914,12 +1999,16 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         for (const c of p.columns) {
             const merged = rel.columns.find(x => x.name === c.name);
             if (merged == null) {
-                const column = { ...c, inherited: true };
-                if (c.notNull) {
+                const column: Column = { ...c, inherited: true };
+                if (passesNotNull(c)) {
                     inheritNotNull(column, c);
+                } else if (c.notNull && !c.derivedNotNull) {
+                    // NOT NULL NO INHERIT is the parent's alone.
+                    column.notNull = false;
+                    forgetNotNull(column);
                 }
                 rel.columns.push(column);
-            } else if (!merged.notNull && c.notNull) {
+            } else if (!merged.notNull && passesNotNull(c)) {
                 // The first parent with a NOT NULL constraint names the child's.
                 inheritNotNull(merged, c);
             }
@@ -1974,6 +2063,9 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
                 delete existing.inherited;
                 if (def.column.notNull) {
                     ownNotNull(existing, def.column.notNullName);
+                    if (def.column.notNullNoInherit) {
+                        existing.notNullNoInherit = true;
+                    }
                 }
             }
             addColumnConstraints(cat, rel, def);
@@ -1990,6 +2082,13 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             ) {
                 keys.push(keyConstraint(c));
             } else {
+                if (c.contype === 'CONSTR_NOTNULL') {
+                    declareNotNulls(
+                        rel,
+                        strs(c.keys),
+                        c.conname == null ? undefined : given(cat, c.conname)
+                    );
+                }
                 tableConstraint(cat, rel, c);
             }
             if (c.contype === 'CONSTR_CHECK' && c.raw_expr != null) {
@@ -2041,6 +2140,11 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             }
         } else {
             throw new GiveUp(`table element ${kindOf(elt)}`);
+        }
+    }
+    for (const k of keys) {
+        if (k.primary) {
+            declareNotNulls(rel, k.columns, undefined);
         }
     }
     for (const k of mergeKeyConstraints(keys)) {
@@ -2187,6 +2291,9 @@ function tableConstraint(
                     if (c.conname != null) {
                         col.notNullName = given(cat, c.conname);
                     }
+                    if (c.is_no_inherit) {
+                        col.notNullNoInherit = true;
+                    }
                 }
             }
             break;
@@ -2277,7 +2384,9 @@ function alterRelation(
                 ? child.columns.find(x => x.name === c.name)?.inherited === true
                 : inheritedAlters.has(c.subtype ?? '') ||
                   (c.subtype === 'AT_AddConstraint' &&
-                      get(c.def, 'Constraint')?.contype === 'CONSTR_NOTNULL')
+                      get(c.def, 'Constraint')?.contype === 'CONSTR_NOTNULL' &&
+                      // NOT NULL NO INHERIT is the parent's alone.
+                      !get(c.def, 'Constraint')?.is_no_inherit)
         );
         // The columns the child gets from this ALTER are there for the parent's alone.
         const added = new Set(
@@ -2314,7 +2423,12 @@ function inheritNewNotNulls(
 ): void {
     for (const x of child.columns) {
         const from = parent.columns.find(c => c.name === x.name);
-        if (x.notNull && !before.has(x.name) && from?.notNull) {
+        if (
+            from != null &&
+            x.notNull &&
+            !before.has(x.name) &&
+            passesNotNull(from)
+        ) {
             inheritNotNull(x, from);
         }
     }
@@ -2383,8 +2497,7 @@ function alterComposite(
  * A parent's NOT NULL constraint on `column` dropped: the children's that are the parent's alone
  * go with it, and theirs in turn. Those that a child declares too stay, as do all with ONLY,
  * which become the children's own, and a column of a child's primary key stays NOT NULL. A child
- * with two parents keeps the constraint while the other has it, which the catalog doesn't count:
- * it drops it with either.
+ * with another parent that has the constraint keeps it, as that parent's.
  */
 function dropInheritedNotNull(
     cat: StaticCatalog,
@@ -2401,7 +2514,14 @@ function dropInheritedNotNull(
             !recurse ||
             child.keys.some(k => k.primary && k.columns.includes(column))
         ) {
-            delete x.notNullInherited;
+            // The child's own from here on, but where another parent still gives it.
+            if (!inheritsNotNull(cat, child, column)) {
+                delete x.notNullInherited;
+            }
+            continue;
+        }
+        if (inheritsNotNull(cat, child, column)) {
+            // Another parent still gives it: Postgres keeps a child's while a parent has one.
             continue;
         }
         dropNotNull(cat, child, x);
@@ -2415,9 +2535,7 @@ function dropNotNull(cat: StaticCatalog, rel: Relation, x: Column): void {
         throw new SqlError(`column "${x.name}" is in a primary key`);
     }
     x.notNull = false;
-    delete x.notNullName;
-    delete x.notNullUnsure;
-    delete x.notNullInherited;
+    forgetNotNull(x);
     // Views and generated columns over it may be NULL now; they are not re-derived.
     const key = `${rel.schema}.${rel.name}`;
     for (const v of cat.relations.values()) {
@@ -2520,8 +2638,7 @@ const ignoredAlters = new Set([
     'AT_SetRelOptions',
     'AT_ResetRelOptions',
     'AT_SetLogged',
-    'AT_SetUnLogged',
-    'AT_AlterConstraint'
+    'AT_SetUnLogged'
 ]);
 
 function alterCommand(
@@ -2649,6 +2766,28 @@ function alterCommand(
             }
             return;
         }
+        case 'AT_AlterConstraint': {
+            // NO INHERIT makes a NOT NULL constraint the table's alone: a child made after has
+            // none of it. INHERIT gives it to the children, which the catalog leaves nullable.
+            // Nothing else that the statement changes changes a type.
+            const alter = get(c.def, 'ATAlterConstraint');
+            const name = alter?.conname ?? '';
+            if (alter?.alterInheritability !== true) {
+                return;
+            }
+            for (const x of rel.columns) {
+                if (alter.noinherit && mayNameNotNull(x, name)) {
+                    x.notNullNoInherit = true;
+                } else if (
+                    !alter.noinherit &&
+                    x.notNullUnsure == null &&
+                    x.notNullName === name
+                ) {
+                    delete x.notNullNoInherit;
+                }
+            }
+            return;
+        }
         case 'AT_DropConstraint': {
             dropKeys(rel, k => mayBeNamed(k, c.name ?? ''));
             rel.foreignKeys = rel.foreignKeys.filter(k => k.name !== c.name);
@@ -2672,7 +2811,7 @@ function alterCommand(
                 x.inherited = true;
                 if (
                     x.notNull &&
-                    rel.columns.some(c => c.name === x.name && c.notNull)
+                    passesNotNull(rel.columns.find(c => c.name === x.name))
                 ) {
                     x.notNullInherited = true;
                 }
@@ -2697,7 +2836,7 @@ function alterCommand(
         }
         case 'AT_DetachPartition': {
             const child = findRelation(cat, get(c.def, 'PartitionCmd')?.name);
-            disown(rel, child);
+            disown(cat, rel, child);
             delete child.partition;
             removeClonedTriggers(child);
             return;
@@ -2738,7 +2877,7 @@ function alterCommand(
             adopt(findRelation(cat, get(c.def, 'RangeVar')), rel);
             return;
         case 'AT_DropInherit':
-            disown(findRelation(cat, get(c.def, 'RangeVar')), rel);
+            disown(cat, findRelation(cat, get(c.def, 'RangeVar')), rel);
             return;
         default:
             if (!ignoredAlters.has(c.subtype ?? '')) {
@@ -2791,7 +2930,7 @@ function adopt(parent: Relation, child: Relation): void {
 }
 
 /** A table that no longer inherits from another, or is no longer its partition. */
-function disown(parent: Relation, child: Relation): void {
+function disown(cat: StaticCatalog, parent: Relation, child: Relation): void {
     if (!parent.children?.includes(child)) {
         throw new SqlError(
             child.partition
@@ -2800,16 +2939,22 @@ function disown(parent: Relation, child: Relation): void {
         );
     }
     parent.children = parent.children.filter(c => c !== child);
-    // What it inherited is its own now.
+    // What it inherited is its own now, but what another parent still gives it.
+    const parents = parentsOf(cat, child);
     for (const x of child.columns) {
-        delete x.inherited;
-        delete x.notNullInherited;
+        const others = parents.map(p => p.columns.find(c => c.name === x.name));
+        if (!others.some(c => c != null)) {
+            delete x.inherited;
+        }
+        if (!others.some(passesNotNull)) {
+            delete x.notNullInherited;
+        }
     }
 }
 
 /**
  * RENAME CONSTRAINT of a NOT NULL constraint, which renames the children's of the same name with
- * it, and theirs in turn, unless ONLY. Whether one was renamed.
+ * it, and theirs in turn, unless ONLY. Whether one that is sure of its name was renamed.
  */
 function renameNotNull(
     cat: StaticCatalog,
@@ -2818,18 +2963,24 @@ function renameNotNull(
     newname: string,
     recurse: boolean
 ): boolean {
-    const x = rel.columns.find(c => mayNameNotNull(c, name));
-    if (x == null) {
-        return false;
+    const sure = rel.columns.find(
+        c => c.notNull && c.notNullUnsure == null && c.notNullName === name
+    );
+    const named =
+        sure == null
+            ? rel.columns.filter(c => mayNameNotNull(c, name))
+            : [sure];
+    // One that only may have the name stays unsure of it: the statement may rename another
+    // constraint, and it has the new name, or one of those it could have before.
+    for (const x of named) {
+        x.notNullName = given(cat, newname);
     }
-    x.notNullName = given(cat, newname);
-    delete x.notNullUnsure;
     if (recurse) {
         for (const child of rel.children ?? []) {
             renameNotNull(cat, child, name, newname, true);
         }
     }
-    return true;
+    return sure != null;
 }
 
 function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
@@ -2977,6 +3128,14 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 get(b.object, 'TypeName')?.names;
             const { schema, name } = namesOf(cat, list);
             cat.renameType(schema, name, newname);
+            return;
+        }
+        case 'OBJECT_DOMCONSTRAINT': {
+            // A domain's constraint, which the catalog doesn't follow, has the new name.
+            const oid = cat.lookupType(strs(get(b.object, 'List')?.items));
+            const domain = oid == null ? undefined : cat.type(oid);
+            const schema = domain?.schema ?? cat.creationSchema;
+            othersOf(cat, schema).names.add(newname);
             return;
         }
         case 'OBJECT_TRIGGER':

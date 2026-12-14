@@ -159,6 +159,8 @@ export interface Column {
      * declares itself as well stays.
      */
     notNullInherited?: boolean;
+    /** NOT NULL NO INHERIT: the constraint is the table's alone, and no child takes it. */
+    notNullNoInherit?: boolean;
     /**
      * The column is there only for a parent's: dropped from the parent, it is dropped here. One
      * the table also declares itself stays.

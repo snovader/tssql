@@ -18,7 +18,7 @@ typer refuses or gives up on.
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 148 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 153 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
@@ -40,7 +40,7 @@ and the counts.
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
 | Statements    | 1,834                   | 1,768       | 1           | 30           | 0          | 26      | 9               | 0 of 617 run     |
-| DDL scenarios | 148 scripts, 625 checks | 126 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| DDL scenarios | 153 scripts, 650 checks | 131 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -387,40 +387,34 @@ the versions is read as Postgres 19 has it.
   COLUMN leaves as they were. Postgres copies a table's indexes in the order
   they were made, so where the table has an index that makes no key, a copied
   unique index is unsure of its name. The catalog keeps the names of sequences,
-  of indexes that make no key, and of CHECK and EXCLUDE constraints, though it
-  doesn't follow them. Where one of those may have a key's name, Postgres may
-  have numbered it, and the catalog can't tell. A DROP that may name that key
-  drops it, a RENAME lets it go with a warning, and ON CONFLICT ON CONSTRAINT by
-  any of its names gives up. A key can still be numbered differently for a name
-  that the catalog never sees: a domain's constraint, an identity column's
-  sequence named in its options, or an index that `ALTER TABLE ... SET SCHEMA`
-  moves into the schema.
+  of indexes that make no key, of CHECK and EXCLUDE constraints, and of domains'
+  constraints, though it doesn't follow them. Where one of those may have a
+  key's name, Postgres may have numbered it, and the catalog can't tell. A DROP
+  that may name that key drops it, a RENAME lets it go with a warning, and ON
+  CONFLICT ON CONSTRAINT by any of its names gives up. A key can still be
+  numbered differently for a name that the catalog never sees: an identity
+  column's sequence named in its options, or an index that
+  `ALTER TABLE ... SET SCHEMA` moves into the schema.
 - **The names of NOT NULL constraints** are Postgres' too, since DROP CONSTRAINT
   finds one by its name, and a column whose constraint Postgres dropped would
   stay NOT NULL here. One that its statement doesn't name takes the table's
   name, the column's and `not_null`, cut to 63 bytes, and numbered
   (`t_a_not_null1`) where a constraint of the schema has the name. Where a name
   that the catalog keeps may be a constraint's, the NOT NULL constraint is
-  unsure of its name, and a DROP that may name it drops it. LIKE copies a
-  table's NOT NULL constraints under their names, whatever its options. A child
-  of INHERITS or PARTITION OF has its parents' under theirs, but for those it
-  declares itself, and an attached partition keeps its own. Dropping a parent's
+  unsure of its name. A DROP that may name it drops it, and it stays unsure
+  after a RENAME that may name it. LIKE copies a table's NOT NULL constraints
+  under their names, whatever its options. A child of INHERITS or PARTITION OF
+  has its parents' under theirs, but for those it declares itself, with a
+  column's NOT NULL, a table's, or a PRIMARY KEY, and an attached partition
+  keeps its own. `NOT NULL NO INHERIT` is the table's alone. Dropping a parent's
   NOT NULL constraint drops the children's that are the parent's alone, and
   renaming it renames theirs. A child of two parents keeps the constraint while
-  either parent has it, but the catalog drops it with either, and calls the
-  column nullable. A column still stays NOT NULL here, though Postgres made it
-  nullable, where:
-  - a domain's constraint has the default name, so that Postgres numbered the
-    NOT NULL constraint, and a DROP names it by the number;
-  - a RENAME CONSTRAINT that names another constraint of the table may name a
-    NOT NULL constraint that is unsure of its name: the catalog renames it;
-  - a child of two parents leaves one with NO INHERIT, or one parent's
-    constraint is dropped with ONLY, and the other parent's is dropped after;
-  - a child declares a parent's NOT NULL column its `PRIMARY KEY (...)` as a
-    table constraint: the catalog keeps the parent's name for the constraint,
-    where Postgres gives the child's;
-  - a parent's constraint is `NOT NULL NO INHERIT`: the catalog gives it to the
-    children.
+  either parent has it. Where the catalog can't tell, it calls a column nullable
+  that Postgres keeps NOT NULL:
+  - `ALTER COLUMN ... DROP NOT NULL` on one of two parents drops the child's
+    here, whatever the other parent has;
+  - `ALTER CONSTRAINT ... INHERIT` gives the children the constraint in
+    Postgres, and none here.
 - **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
   hold NULLs, though Postgres marks it NOT NULL.
