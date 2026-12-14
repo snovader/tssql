@@ -28,3 +28,4 @@ insert into places_copy values (1);
 insert into replaced values (1);
 insert into deferred_using values (1);
 insert into shown values (1);
+insert into undone values (1, 1);
