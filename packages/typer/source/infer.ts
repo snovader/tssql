@@ -57,6 +57,7 @@ import {
     type JsonShape
 } from './json.ts';
 import { literalError } from './literal.ts';
+import { mayBeNamed } from './names.ts';
 import {
     canCast,
     canCoerce,
@@ -3850,14 +3851,8 @@ export class Inferrer {
         if (b.onConflictClause) {
             const oc = b.onConflictClause;
             const named = oc.infer?.conname;
-            if (
-                named != null &&
-                named !== '' &&
-                !rel.keys.some(k => k.name === named && !k.index)
-            ) {
-                throw new SqlError(
-                    `constraint "${named}" for table "${rel.name}" does not exist`
-                );
+            if (named != null && named !== '') {
+                this.#conflictConstraint(rel, named);
             }
             if (oc.action === 'ONCONFLICT_UPDATE' && oc.infer == null) {
                 throw new SqlError(
@@ -4242,6 +4237,25 @@ export class Inferrer {
             return 'zero-or-one';
         }
         return limitOne ? 'zero-or-one' : 'many';
+    }
+
+    /**
+     * ON CONFLICT ON CONSTRAINT names a PRIMARY KEY or UNIQUE constraint of the table. Where a
+     * key is unsure of its name, the catalog can't tell whether the statement names it.
+     */
+    #conflictConstraint(rel: Relation, name: string): void {
+        const keys = rel.keys.filter(k => !k.index && mayBeNamed(k, name));
+        if (keys.some(k => k.unsure == null)) {
+            return;
+        }
+        if (keys.length > 0) {
+            throw new GiveUp(
+                `ON CONFLICT ON CONSTRAINT ${name}: the typer can't tell whether that is the name Postgres gave ${rel.name}'s key on (${keys[0]?.columns.join(', ')})`
+            );
+        }
+        throw new SqlError(
+            `constraint "${name}" for table "${rel.name}" does not exist`
+        );
     }
 
     #keyPinned(

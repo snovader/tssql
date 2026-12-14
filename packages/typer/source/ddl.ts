@@ -6,6 +6,16 @@
 // the catalog as it stands at that point: that is Postgres' own semantics (a view's `*` is
 // expanded at CREATE VIEW, later ALTER TABLE ADD COLUMN does not reach it), and because Postgres
 // refuses a view over something that does not exist yet, statement order is dependency order.
+//
+// A key that its statement doesn't name takes the name Postgres gives it (names.ts), since DROP
+// CONSTRAINT, DROP INDEX, RENAME and ON CONFLICT ON CONSTRAINT find a key by its name, and a key
+// that Postgres dropped would go on pinning rows here. Postgres numbers a name that a relation
+// of the schema, or for a constraint any constraint of it, already has. The catalog knows the
+// names of the relations, keys, foreign keys and NOT NULL constraints that it follows, and keeps
+// those of sequences, other indexes, and CHECK and EXCLUDE constraints. Where one of those may
+// have a key's name, the key is unsure of its name: a DROP that may name it drops it, a RENAME
+// lets it go, and ON CONFLICT ON CONSTRAINT gives up. What the catalog never sees can still
+// number a name differently, as the README's known gaps say.
 import { parseSync } from 'libpg-query';
 import {
     get,
@@ -27,6 +37,16 @@ import {
     type WriteEvent
 } from './catalog.ts';
 import { displayType, resolveTypeName, Inferrer } from './infer.ts';
+import {
+    addOtherStem,
+    indexStem,
+    mayBeNamed,
+    mayBeOthers,
+    otherNames,
+    stemName,
+    type IndexKind,
+    type OtherNames
+} from './names.ts';
 import {
     cloneTriggers,
     createRule,
@@ -248,7 +268,6 @@ const ignored = new Set([
     'CreatePolicyStmt',
     'AlterPolicyStmt',
     'CreateEventTrigStmt',
-    'CreateSeqStmt',
     'AlterSeqStmt',
     'AlterDefaultPrivilegesStmt',
     'CreateRoleStmt',
@@ -431,8 +450,12 @@ function apply(cat: StaticCatalog, stmt: Node | undefined): void {
         rename(cat, b.RenameStmt);
     } else if ('DropStmt' in b) {
         drop(cat, b.DropStmt);
+    } else if ('CreateSeqStmt' in b) {
+        // Not followed, but a key's name can't be a sequence's.
+        const { schema, name } = qualified(cat, b.CreateSeqStmt.sequence);
+        othersOf(cat, schema).names.add(name);
     } else if ('IndexStmt' in b) {
-        uniqueIndex(cat, b.IndexStmt);
+        createIndex(cat, b.IndexStmt);
     } else if ('ViewStmt' in b) {
         const v = b.ViewStmt;
         const { schema, name } = qualified(cat, v.view);
@@ -694,21 +717,54 @@ function createRange(cat: StaticCatalog, r: Body<'CreateRangeStmt'>): void {
     fn(multirangeName, [cat.arrayOf(range.oid)], multirange.oid, range.oid);
 }
 
-function uniqueIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
-    if (!ix.unique || ix.whereClause != null) {
-        return;
-    }
+/**
+ * CREATE INDEX. A unique index over columns, without a predicate, is a key. The catalog leaves
+ * out the others, but keeps their names, or what it knows of them, which no key's can be.
+ */
+function createIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
     const rel = findRelationIfAny(cat, ix.relation);
-    const cols = (ix.indexParams ?? []).map(p => get(p, 'IndexElem')?.name);
-    if (rel != null && cols.every(c => c != null)) {
+    const columns = columnsOf(ix.indexParams);
+    const include = columnsOf(ix.indexIncludingParams);
+    if (
+        rel != null &&
+        ix.unique &&
+        ix.whereClause == null &&
+        columns != null &&
+        include != null
+    ) {
         const key: Key = {
-            name: ix.idxname ?? `${rel.name}_${cols.join('_')}_idx`,
-            columns: cols,
+            ...(ix.idxname == null
+                ? defaultKeyName(cat, rel, 'index', [...columns, ...include])
+                : { name: given(cat, ix.idxname) }),
+            columns,
+            ...(include.length > 0 && { include }),
             primary: false,
             index: true
         };
         rel.keys.push(withPartitionsDeferrable(rel, key));
+        addToPartitions(cat, rel, key);
+        return;
     }
+    const indexed =
+        columns == null || include == null
+            ? undefined
+            : [...columns, ...include];
+    if (ix.idxname != null) {
+        const schema = rel?.schema ?? qualified(cat, ix.relation).schema;
+        othersOf(cat, schema).names.add(ix.idxname);
+    }
+    if (rel == null) {
+        if (ix.idxname == null) {
+            const { schema, name } = qualified(cat, ix.relation);
+            otherIndex(cat, schema, name, indexed);
+        }
+        return;
+    }
+    rel.otherIndexes = true;
+    if (ix.idxname == null) {
+        otherIndex(cat, rel.schema, rel.name, indexed);
+    }
+    otherIndexOfPartitions(cat, rel, indexed);
 }
 
 /** Whether a transaction may hold rows that break the key: its own, or a partition's. */
@@ -802,6 +858,64 @@ function deferForPartition(cat: StaticCatalog, rel: Relation, key: Key): void {
             }
         }
     }
+}
+
+/**
+ * Keeps the default name of an index of `table` that the catalog leaves out: the stem of its
+ * names, where its columns are known.
+ */
+function otherIndex(
+    cat: StaticCatalog,
+    schema: string,
+    table: string,
+    columns: string[] | undefined
+): void {
+    if (columns == null) {
+        // Postgres names an expression after its function, or `expr`.
+        othersOf(cat, schema).labels.add('idx');
+    } else {
+        addOtherStem(othersOf(cat, schema), indexStem(table, 'index', columns));
+    }
+}
+
+/** An index that the catalog leaves out, which Postgres makes in each partition of `rel` too. */
+function otherIndexOfPartitions(
+    cat: StaticCatalog,
+    rel: Relation,
+    columns: string[] | undefined
+): void {
+    for (const child of rel.children ?? []) {
+        if (child.partition) {
+            child.otherIndexes = true;
+            otherIndex(cat, child.schema, child.name, columns);
+            otherIndexOfPartitions(cat, child, columns);
+        }
+    }
+}
+
+/**
+ * A key added to a partitioned table, which Postgres adds to each partition, and theirs, by a
+ * name of the partition's: but where the partition has a key that it attaches instead.
+ */
+function addToPartitions(cat: StaticCatalog, rel: Relation, key: Key): void {
+    for (const child of rel.children ?? []) {
+        if (!child.partition || child.keys.some(x => attaches(x, key))) {
+            continue;
+        }
+        const copy = copiedKey(cat, child, key);
+        if (copy.primary) {
+            child.keys.unshift(copy);
+        } else {
+            child.keys.push(copy);
+        }
+        addToPartitions(cat, child, key);
+    }
+}
+
+/** An index's columns by name, if each is a column rather than an expression. */
+function columnsOf(elems: Node[] | undefined): string[] | undefined {
+    const names = (elems ?? []).map(p => get(p, 'IndexElem')?.name);
+    return names.every(n => n != null) ? names : undefined;
 }
 
 /** CREATE AGGREGATE and CREATE OPERATOR, as far as a statement's types need them. */
@@ -1040,18 +1154,53 @@ function inferGenerated(cat: StaticCatalog, rel: Relation): void {
     }
 }
 
-/** A column's PRIMARY KEY or UNIQUE constraint. */
-interface ColumnKey {
+/**
+ * A PRIMARY KEY or UNIQUE constraint as its statement declares it, before Postgres names it,
+ * with what transformIndexConstraints compares to merge two of one statement.
+ */
+interface KeyConstraint {
+    /** Its own name, where the statement gives one. */
+    name?: string;
+    columns: string[];
+    include: string[];
+    primary: boolean;
+    /** INITIALLY DEFERRED makes it deferrable too, as transformConstraintAttrs does. */
     deferrable: boolean;
+    initiallyDeferred: boolean;
+    nullsNotDistinct: boolean;
+    withoutOverlaps: boolean;
+    location?: number;
+}
+
+/** A PRIMARY KEY or UNIQUE table constraint. */
+function keyConstraint(c: Body<'Constraint'>): KeyConstraint {
+    return {
+        ...(c.conname != null && { name: c.conname }),
+        columns: strs(c.keys),
+        include: strs(c.including),
+        primary: c.contype === 'CONSTR_PRIMARY',
+        deferrable: c.deferrable === true || c.initdeferred === true,
+        initiallyDeferred: c.initdeferred === true,
+        nullsNotDistinct: c.nulls_not_distinct === true,
+        withoutOverlaps: c.without_overlaps === true,
+        ...(c.location != null && { location: c.location })
+    };
 }
 
 interface ColumnDefinition {
     column: Column;
-    primary?: ColumnKey;
-    unique?: ColumnKey;
-    fk?: { table: string; refColumns: string[]; target?: Body<'RangeVar'> };
+    /** Its PRIMARY KEY and UNIQUE constraints, as they come. */
+    keys: KeyConstraint[];
+    fk?: {
+        name?: string;
+        table: string;
+        refColumns: string[];
+        target?: Body<'RangeVar'>;
+    };
     /** CHECK expressions, to be checked once the table's columns are known. */
     checks: Node[];
+    /** The names its CHECK constraints give themselves, which the catalog doesn't follow. */
+    checkNames: string[];
 }
 
 /**
@@ -1073,27 +1222,43 @@ function columnDef(
         notNull: d.is_not_null === true || isSerial,
         hasDefault: isSerial || d.raw_default != null
     };
-    let primary: ColumnKey | undefined;
-    let unique: ColumnKey | undefined;
+    const keys: KeyConstraint[] = [];
     let fk: ColumnDefinition['fk'];
     const checks: Node[] = [];
-    // DEFERRABLE and INITIALLY DEFERRED come as constraints of their own, after the one they
-    // qualify. INITIALLY DEFERRED alone makes it deferrable too, as transformConstraintAttrs does.
-    // NOT DEFERRABLE and INITIALLY IMMEDIATE change nothing, and the next attribute still
-    // qualifies the same constraint: `unique initially immediate deferrable` is deferrable.
-    let last: ColumnKey | undefined;
+    const checkNames: string[] = [];
+    // DEFERRABLE, INITIALLY DEFERRED and their opposites come as constraints of their own, after
+    // the one they qualify. INITIALLY DEFERRED alone makes it deferrable too, as
+    // transformConstraintAttrs does.
+    let last: KeyConstraint | undefined;
+    const key = (con: Body<'Constraint'>, primary: boolean): KeyConstraint => {
+        const k: KeyConstraint = {
+            ...(con.conname != null && { name: con.conname }),
+            columns: [column.name],
+            include: [],
+            primary,
+            deferrable: false,
+            initiallyDeferred: false,
+            nullsNotDistinct: con.nulls_not_distinct === true,
+            withoutOverlaps: false,
+            ...(con.location != null && { location: con.location })
+        };
+        keys.push(k);
+        return k;
+    };
     for (const c of d.constraints ?? []) {
         const con = get(c, 'Constraint');
-        if (
-            con?.contype === 'CONSTR_ATTR_DEFERRABLE' ||
-            con?.contype === 'CONSTR_ATTR_DEFERRED'
-        ) {
-            if (last != null) {
-                last.deferrable = true;
-            }
+        if (con?.contype === 'CONSTR_ATTR_DEFERRABLE' && last != null) {
+            last.deferrable = true;
+            continue;
+        }
+        if (con?.contype === 'CONSTR_ATTR_DEFERRED' && last != null) {
+            last.deferrable = true;
+            last.initiallyDeferred = true;
             continue;
         }
         if (
+            con?.contype === 'CONSTR_ATTR_DEFERRABLE' ||
+            con?.contype === 'CONSTR_ATTR_DEFERRED' ||
             con?.contype === 'CONSTR_ATTR_NOT_DEFERRABLE' ||
             con?.contype === 'CONSTR_ATTR_IMMEDIATE'
         ) {
@@ -1104,7 +1269,7 @@ function columnDef(
             case 'CONSTR_NOTNULL':
                 column.notNull = true;
                 if (con.conname != null) {
-                    column.notNullName = con.conname;
+                    column.notNullName = given(cat, con.conname);
                 }
                 break;
             case 'CONSTR_NULL':
@@ -1114,14 +1279,17 @@ function columnDef(
                 if (con.raw_expr != null) {
                     checks.push(con.raw_expr);
                 }
+                if (con.conname != null) {
+                    checkNames.push(con.conname);
+                }
                 break;
             case 'CONSTR_PRIMARY':
                 // Deferrable or not, the key's column is NOT NULL, which no transaction defers.
-                primary = last = { deferrable: false };
+                last = key(con, true);
                 column.notNull = true;
                 break;
             case 'CONSTR_UNIQUE':
-                unique = last = { deferrable: false };
+                last = key(con, false);
                 break;
             case 'CONSTR_DEFAULT':
                 column.hasDefault = true;
@@ -1142,6 +1310,7 @@ function columnDef(
                 break;
             case 'CONSTR_FOREIGN':
                 fk = {
+                    ...(con.conname != null && { name: con.conname }),
                     table: con.pktable?.relname ?? '',
                     refColumns: strs(con.pk_attrs),
                     ...(con.pktable && { target: con.pktable })
@@ -1153,9 +1322,9 @@ function columnDef(
     }
     return {
         column,
+        keys,
         checks,
-        ...(primary && { primary }),
-        ...(unique && { unique }),
+        checkNames,
         ...(fk && { fk })
     };
 }
@@ -1213,10 +1382,10 @@ function checkExpressions(
 }
 
 /** The names of the NOT NULL constraints Postgres makes, for DROP CONSTRAINT to find. */
-function nameNotNulls(rel: Relation): void {
+function nameNotNulls(cat: StaticCatalog, rel: Relation): void {
     for (const c of rel.columns) {
         if (c.notNull) {
-            c.notNullName ??= `${rel.name}_${c.name}_not_null`;
+            c.notNullName ??= given(cat, `${rel.name}_${c.name}_not_null`);
         } else {
             delete c.notNullName;
         }
@@ -1277,31 +1446,220 @@ function checkForeignKey(
     }
 }
 
-function addColumnKeys(rel: Relation, def: ColumnDefinition): void {
-    const { column, primary, unique, fk } = def;
-    if (primary) {
-        rel.keys.unshift({
-            name: `${rel.name}_pkey`,
-            columns: [column.name],
-            primary: true,
-            ...(primary.deferrable && { deferrable: true })
-        });
-    }
-    if (unique) {
-        rel.keys.push({
-            name: `${rel.name}_${column.name}_key`,
-            columns: [column.name],
-            primary: false,
-            ...(unique.deferrable && { deferrable: true })
-        });
-    }
+/**
+ * A column's foreign key, and the names of its CHECK constraints. Its keys are the caller's to
+ * add, after merging them as the statement does.
+ */
+function addColumnConstraints(
+    cat: StaticCatalog,
+    rel: Relation,
+    def: ColumnDefinition
+): void {
+    const { column, fk } = def;
     if (fk) {
         rel.foreignKeys.push({
-            name: `${rel.name}_${column.name}_fkey`,
+            name: given(cat, fk.name ?? `${rel.name}_${column.name}_fkey`),
             columns: [column.name],
             table: fk.table,
             refColumns: fk.refColumns
         });
+    }
+    for (const name of def.checkNames) {
+        othersOf(cat, rel.schema).names.add(name);
+    }
+}
+
+/** Notes a name that a key, a foreign key or a NOT NULL constraint is given. */
+function given(cat: StaticCatalog, name: string): string {
+    cat.namesGiven.add(name);
+    return name;
+}
+
+/** The names of what the catalog doesn't follow in a schema, which no default name takes. */
+function othersOf(cat: StaticCatalog, schema: string): OtherNames {
+    let others = cat.otherNames.get(schema);
+    if (others == null) {
+        others = otherNames();
+        cat.otherNames.set(schema, others);
+    }
+    return others;
+}
+
+/**
+ * Whether a name in the schema is taken: by a relation (an index among them), or where
+ * `constraint`, by a constraint. A name is `maybe` taken where what the catalog doesn't follow
+ * may have it. `rel` is the table the name is for, which may not be in the catalog yet.
+ */
+function nameUse(
+    cat: StaticCatalog,
+    rel: Relation,
+    name: string,
+    constraint: boolean
+): 'taken' | 'maybe' | 'free' {
+    const { schema } = rel;
+    if (cat.relations.has(`${schema}.${name}`)) {
+        return 'taken';
+    }
+    // A composite type is a relation too.
+    const type = cat.lookupType([schema, name]);
+    if (type != null && cat.type(type)?.kind === 'c') {
+        return 'taken';
+    }
+    if (cat.namesGiven.has(name)) {
+        // The table being created is not in the catalog yet.
+        const created = cat.relations.get(`${schema}.${rel.name}`) !== rel;
+        if (created && hasName(rel, name, constraint)) {
+            return 'taken';
+        }
+        for (const r of cat.relations.values()) {
+            if (r.schema === schema && hasName(r, name, constraint)) {
+                return 'taken';
+            }
+        }
+    }
+    const others = cat.otherNames.get(schema);
+    return others != null && mayBeOthers(others, name) ? 'maybe' : 'free';
+}
+
+/** Whether one of the relation's keys has the name, or for a constraint, any constraint of it. */
+function hasName(rel: Relation, name: string, constraint: boolean): boolean {
+    return (
+        rel.keys.some(k => k.unsure == null && k.name === name) ||
+        (constraint &&
+            (rel.foreignKeys.some(k => k.name === name) ||
+                rel.columns.some(c => c.notNull && c.notNullName === name)))
+    );
+}
+
+/**
+ * The name Postgres gives an index of `rel`, and the constraint it backs, where its statement
+ * gives none: ChooseRelationName's first of the stem's names that no relation of the schema has,
+ * nor, for a constraint, any constraint of it. Where a name the catalog doesn't follow may have
+ * taken the name, Postgres may have chosen a later one: the key is unsure of its name.
+ */
+function defaultKeyName(
+    cat: StaticCatalog,
+    rel: Relation,
+    kind: IndexKind,
+    columns: string[]
+): Pick<Key, 'name' | 'unsure'> {
+    const stem = indexStem(rel.name, kind, columns);
+    for (let collisions = 0; ; collisions++) {
+        const name = stemName(stem, collisions);
+        const use = nameUse(cat, rel, name, kind !== 'index');
+        if (use === 'free') {
+            return { name: given(cat, name) };
+        }
+        if (use === 'maybe') {
+            // Any of the stem's names may be the key's from here on.
+            addOtherStem(othersOf(cat, rel.schema), stem);
+            return { name: given(cat, name), unsure: stem };
+        }
+    }
+}
+
+/**
+ * Adds a PRIMARY KEY or UNIQUE constraint to a table, by its own name or the one Postgres gives
+ * it. A primary key makes its columns NOT NULL, and comes first.
+ */
+function addKey(cat: StaticCatalog, rel: Relation, k: KeyConstraint): void {
+    for (const n of [...k.columns, ...k.include]) {
+        if (!rel.columns.some(x => x.name === n)) {
+            throw new SqlError(
+                `column "${n}" named in key does not exist`,
+                k.location
+            );
+        }
+    }
+    const key: Key = {
+        ...(k.name == null
+            ? defaultKeyName(cat, rel, k.primary ? 'primary' : 'unique', [
+                  ...k.columns,
+                  ...k.include
+              ])
+            : { name: given(cat, k.name) }),
+        columns: k.columns,
+        ...(k.include.length > 0 && { include: k.include }),
+        primary: k.primary,
+        ...(k.deferrable && { deferrable: true })
+    };
+    if (k.primary) {
+        for (const n of k.columns) {
+            const col = rel.columns.find(x => x.name === n);
+            if (col != null) {
+                col.notNull = true;
+            }
+        }
+        rel.keys.unshift(withPartitionsDeferrable(rel, key));
+    } else {
+        rel.keys.push(withPartitionsDeferrable(rel, key));
+    }
+    addToPartitions(cat, rel, key);
+}
+
+/**
+ * transformIndexConstraints: of a statement's equal PRIMARY KEY and UNIQUE constraints, Postgres
+ * makes one index, under the first name that one of them gives, and the primary key's index
+ * before the others. Each CREATE TABLE does so, and ALTER TABLE for the constraints of the
+ * columns that it adds, but not for those that ADD CONSTRAINT adds.
+ */
+function mergeKeyConstraints(declared: KeyConstraint[]): KeyConstraint[] {
+    const primary = declared.find(k => k.primary);
+    const merged = primary == null ? [] : [{ ...primary }];
+    for (const k of declared) {
+        if (k === primary) {
+            continue;
+        }
+        const prior = merged.find(m => sameIndex(m, k));
+        if (prior == null) {
+            merged.push({ ...k });
+        } else if (prior.name == null && k.name != null) {
+            prior.name = k.name;
+        }
+    }
+    return merged;
+}
+
+/** What transformIndexConstraints compares, but for the access method, which is btree in both. */
+function sameIndex(a: KeyConstraint, b: KeyConstraint): boolean {
+    const same = (x: string[], y: string[]): boolean =>
+        x.length === y.length && x.every((n, i) => n === y[i]);
+    return (
+        same(a.columns, b.columns) &&
+        same(a.include, b.include) &&
+        a.deferrable === b.deferrable &&
+        a.initiallyDeferred === b.initiallyDeferred &&
+        a.nullsNotDistinct === b.nullsNotDistinct &&
+        a.withoutOverlaps === b.withoutOverlaps
+    );
+}
+
+/**
+ * Another table's key, as Postgres copies it into `rel`, with a name of `rel`'s: LIKE ...
+ * INCLUDING INDEXES, and a partition's of its parent's keys.
+ */
+function copiedKey(cat: StaticCatalog, rel: Relation, k: Key): Key {
+    const copy = structuredClone(k);
+    delete copy.unsure;
+    const kind = k.primary ? 'primary' : k.index ? 'index' : 'unique';
+    return Object.assign(
+        copy,
+        defaultKeyName(cat, rel, kind, [...k.columns, ...(k.include ?? [])])
+    );
+}
+
+/**
+ * Copies the indexes of `from` that the catalog leaves out: their names, `rel`'s, can't be
+ * told, so that any default name of an index may be taken.
+ */
+function copyOtherIndexes(
+    cat: StaticCatalog,
+    from: Relation,
+    rel: Relation
+): void {
+    if (from.otherIndexes) {
+        rel.otherIndexes = true;
+        othersOf(cat, rel.schema).labels.add('idx');
     }
 }
 
@@ -1338,7 +1696,11 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
             }
         }
         if (b.partbound != null) {
-            rel.keys.push(...structuredClone(p.keys));
+            // A partition takes its parent's indexes first, before its own.
+            for (const k of p.keys) {
+                rel.keys.push(copiedKey(cat, rel, k));
+            }
+            copyOtherIndexes(cat, p, rel);
             rel.partition = true;
             cloneTriggers(p, rel);
         }
@@ -1352,6 +1714,8 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
     const inherited = new Set(rel.columns.map(c => c.name));
     const checks: Node[] = [];
     const foreign: Array<[Body<'RangeVar'> | undefined, string[]]> = [];
+    const keys: KeyConstraint[] = [];
+    const likes: Relation[] = [];
     for (const elt of b.tableElts ?? []) {
         if ('ColumnDef' in elt) {
             const colname = elt.ColumnDef.colname ?? '';
@@ -1383,14 +1747,22 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
                     existing.notNull = true;
                 }
             }
-            addColumnKeys(rel, def);
+            addColumnConstraints(cat, rel, def);
+            keys.push(...def.keys);
             checks.push(...def.checks);
             if (def.fk != null) {
                 foreign.push([def.fk.target, def.fk.refColumns]);
             }
         } else if ('Constraint' in elt) {
             const c = elt.Constraint;
-            tableConstraint(rel, c);
+            if (
+                c.contype === 'CONSTR_PRIMARY' ||
+                c.contype === 'CONSTR_UNIQUE'
+            ) {
+                keys.push(keyConstraint(c));
+            } else {
+                tableConstraint(cat, rel, c);
+            }
             if (c.contype === 'CONSTR_CHECK' && c.raw_expr != null) {
                 checks.push(c.raw_expr);
             } else if (c.contype === 'CONSTR_FOREIGN') {
@@ -1435,22 +1807,29 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
                 rel.columns.push(copy);
             }
             if (indexes) {
-                for (const k of src.keys) {
-                    const key = structuredClone(k);
-                    key.name = k.primary ? `${name}_pkey` : `${name}_${k.name}`;
-                    rel.keys.push(key);
-                }
+                likes.push(src);
             }
         } else {
             throw new GiveUp(`table element ${kindOf(elt)}`);
         }
+    }
+    for (const k of mergeKeyConstraints(keys)) {
+        addKey(cat, rel, k);
+    }
+    // LIKE copies its table's indexes once the table's own are made. Postgres names them anew,
+    // whatever their names were.
+    for (const src of likes) {
+        for (const k of src.keys) {
+            rel.keys.push(copiedKey(cat, rel, k));
+        }
+        copyOtherIndexes(cat, src, rel);
     }
     for (const [target, refColumns] of foreign) {
         checkForeignKey(cat, rel, target, refColumns);
     }
     checkExpressions(cat, rel, checks);
     inferGenerated(cat, rel);
-    nameNotNulls(rel);
+    nameNotNulls(cat, rel);
     for (const p of parents) {
         (p.children ??= []).push(rel);
     }
@@ -1481,76 +1860,76 @@ function rowType(cat: StaticCatalog, rel: Relation): void {
 }
 
 /**
- * The name and columns of a PRIMARY KEY or UNIQUE table constraint. ADD CONSTRAINT ... USING INDEX
- * makes a unique index the constraint: it takes the index's columns, and its name where it has
- * none of its own.
+ * ADD CONSTRAINT ... USING INDEX makes a unique index the constraint: it takes the index's
+ * columns, and its name where it has none of its own.
  */
-function keyOf(
+function constraintUsingIndex(
+    cat: StaticCatalog,
     rel: Relation,
     c: Body<'Constraint'>,
-    defaultName: (columns: string[]) => string
-): Pick<Key, 'name' | 'columns'> {
-    if (c.indexname == null) {
-        const columns = strs(c.keys);
-        return { name: c.conname ?? defaultName(columns), columns };
-    }
-    const index = rel.keys.find(k => k.index && k.name === c.indexname);
-    if (index == null) {
+    indexName: string
+): void {
+    const index = rel.keys.find(k => k.index && mayBeNamed(k, indexName));
+    if (index == null || index.unsure != null) {
         // Postgres refuses any other index, but this one may be a unique index the catalog
         // leaves out, such as one over an expression.
         throw new GiveUp(
-            `constraint using index ${c.indexname}, which is no unique index of ${rel.name} that the typer follows`
+            `constraint using index ${indexName}, which is no unique index of ${rel.name} that the typer follows`
         );
     }
     rel.keys.splice(rel.keys.indexOf(index), 1);
-    return { name: c.conname ?? index.name, columns: index.columns };
-}
-
-function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
-    switch (c.contype) {
-        case 'CONSTR_PRIMARY': {
-            const { name, columns: cols } = keyOf(
-                rel,
-                c,
-                () => `${rel.name}_pkey`
-            );
-            for (const n of cols) {
-                const col = rel.columns.find(x => x.name === n);
-                if (col == null) {
-                    throw new SqlError(
-                        `column "${n}" named in key does not exist`,
-                        c.location
-                    );
-                }
+    const { deferrable, primary } = keyConstraint(c);
+    const key: Key = {
+        name: given(cat, c.conname ?? index.name),
+        columns: index.columns,
+        ...(index.include && { include: index.include }),
+        primary,
+        ...(deferrable && { deferrable: true })
+    };
+    if (primary) {
+        for (const n of key.columns) {
+            const col = rel.columns.find(x => x.name === n);
+            if (col != null) {
                 col.notNull = true;
             }
-            const key: Key = {
-                name,
-                columns: cols,
-                primary: true,
-                ...(c.deferrable === true && { deferrable: true })
-            };
-            rel.keys.unshift(withPartitionsDeferrable(rel, key));
-            return;
         }
-        case 'CONSTR_UNIQUE': {
-            const key = keyOf(
-                rel,
-                c,
-                cols => `${rel.name}_${cols.join('_')}_key`
-            );
-            const unique: Key = {
-                ...key,
-                primary: false,
-                ...(c.deferrable === true && { deferrable: true })
-            };
-            rel.keys.push(withPartitionsDeferrable(rel, unique));
+        rel.keys.unshift(withPartitionsDeferrable(rel, key));
+    } else {
+        rel.keys.push(withPartitionsDeferrable(rel, key));
+    }
+}
+
+/**
+ * A table constraint. A CREATE TABLE merges its PRIMARY KEY and UNIQUE constraints first, and
+ * adds them itself.
+ */
+function tableConstraint(
+    cat: StaticCatalog,
+    rel: Relation,
+    c: Body<'Constraint'>
+): void {
+    switch (c.contype) {
+        case 'CONSTR_PRIMARY':
+        case 'CONSTR_UNIQUE':
+            if (c.indexname == null) {
+                addKey(cat, rel, keyConstraint(c));
+            } else {
+                constraintUsingIndex(cat, rel, c, c.indexname);
+            }
             return;
-        }
+        case 'CONSTR_CHECK':
+        case 'CONSTR_EXCLUSION':
+            if (c.conname != null) {
+                othersOf(cat, rel.schema).names.add(c.conname);
+            }
+            return;
         case 'CONSTR_FOREIGN': {
             const fkCols = strs(c.fk_attrs);
             rel.foreignKeys.push({
-                name: c.conname ?? `${rel.name}_${fkCols.join('_')}_fkey`,
+                name: given(
+                    cat,
+                    c.conname ?? `${rel.name}_${fkCols.join('_')}_fkey`
+                ),
                 columns: fkCols,
                 table: c.pktable?.relname ?? '',
                 refColumns: strs(c.pk_attrs)
@@ -1570,7 +1949,7 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
                 if (!c.skip_validation) {
                     col.notNull = true;
                     if (c.conname != null) {
-                        col.notNullName = c.conname;
+                        col.notNullName = given(cat, c.conname);
                     }
                 }
             }
@@ -1638,7 +2017,7 @@ function alterRelation(
             alterCommand(cat, rel, cmd, recurse);
         }
     } finally {
-        nameNotNulls(rel);
+        nameNotNulls(cat, rel);
         rowType(cat, rel);
     }
     if (!recurse) {
@@ -1819,7 +2198,10 @@ function dropColumn(
             dropRelation(cat, v, true);
         }
     }
-    rel.keys = rel.keys.filter(k => !k.columns.includes(name));
+    // An index goes with any column it has, INCLUDE columns too.
+    rel.keys = rel.keys.filter(
+        k => !k.columns.includes(name) && !(k.include ?? []).includes(name)
+    );
     rel.foreignKeys = rel.foreignKeys.filter(k => !k.columns.includes(name));
     rowType(cat, rel);
 }
@@ -1889,7 +2271,10 @@ function alterCommand(
                 throw e;
             }
             inferGenerated(cat, rel);
-            addColumnKeys(rel, definition);
+            addColumnConstraints(cat, rel, definition);
+            for (const k of mergeKeyConstraints(definition.keys)) {
+                addKey(cat, rel, k);
+            }
             return;
         }
         case 'AT_DropColumn':
@@ -1962,14 +2347,14 @@ function alterCommand(
             if (rel.partition && isDeferrableKey(con)) {
                 deferParentsKeys(cat, rel, con);
             }
-            tableConstraint(rel, con);
+            tableConstraint(cat, rel, con);
             if (con.contype === 'CONSTR_CHECK' && con.raw_expr != null) {
                 checkExpressions(cat, rel, [con.raw_expr]);
             }
             return;
         }
         case 'AT_DropConstraint': {
-            rel.keys = rel.keys.filter(k => k.name !== c.name);
+            rel.keys = rel.keys.filter(k => !mayBeNamed(k, c.name ?? ''));
             rel.foreignKeys = rel.foreignKeys.filter(k => k.name !== c.name);
             const constrained = rel.columns.find(
                 x => x.notNull && x.notNullName === c.name
@@ -1988,18 +2373,22 @@ function alterCommand(
             for (const x of child.columns) {
                 x.inherited = true;
             }
-            // The parent's keys become the partition's as well. Where the partition, or one of
-            // its own, has a deferrable key over the same columns, that key stands in for the
-            // parent's, which then pins no row.
+            // The parent's keys become the partition's as well: an index of the partition's that
+            // matches one is attached to it, and Postgres makes the others. Where the partition,
+            // or one of its own, has a deferrable key over the same columns, that key may stand
+            // in for the parent's, which then pins no row.
             for (const k of rel.keys) {
-                const own = child.keys.filter(x => sameKeyColumns(x, k));
-                if (own.some(defers) || partitionDefers(child, k)) {
+                if (
+                    child.keys.some(x => defers(x) && sameKeyColumns(x, k)) ||
+                    partitionDefers(child, k)
+                ) {
                     deferForPartition(cat, rel, k);
                 }
-                if (own.length === 0) {
-                    child.keys.push(structuredClone(k));
+                if (!child.keys.some(x => attaches(x, k))) {
+                    child.keys.push(copiedKey(cat, child, k));
                 }
             }
+            copyOtherIndexes(cat, rel, child);
             return;
         }
         case 'AT_DetachPartition': {
@@ -2057,6 +2446,21 @@ function alterCommand(
 }
 
 /** A table that inherits from another from now on, or is its partition: the parent's ALTERs reach it. */
+/**
+ * Whether ATTACH PARTITION attaches the partition's key to the parent's, rather than make one:
+ * the same columns, in order, and for a constraint's index, a constraint of the same kind.
+ */
+function attaches(own: Key, parents: Key): boolean {
+    const same = (x: string[] = [], y: string[] = []): boolean =>
+        x.length === y.length && x.every((n, i) => n === y[i]);
+    return (
+        same(own.columns, parents.columns) &&
+        same(own.include, parents.include) &&
+        (parents.index === true ||
+            (own.index !== true && own.primary === parents.primary))
+    );
+}
+
 function adopt(parent: Relation, child: Relation): void {
     if (!parent.children?.includes(child)) {
         (parent.children ??= []).push(child);
@@ -2155,14 +2559,47 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
         }
         case 'OBJECT_TABCONSTRAINT': {
             const rel = findRelationIfAny(cat, b.relation);
-            for (const k of [
-                ...(rel?.keys ?? []),
-                ...(rel?.foreignKeys ?? [])
-            ]) {
+            if (rel == null) {
+                return;
+            }
+            let renamed = renameKey(cat, rel, b.subname ?? '', newname);
+            for (const k of rel.foreignKeys) {
                 if (k.name === b.subname) {
-                    k.name = newname;
+                    k.name = given(cat, newname);
+                    renamed = true;
                 }
             }
+            for (const c of rel.columns) {
+                if (c.notNull && c.notNullName === b.subname) {
+                    c.notNullName = given(cat, newname);
+                    renamed = true;
+                }
+            }
+            if (!renamed) {
+                othersOf(cat, rel.schema).names.add(newname);
+            }
+            return;
+        }
+        case 'OBJECT_INDEX': {
+            // Renaming a constraint's index renames the constraint.
+            const { schema, name } = qualified(cat, b.relation);
+            const named = [...cat.relations.values()].filter(
+                r =>
+                    (b.relation?.schemaname == null || r.schema === schema) &&
+                    r.keys.some(k => mayBeNamed(k, name))
+            );
+            let renamed = false;
+            for (const r of named) {
+                renamed = renameKey(cat, r, name, newname) || renamed;
+            }
+            if (!renamed) {
+                othersOf(cat, schema).names.add(newname);
+            }
+            return;
+        }
+        case 'OBJECT_SEQUENCE': {
+            const { schema } = qualified(cat, b.relation);
+            othersOf(cat, schema).names.add(newname);
             return;
         }
         case 'OBJECT_TYPE':
@@ -2189,6 +2626,32 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 message: `RENAME ${b.renameType} is not modelled`
             });
     }
+}
+
+/**
+ * RENAME CONSTRAINT, or of an index, for the keys of `rel`: whether a key had the name. A key
+ * unsure of its name that may have had it no longer pins a row, as the catalog can't tell its
+ * name from here on, and the new name may be another's.
+ */
+function renameKey(
+    cat: StaticCatalog,
+    rel: Relation,
+    name: string,
+    newname: string
+): boolean {
+    const key = rel.keys.find(k => k.unsure == null && k.name === name);
+    if (key != null) {
+        key.name = given(cat, newname);
+        return true;
+    }
+    const unsure = rel.keys.filter(k => mayBeNamed(k, name));
+    for (const k of unsure) {
+        cat.warnings.push({
+            message: `${rel.name}'s key on (${k.columns.join(', ')}) may be ${name}, which is renamed: the typer can't tell its name, and it pins no row`
+        });
+    }
+    rel.keys = rel.keys.filter(k => !unsure.includes(k));
+    return false;
 }
 
 function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
@@ -2324,7 +2787,7 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                     if (names.length > 1 && rel.schema !== names.at(-2)) {
                         continue;
                     }
-                    rel.keys = rel.keys.filter(k => k.name !== name);
+                    rel.keys = rel.keys.filter(k => !mayBeNamed(k, name));
                 }
                 break;
             }

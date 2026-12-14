@@ -3,6 +3,7 @@
 // scripts/dump-builtins.ts); the project's schemas, tables, views, types and functions come from
 // its DDL (see ddl.ts).
 import { readFileSync } from 'node:fs';
+import type { NameStem, OtherNames } from './names.ts';
 
 /** A type with no array type over it, which Postgres reports as an error: an array type's own. */
 export class NoArrayType extends Error {
@@ -158,6 +159,8 @@ export interface Column {
 export interface Key {
     name: string;
     columns: string[];
+    /** INCLUDE columns: they make no key, but they name its index, and dropping one drops it. */
+    include?: string[];
     primary: boolean;
     /** A unique index that is no constraint: ON CONFLICT ON CONSTRAINT cannot name it. */
     index?: boolean;
@@ -174,6 +177,11 @@ export interface Key {
      * key can reference it.
      */
     partitionDeferrable?: boolean;
+    /**
+     * Postgres chose the name, where something the catalog doesn't follow may have taken `name`
+     * first: the key is named one of the stem's names that the catalog doesn't know taken.
+     */
+    unsure?: NameStem;
 }
 
 export interface ForeignKey {
@@ -218,6 +226,11 @@ export interface Relation {
      * deferrable ones included.
      */
     keys: Key[];
+    /**
+     * It has indexes that the catalog leaves out. LIKE ... INCLUDING INDEXES copies them, and a
+     * partition takes them, under names that the catalog can't tell.
+     */
+    otherIndexes?: boolean;
     foreignKeys: ForeignKey[];
     /** Relations a view or materialized view reads, as `schema.name`. */
     dependsOn: string[];
@@ -397,6 +410,17 @@ export class StaticCatalog {
     readonly schemas = new Set(['public', 'pg_catalog']);
     readonly extensions = new Set<string>();
     readonly warnings: Warning[] = [];
+    /**
+     * By schema, the names of what the catalog doesn't follow. A DROP leaves them: they stay
+     * maybe taken.
+     */
+    readonly otherNames = new Map<string, OtherNames>();
+    /**
+     * Each name that a key, a foreign key or a NOT NULL constraint has been given, in any schema,
+     * and kept after it goes: a name that isn't here is none of theirs. It spares a default
+     * name a look through every relation.
+     */
+    readonly namesGiven = new Set<string>();
 
     /** Replaced, never changed, when the schema adds a cast: a snapshot keeps the map it saw. */
     #casts: Map<number, Map<number, string>>;
@@ -722,6 +746,7 @@ export class StaticCatalog {
             relations: Map<string, Relation>;
             schemas: Set<string>;
             extensions: Set<string>;
+            otherNames: Map<string, OtherNames>;
             types: Map<number, PgType>;
             typeNames: Map<string, number>;
             procs: Map<string, Proc[]>;
@@ -734,6 +759,7 @@ export class StaticCatalog {
                 relations: this.relations,
                 schemas: this.schemas,
                 extensions: this.extensions,
+                otherNames: this.otherNames,
                 types: this.#types,
                 typeNames: this.#typeNames,
                 procs: this.#procs,
@@ -765,6 +791,7 @@ export class StaticCatalog {
             for (const name of state.extensions) {
                 this.extensions.add(name);
             }
+            refill(this.otherNames, state.otherNames);
             this.#nextOid = state.nextOid;
             this.#searchPath = state.searchPath;
             this.#sessionPath = state.sessionPath;

@@ -1,5 +1,6 @@
 -- Keys that Postgres checks before each statement ends, and DEFERRABLE ones, which a transaction
--- may break until the commit: each way of declaring one, and each way a table gets one.
+-- may break until the commit: each way of declaring one, and each way a table gets one. Then keys
+-- that DROP CONSTRAINT drops by the name that Postgres gave them.
 
 -- A key of each kind on one table: immediate, deferrable, and initially deferred.
 create table items (
@@ -72,3 +73,38 @@ create unique index thirds_one_idx on thirds_one (id, part);
 create unique index thirds_idx on thirds (id, part);
 alter table thirds attach partition thirds_one for values in (1);
 alter table thirds_one add constraint thirds_one_key unique using index thirds_one_idx deferrable;
+
+-- Keys that a DROP CONSTRAINT drops by the name Postgres gave them. Each pinned a row before.
+-- LIKE names a copied key after its new table: duplicates_a_b_key, not duplicates_originals_...
+create table originals (id int, a int, b int, unique (a, b));
+create table duplicates (like originals including indexes);
+alter table duplicates drop constraint duplicates_a_b_key;
+
+-- A primary key that a UNIQUE constraint on its column merges into takes the constraint's name.
+create table merged (id int primary key, constraint merged_id unique (id));
+alter table merged drop constraint merged_id;
+
+-- A column's constraint by its own name; an index renamed, and its constraint with it.
+create table named (id int constraint named_id unique, ref int unique);
+alter table named drop constraint named_id;
+alter index named_ref_key rename to named_ref;
+alter table named drop constraint named_ref;
+
+-- A name a relation already has takes a number; one cut to 63 bytes.
+create table clash_id_key (x int);
+create table clash (id int unique);
+alter table clash drop constraint clash_id_key1;
+create table aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (id int unique);
+alter table aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    drop constraint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_id_key;
+
+-- A key goes with its INCLUDE columns.
+create table included (id int, note text, unique (id) include (note));
+alter table included drop column note;
+
+-- A name that an index the typer leaves out may have taken: Postgres names the key
+-- unsure_id_key1, and the typer can't tell which name it took.
+create table unsure (id int);
+create index unsure_id_key on unsure (id) where id > 0;
+alter table unsure add unique (id);
+alter table unsure drop constraint unsure_id_key1;

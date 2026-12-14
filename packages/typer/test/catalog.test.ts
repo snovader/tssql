@@ -1,9 +1,10 @@
 // What the static catalog makes of DDL: views typed at CREATE, migrations replayed in order,
-// domains, generated columns, extensions and the search path.
+// domains, generated columns, extensions and the search path, and the names Postgres gives keys
+// where it can't tell them.
 import { describe, expect, it } from 'hypotes';
 import { SchemaError } from '../source/ddl.ts';
 import { Schema } from '../source/typer.ts';
-import { schemaOf, typesOf } from './helpers.ts';
+import { schemaOf, typed, typesOf } from './helpers.ts';
 
 describe('the static catalog', () => {
     it('keeps the columns a SELECT * view was created with', async () => {
@@ -160,5 +161,72 @@ describe('the static catalog', () => {
         expect(await typesOf(schema, "select '{[1,2]}'::floatmultirange as m")).toEqual({
             m: 'floatmultirange'
         });
+    });
+});
+
+describe('the names Postgres gives keys', () => {
+    // The names below were measured on PGlite 0.6.3 (Postgres 19). A key that its statement
+    // names not takes the first free name of the table, its columns and a label, as
+    // test/corpus/ddl/scenarios.ts checks against PGlite. Where an index or a sequence that the
+    // catalog leaves out may hold that name, the catalog can't tell which name Postgres chose.
+    const conflict = (name: string): string =>
+        `insert into t values (1) on conflict on constraint ${name} do nothing`;
+
+    it('gives up on ON CONFLICT by a name that an index it leaves out may have taken', async () => {
+        // Postgres names the key t_id_key1, since the partial index has t_id_key.
+        const schema = await schemaOf(`
+            create table t (id int);
+            create index t_id_key on t (id) where id > 0;
+            alter table t add unique (id);`);
+        expect(schema.type(conflict('t_id_key1')).kind).toBe('gave-up');
+        expect(schema.type(conflict('t_id_key')).kind).toBe('gave-up');
+        expect(schema.type(conflict('t_other')).kind).toBe('error');
+        // The key pins a row all the same.
+        expect(typed(schema.type('select * from t where id = $1')).cardinality).toBe('zero-or-one');
+    });
+
+    it('takes a sequence, a CHECK constraint and a renamed index to hold the names they have', async () => {
+        // Postgres names each key t_id_key1.
+        for (const other of [
+            'create sequence t_id_key',
+            'alter table t add constraint t_id_key check (id > 0)',
+            'create index i on t (id); alter index i rename to t_id_key'
+        ]) {
+            const schema = await schemaOf(
+                `create table t (id int); ${other}; alter table t add unique (id);`
+            );
+            expect(schema.type(conflict('t_id_key1')).kind, other).toBe('gave-up');
+        }
+        // A name of another schema's is no matter: Postgres names the key t_id_key.
+        const schema = await schemaOf(`
+            create schema s;
+            create sequence s.t_id_key;
+            create table t (id int unique);`);
+        expect(schema.type(conflict('t_id_key')).kind).toBe('typed');
+        expect(schema.type(conflict('t_id_key1')).kind).toBe('error');
+    });
+
+    it('takes an index over an expression to hold any default name of an index', async () => {
+        // Postgres names the expression's index t_lower_idx, and the unique index t_lower_idx1.
+        const schema = await schemaOf(`
+            create table t (id int, lower text);
+            create index on t (lower(lower));
+            create unique index on t (lower);
+            alter table t add unique using index t_lower_idx1;`);
+        expect(schema.warnings.map(w => w.message)).toEqual([
+            'constraint using index t_lower_idx1, which is no unique index of t that the typer follows'
+        ]);
+    });
+
+    it('lets a key unsure of its name go, where a statement may rename it', async () => {
+        const schema = await schemaOf(`
+            create table t (id int);
+            create index t_id_key on t (id) where id > 0;
+            alter table t add unique (id);
+            alter table t rename constraint t_id_key1 to t_id;`);
+        expect(schema.warnings.map(w => w.message)).toEqual([
+            "t's key on (id) may be t_id_key1, which is renamed: the typer can't tell its name, and it pins no row"
+        ]);
+        expect(typed(schema.type('select * from t where id = $1')).cardinality).toBe('many');
     });
 });

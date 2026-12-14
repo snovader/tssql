@@ -5,7 +5,8 @@ import { q, type Case } from '../../case.ts';
  * can defer it to the commit, and until then a transaction may hold rows that break it. Each case
  * that pins one breaks it in `setup` first, so that a cardinality of `zero-or-one` fails when the
  * case is run. Each `setup` was run on PGlite, and the statement after it returned two rows, but
- * where a key that Postgres checks before the statement ends pins the row.
+ * where a key that Postgres checks before the statement ends pins the row. So do the setups of
+ * the cases over keys that the schema drops by the names Postgres gave them.
  */
 export const cases: Case[] = [
     // A key of each kind on one table
@@ -138,6 +139,50 @@ export const cases: Case[] = [
             [3, 1],
             `set constraints all deferred; insert into ${table} values (3, 1), (3, 1)`
         )
+    ),
+    // Keys dropped by the name Postgres gave them
+    run(
+        'select * from duplicates where a = $1 and b = $2',
+        [2, 2],
+        'insert into duplicates values (2, 2, 2), (3, 2, 2)',
+        ['id']
+    ),
+    run(
+        'select * from merged where id = $1',
+        [2],
+        'insert into merged values (2), (2)'
+    ),
+    run(
+        'select * from named where id = $1',
+        [2],
+        'insert into named values (2, 2), (2, 3)',
+        ['ref']
+    ),
+    run(
+        'select * from named where ref = $1',
+        [2],
+        'insert into named values (2, 2), (3, 2)',
+        ['id']
+    ),
+    run(
+        'select * from clash where id = $1',
+        [2],
+        'insert into clash values (2), (2)'
+    ),
+    run(
+        'select * from aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa where id = $1',
+        [2],
+        'insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa values (2), (2)'
+    ),
+    run(
+        'select * from included where id = $1',
+        [2],
+        'insert into included values (2), (2)'
+    ),
+    run(
+        'select * from unsure where id = $1',
+        [2],
+        'insert into unsure values (2), (2)'
     )
 ];
 

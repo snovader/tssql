@@ -563,6 +563,148 @@ export const scenarios: Scenario[] = [
         ]
     },
     {
+        name: 'LIKE ... INCLUDING INDEXES names the keys after the new table',
+        ddl: `
+            create table src (id int primary key, a int, b int, c text, unique (a, b), constraint src_ab_named unique (b, c));
+            create unique index on src (c);
+            create table copies (like src including indexes);
+            create table dropped (like src including indexes);
+            alter table dropped drop constraint dropped_a_b_key;`,
+        statements: [
+            'insert into copies (id) values (1) on conflict on constraint copies_pkey do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_a_b_key do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_b_c_key do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_src_a_b_key do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_src_ab_named do nothing',
+            'insert into copies (id) values (1) on conflict on constraint src_ab_named do nothing',
+            // A unique index that is no constraint: copies_c_idx
+            'insert into copies (id) values (1) on conflict on constraint copies_c_idx do nothing',
+            'insert into dropped (id) values (1) on conflict on constraint dropped_a_b_key do nothing',
+            'insert into dropped (id) values (1) on conflict on constraint dropped_b_c_key do nothing'
+        ]
+    },
+    {
+        name: 'default key names are cut to 63 bytes, the longer part first',
+        ddl: `
+            create table aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (a int unique, b int primary key);
+            create table t (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb int, cccccccccc int, unique (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccc));
+            create table "ééééééééééééééééééééééééééééééé" (a int unique, b int primary key);
+            create table copy (like aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa including indexes);`,
+        statements: [
+            'insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (b) values (1) on conflict on constraint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_a_key do nothing',
+            'insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (b) values (1) on conflict on constraint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_pkey do nothing',
+            'insert into t (cccccccccc) values (1) on conflict on constraint t_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_key do nothing',
+            'insert into "ééééééééééééééééééééééééééééééé" (b) values (1) on conflict on constraint "éééééééééééééééééééééééééééé_a_key" do nothing',
+            'insert into "ééééééééééééééééééééééééééééééé" (b) values (1) on conflict on constraint "ééééééééééééééééééééééééééééé_pkey" do nothing',
+            'insert into copy (b) values (1) on conflict on constraint copy_a_key do nothing'
+        ]
+    },
+    {
+        name: 'a default key name takes a number where a relation or a constraint has it',
+        ddl: `
+            create table clash_a_b_key (x int);
+            create table clash (a int, b int, unique (a, b));
+            create table fk (a int, b int, constraint fk_a_key foreign key (a, b) references clash (a, b));
+            alter table fk add unique (a);
+            create view pk_pkey as select 1 as x;
+            create table pk (id int primary key);
+            create table twice (a int);
+            alter table twice add unique (a), add unique (a);
+            create table indexed (a int);
+            create unique index on indexed (a);
+            create unique index on indexed (a);
+            create table copies (like clash including indexes, unique (a, b));`,
+        statements: [
+            'insert into clash values (1, 1) on conflict on constraint clash_a_b_key1 do nothing',
+            'insert into clash values (1, 1) on conflict on constraint clash_a_b_key do nothing',
+            'insert into fk values (1, 1) on conflict on constraint fk_a_key1 do nothing',
+            'insert into pk values (1) on conflict on constraint pk_pkey1 do nothing',
+            'insert into twice values (1) on conflict on constraint twice_a_key1 do nothing',
+            // Unique indexes that are no constraint: indexed_a_idx and indexed_a_idx1
+            'insert into indexed values (1) on conflict on constraint indexed_a_idx1 do nothing',
+            // The table's own key first, then LIKE's copy
+            'insert into copies values (1, 1) on conflict on constraint copies_a_b_key do nothing',
+            'insert into copies values (1, 1) on conflict on constraint copies_a_b_key1 do nothing'
+        ]
+    },
+    {
+        name: 'CREATE TABLE makes one index of equal keys, under the name one of them gives',
+        ddl: `
+            create table pk (a int primary key, constraint pk_named unique (a));
+            create table uk (a int unique, constraint uk_named unique (a));
+            create table both_ (a int unique primary key);
+            create table apart (a int, b int, unique (a), unique (a) deferrable, unique nulls not distinct (a), unique (a) include (b), unique (b, a));
+            create table later (a int);
+            alter table later add column b int constraint later_b unique unique;
+            create table named (a int constraint named_pk primary key, b int constraint named_b unique, c int constraint named_c references named (a));`,
+        statements: [
+            'insert into pk values (1) on conflict on constraint pk_named do nothing',
+            'insert into pk values (1) on conflict on constraint pk_pkey do nothing',
+            'insert into uk values (1) on conflict on constraint uk_named do nothing',
+            'insert into uk values (1) on conflict on constraint uk_a_key do nothing',
+            'insert into both_ values (1) on conflict on constraint both__pkey do nothing',
+            'insert into both_ values (1) on conflict on constraint both__a_key do nothing',
+            'insert into apart values (1) on conflict on constraint apart_a_key2 do nothing',
+            'insert into apart values (1) on conflict on constraint apart_a_b_key do nothing',
+            'insert into apart values (1) on conflict on constraint apart_b_a_key do nothing',
+            'insert into later values (1) on conflict on constraint later_b do nothing',
+            'insert into later values (1) on conflict on constraint later_b_key do nothing',
+            'insert into named values (1) on conflict on constraint named_pk do nothing',
+            'insert into named values (1) on conflict on constraint named_b do nothing',
+            'insert into named values (1) on conflict on constraint named_pkey do nothing'
+        ]
+    },
+    {
+        name: "a partition's keys are named after the partition",
+        ddl: `
+            create table p (id int, part int, a int, primary key (id, part), unique (a, part)) partition by list (part);
+            create unique index on p (id, a, part);
+            create table p_one partition of p for values in (1);
+            create table p_two (id int not null, part int not null, a int, constraint mine primary key (id, part));
+            create unique index p_two_pkey1 on p_two (a);
+            alter table p attach partition p_two for values in (2);`,
+        statements: [
+            'insert into p_one values (1, 1) on conflict on constraint p_one_pkey do nothing',
+            'insert into p_one values (1, 1) on conflict on constraint p_one_a_part_key do nothing',
+            'insert into p_one values (1, 1) on conflict on constraint p_pkey do nothing',
+            'insert into p_two values (1, 2) on conflict on constraint mine do nothing',
+            'insert into p_two values (1, 2) on conflict on constraint p_two_a_part_key do nothing'
+        ]
+    },
+    {
+        name: "a key added to a partitioned table is each partition's, by the partition's name",
+        ddl: `
+            create table p (id int, part int, a int) partition by list (part);
+            create table p_one partition of p for values in (1);
+            create table p_sub partition of p for values in (2) partition by list (a);
+            create table p_sub_x partition of p_sub for values in (1);
+            create table p_two partition of p for values in (3);
+            create unique index p_two_custom on p_two (a, part);
+            create table p_three partition of p for values in (4);
+            alter table p_three add constraint own unique (a, part);
+            alter table p add unique (a, part);`,
+        statements: [
+            'insert into p_one values (1, 1) on conflict on constraint p_one_a_part_key do nothing',
+            'insert into p_sub_x values (1, 2, 1) on conflict on constraint p_sub_x_a_part_key do nothing',
+            'insert into p_two values (1, 3) on conflict on constraint p_two_a_part_key do nothing',
+            'insert into p_three values (1, 4) on conflict on constraint own do nothing',
+            'insert into p_three values (1, 4) on conflict on constraint p_three_a_part_key do nothing'
+        ]
+    },
+    {
+        name: "renaming a key's index renames the key",
+        ddl: `
+            create table t (a int unique, b int);
+            alter index t_a_key rename to t_a;
+            alter table t add constraint t_b unique (b);
+            alter table t rename constraint t_b to t_b_renamed;`,
+        statements: [
+            'insert into t values (1) on conflict on constraint t_a do nothing',
+            'insert into t values (1) on conflict on constraint t_a_key do nothing',
+            'insert into t values (1) on conflict on constraint t_b_renamed do nothing'
+        ]
+    },
+    {
         name: 'create table as, with no data, and select into',
         ddl: `
             create table src (id int primary key, a text not null, n numeric(8, 2));
