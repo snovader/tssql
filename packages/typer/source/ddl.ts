@@ -3088,7 +3088,7 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 return;
             }
             let renamed =
-                renameKey(cat, rel, b.subname ?? '', newname) ||
+                renameKey(cat, rel, b.subname ?? '', newname, 'constraint') ||
                 renameForeignKey(cat, rel, b.subname ?? '', newname);
             if (
                 renameNotNull(
@@ -3119,7 +3119,8 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
             let renamed = false;
             for (const r of cat.relations.values()) {
                 if (r.schema === schema) {
-                    renamed = renameKey(cat, r, name, newname) || renamed;
+                    renamed =
+                        renameKey(cat, r, name, newname, 'index') || renamed;
                 }
             }
             if (!renamed) {
@@ -3195,22 +3196,28 @@ function indexSchema(
 }
 
 /**
- * RENAME CONSTRAINT, or of an index, for the keys of `rel`: whether a key had the name. A key
- * unsure of its name that may have had it no longer pins a row, as the catalog can't tell its
- * name from here on, and the new name may be another's.
+ * RENAME CONSTRAINT, or of an index, for the keys of `rel`: whether a key had the name. An
+ * index's name is every key's, since a constraint's index has the constraint's name. A
+ * constraint's is no unique index's that is no constraint: a foreign key of the table may have
+ * that index's name, and RENAME CONSTRAINT renames the foreign key alone. A key unsure of its
+ * name that may have had it no longer pins a row, as the catalog can't tell its name from here
+ * on, and the new name may be another's.
  */
 function renameKey(
     cat: StaticCatalog,
     rel: Relation,
     name: string,
-    newname: string
+    newname: string,
+    named: 'constraint' | 'index'
 ): boolean {
-    const key = rel.keys.find(k => k.unsure == null && k.name === name);
+    const candidates =
+        named === 'index' ? rel.keys : rel.keys.filter(k => !k.index);
+    const key = candidates.find(k => k.unsure == null && k.name === name);
     if (key != null) {
         key.name = given(cat, newname);
         return true;
     }
-    const unsure = rel.keys.filter(k => mayBeNamed(k, name));
+    const unsure = candidates.filter(k => mayBeNamed(k, name));
     for (const k of unsure) {
         cat.warnings.push({
             message: `${rel.name}'s key on (${k.columns.join(', ')}) may be ${name}, which is renamed: the typer can't tell its name, and it pins no row`

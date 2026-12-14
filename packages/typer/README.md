@@ -18,7 +18,7 @@ typer refuses or gives up on.
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 156 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 157 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
@@ -40,7 +40,7 @@ and the counts.
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
 | Statements    | 1,834                   | 1,768       | 1           | 30           | 0          | 26      | 9               | 0 of 617 run     |
-| DDL scenarios | 156 scripts, 690 checks | 134 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| DDL scenarios | 157 scripts, 693 checks | 135 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 

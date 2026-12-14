@@ -898,6 +898,18 @@ export const scenarios: Scenario[] = [
         ]
     },
     {
+        name: 'RENAME CONSTRAINT renames a foreign key, and not a unique index of its name',
+        ddl: `
+            create table r (id int primary key);
+            create table z (a int, b int);
+            create unique index z_a_fkey on z (a);
+            alter table z add foreign key (a) references r;
+            alter table z rename constraint z_a_fkey to z_c_not_null;
+            alter table z add column c int not null default 0;
+            alter table z drop constraint z_c_not_null1;
+            drop index z_a_fkey;`
+    },
+    {
         name: "renaming a key's index renames the key",
         ddl: `
             create table t (a int unique, b int);
