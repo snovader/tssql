@@ -72,6 +72,123 @@ export const scenarios: Scenario[] = [
             alter table u drop constraint a_nn;`
     },
     {
+        name: 'LIKE copies NOT NULL constraints under their names, whatever the options',
+        ddl: `
+            create table src (id int not null, a int constraint a_set not null, b int);
+            create table parent (p int not null);
+            create table child (c int) inherits (parent);
+            create table keyed (k int primary key);
+            create table plain (like src);
+            create table with_all (like src including all);
+            create table with_constraints (like src including constraints);
+            create table from_child (like child);
+            create table from_keyed (like keyed);
+            alter table plain drop constraint src_id_not_null, drop constraint a_set;
+            alter table with_all drop constraint src_id_not_null;
+            alter table with_constraints drop constraint a_set;
+            alter table from_child drop constraint parent_p_not_null;
+            alter table from_keyed drop constraint keyed_k_not_null;`
+    },
+    {
+        name: 'two NOT NULL constraints that LIKE copies under one name are refused',
+        ddl: `
+            create table s1 (a int constraint nn not null);
+            create table s2 (b int constraint nn not null);
+            create table t (like s1, like s2);`
+    },
+    {
+        name: 'a NOT NULL constraint named as one that LIKE copies is refused',
+        ddl: `
+            create table src (id int not null);
+            create table t (x int constraint src_id_not_null not null, like src);`
+    },
+    {
+        name: 'a default NOT NULL constraint name takes a number where a constraint of the schema has it',
+        ddl: `
+            create table a (b_x int not null);
+            create table a_b (like a, x int not null);
+            alter table a_b drop constraint a_b_x_not_null1;
+            create table r (id int primary key);
+            create table t (w int constraint c_id_not_null check (w > 0), v int constraint d_id_not_null references r, u int constraint e_id_not_null unique);
+            create table c (id int not null);
+            create table d (id int not null);
+            create table e (id int not null);
+            alter table c drop constraint c_id_not_null1;
+            alter table d drop constraint d_id_not_null1;
+            alter table e drop constraint e_id_not_null1;
+            create function nothing() returns trigger language plpgsql as $$ begin return null; end $$;
+            create constraint trigger f_id_not_null after insert on r for each row execute function nothing();
+            create table f (x int);
+            alter table f add column id int not null default 0;
+            alter table f drop constraint f_id_not_null1;`
+    },
+    {
+        name: 'a default NOT NULL constraint name may be a relation, an index, or another schema’s constraint',
+        ddl: `
+            create table c_id_not_null (x int);
+            create table r (id int);
+            create unique index d_id_not_null on r (id);
+            create schema other;
+            create table other.t (x int constraint e_id_not_null check (x > 0));
+            create table c (id int not null);
+            create table d (id int not null);
+            create table e (id int);
+            alter table e alter column id set not null;
+            alter table c drop constraint c_id_not_null;
+            alter table d drop constraint d_id_not_null;
+            alter table e drop constraint e_id_not_null;`
+    },
+    {
+        name: 'a default NOT NULL constraint name is cut to 63 bytes',
+        ddl: `
+            create table cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc (dddddddddddddddddddddddddddddddddddddddddd int not null, "éééééééééééééééééééééééééééééééééééééééé" int not null);
+            alter table cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc drop constraint ccccccccccccccccccccccccccc_dddddddddddddddddddddddddd_not_null;
+            alter table cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc drop constraint "ccccccccccccccccccccccccccc_ééééééééééééé_not_null";`
+    },
+    {
+        name: 'a child has its parents’ NOT NULL constraints under their names, but for those it declares',
+        ddl: `
+            create table p (id int not null, a int constraint a_set not null, b int);
+            create table q (b int not null);
+            create table kid () inherits (p);
+            create table grandkid () inherits (kid);
+            create table declares (id int not null, a int constraint mine not null) inherits (p);
+            create table two (b int) inherits (p, q);
+            alter table p drop constraint p_id_not_null;
+            alter table p drop constraint a_set;
+            alter table declares drop constraint mine;
+            alter table q drop constraint q_b_not_null;
+            alter table p add column x int not null default 0;
+            alter table p alter column b set not null;
+            alter table p add constraint a_again not null a;
+            alter table p rename constraint a_again to a_required;
+            alter table p drop constraint p_x_not_null, drop constraint a_required;`
+    },
+    {
+        name: 'a partition has its parent’s NOT NULL constraints, an attached one under its own names',
+        ddl: `
+            create table parted (k int, id int not null, a int, b int) partition by list (k);
+            create table part1 partition of parted for values in (1);
+            create table part2 (k int, id int constraint part2_id_set not null, a int, b int);
+            alter table parted attach partition part2 for values in (2);
+            create table part3 partition of parted (b constraint b_set not null) for values in (3);
+            alter table parted add constraint a_set not null a;
+            alter table parted rename constraint a_set to a_required;
+            alter table parted drop constraint parted_id_not_null, drop constraint a_required;
+            alter table part3 drop constraint b_set;`
+    },
+    {
+        name: 'dropping a parent’s NOT NULL constraint with ONLY leaves the children’s',
+        ddl: `
+            create table p (id int not null);
+            create table kid () inherits (p);
+            alter table only p drop constraint p_id_not_null;
+            create table q (id int not null) partition by list (id);
+            create table part partition of q for values in (1);
+            alter table q detach partition part;
+            alter table q drop constraint q_id_not_null;`
+    },
+    {
         name: 'dropping NOT NULL of a primary key column is refused',
         ddl: `
             create table t (a int primary key);

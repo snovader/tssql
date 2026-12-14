@@ -150,6 +150,16 @@ export interface Column {
     /** The name of the column's NOT NULL constraint, which DROP CONSTRAINT may name. */
     notNullName?: string;
     /**
+     * Postgres chose the NOT NULL constraint's name, where something the catalog doesn't follow
+     * may have taken `notNullName` first: the constraint is named one of the stem's names.
+     */
+    notNullUnsure?: NameStem;
+    /**
+     * The NOT NULL constraint is the parents' alone: dropping a parent's drops it. One the table
+     * declares itself as well stays.
+     */
+    notNullInherited?: boolean;
+    /**
      * The column is there only for a parent's: dropped from the parent, it is dropped here. One
      * the table also declares itself stays.
      */

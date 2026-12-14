@@ -18,7 +18,7 @@ typer refuses or gives up on.
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 137 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 146 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
@@ -40,7 +40,7 @@ and the counts.
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
 | Statements    | 1,834                   | 1,768       | 1           | 30           | 0          | 26      | 9               | 0 of 617 run     |
-| DDL scenarios | 137 scripts, 573 checks | 115 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| DDL scenarios | 146 scripts, 620 checks | 124 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -365,7 +365,8 @@ the versions is read as Postgres 19 has it.
   (psql) would keep what came before BEGIN.
 - **Not refused, though Postgres refuses the script:** a default of the wrong
   type; a SQL function whose body is wrong (bodies are not read); dropping a
-  function a view uses; dropping a CHECK constraint that does not exist; an
+  function a view uses; dropping a CHECK constraint that does not exist;
+  dropping or renaming a child's inherited NOT NULL constraint on its own; an
   extension Postgres does not have; rows that break a constraint.
 - **Dropping or retyping a column a view uses** is found by typing the view's
   query again. A view that reads the column only inside a subquery's `*` can be
@@ -391,9 +392,22 @@ the versions is read as Postgres 19 has it.
   have numbered it, and the catalog can't tell. A DROP that may name that key
   drops it, a RENAME lets it go with a warning, and ON CONFLICT ON CONSTRAINT by
   any of its names gives up. A key can still be numbered differently for a name
-  that the catalog never sees: a domain's constraint, a constraint trigger, an
-  identity column's sequence named in its options, or an index that
-  `ALTER TABLE ... SET SCHEMA` moves into the schema.
+  that the catalog never sees: a domain's constraint, an identity column's
+  sequence named in its options, or an index that `ALTER TABLE ... SET SCHEMA`
+  moves into the schema.
+- **The names of NOT NULL constraints** are Postgres' too, so that DROP
+  CONSTRAINT leaves no column NOT NULL that Postgres made nullable. One that its
+  statement doesn't name takes the table's name, the column's and `not_null`,
+  cut to 63 bytes, and numbered (`t_a_not_null1`) where a constraint of the
+  schema has the name. Where a name that the catalog keeps may be a
+  constraint's, the NOT NULL constraint is unsure of its name, and a DROP that
+  may name it drops it. LIKE copies a table's NOT NULL constraints under their
+  names, whatever its options. A child of INHERITS or PARTITION OF has its
+  parents' under theirs, but for those it declares itself, and an attached
+  partition keeps its own. Dropping a parent's NOT NULL constraint drops the
+  children's that are the parent's alone, and renaming it renames theirs. A
+  child of two parents keeps the constraint while either parent has it, but the
+  catalog drops it with either, and calls the column nullable.
 - **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
   hold NULLs, though Postgres marks it NOT NULL.
