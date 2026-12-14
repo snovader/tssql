@@ -26,3 +26,6 @@ insert into kept values (1);
 insert into mixed_copy values (1);
 insert into places_copy values (1);
 insert into links values (null, null, null, 1, 1, 1);
+insert into replaced values (1);
+insert into deferred_using values (1);
+insert into shown values (1);

@@ -256,6 +256,23 @@ export const cases: Case[] = [
             'insert into links values (null, null, null, 2, 2, 2), (null, null, null, 2, 2, 2)',
             ['a', 'b', 'c', 'd', 'e', 'f'].filter(n => n !== column)
         )
+    ),
+    // A key replaced in one ALTER TABLE, and dropped by its name. A key that USING INDEX may
+    // have made deferrable, and one that a rename from another schema's path may have reached.
+    run(
+        'select * from replaced where a = $1',
+        [2],
+        'insert into replaced values (2), (2)'
+    ),
+    run(
+        'select * from deferred_using where a = $1',
+        [2],
+        'insert into deferred_using values (2), (2)'
+    ),
+    run(
+        'select * from shown where a = $1',
+        [2],
+        'insert into shown values (2), (2)'
     )
 ];
 

@@ -791,7 +791,7 @@ function createIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
 
 /** Whether a transaction may hold rows that break the key: its own, or a partition's. */
 const defers = (k: Key): boolean =>
-    k.deferrable === true || k.partitionDeferrable === true;
+    k.deferrable === true || k.mayDefer === true;
 
 /** Whether two keys are over the same columns, in any order. */
 function sameKeyColumns(a: Key, b: Key): boolean {
@@ -854,7 +854,7 @@ function deferParentsKeys(
 /** A key that `rel` gets, marked where a partition's deferrable key stands in for it. */
 function withPartitionsDeferrable(rel: Relation, key: Key): Key {
     if (!key.deferrable && partitionDefers(rel, key)) {
-        key.partitionDeferrable = true;
+        key.mayDefer = true;
     }
     return key;
 }
@@ -867,7 +867,7 @@ function deferForPartition(cat: StaticCatalog, rel: Relation, key: Key): void {
     if (defers(key)) {
         return;
     }
-    key.partitionDeferrable = true;
+    key.mayDefer = true;
     if (!rel.partition) {
         return;
     }
@@ -1572,6 +1572,40 @@ function inheritNotNull(column: Column, from: Column): void {
     }
 }
 
+/**
+ * NOT NULL ... NOT VALID on a nullable column. Its name, given or chosen, is taken all the same:
+ * the catalog keeps it among the names it doesn't follow, so that a NOT NULL that would take it
+ * is unsure of its name.
+ */
+function invalidNotNull(
+    cat: StaticCatalog,
+    rel: Relation,
+    column: Column,
+    name: string | undefined
+): void {
+    const others = othersOf(cat, rel.schema);
+    if (name == null) {
+        addOtherStem(others, notNullStem(rel.name, column.name));
+        return;
+    }
+    others.constraints.add(name);
+    column.notNullInvalid = name;
+}
+
+/**
+ * SET NOT NULL. Where the column has a NOT VALID constraint, Postgres validates it, under its
+ * name. The catalog may have missed that constraint's drop, so it is also any of the names that
+ * Postgres would choose.
+ */
+function validateNotNull(rel: Relation, column: Column): void {
+    if (!column.notNull && column.notNullInvalid != null) {
+        column.notNullName = column.notNullInvalid;
+        column.notNullUnsure = notNullStem(rel.name, column.name);
+    }
+    delete column.notNullInvalid;
+    column.notNull = true;
+}
+
 /** Whether a statement that names a constraint `name` may mean the column's NOT NULL. */
 function mayNameNotNull(column: Column, name: string): boolean {
     return (
@@ -1640,10 +1674,7 @@ function checkForeignKey(
     if (target == null) {
         return;
     }
-    const self =
-        target.relname === rel.name &&
-        (target.schemaname == null || target.schemaname === rel.schema);
-    const to = self ? rel : findRelation(cat, target);
+    const to = referencedTable(cat, rel, target);
     if (refColumns.length === 0) {
         const primary = to.keys.find(k => k.primary);
         if (primary == null) {
@@ -1682,6 +1713,34 @@ function checkForeignKey(
                 : `there is no unique constraint matching given keys for referenced table "${to.name}"`
         );
     }
+}
+
+/**
+ * The table a foreign key references. Postgres finds it by the search path once the table that
+ * the key is on exists, so an unqualified name finds that table only where no schema before its
+ * own has a table of the name. CREATE TABLE checks its foreign keys before the catalog has it.
+ */
+function referencedTable(
+    cat: StaticCatalog,
+    rel: Relation,
+    target: Body<'RangeVar'>
+): Relation {
+    if (target.relname === rel.name) {
+        const schemas =
+            target.schemaname == null
+                ? ['pg_temp', ...cat.searchPath]
+                : [target.schemaname];
+        for (const schema of schemas) {
+            if (schema === rel.schema) {
+                return rel;
+            }
+            const found = cat.relations.get(`${schema}.${rel.name}`);
+            if (found != null) {
+                return found;
+            }
+        }
+    }
+    return findRelation(cat, target);
 }
 
 /**
@@ -2303,7 +2362,7 @@ function constraintUsingIndex(
     const index = rel.keys.find(k => k.index && mayBeNamed(k, indexName));
     if (index == null || index.unsure != null) {
         // Postgres refuses any other index, but this one may be a unique index the catalog
-        // leaves out, such as one over an expression.
+        // leaves out, such as one over an expression. alterTable marks the indexes that may be it.
         throw new GiveUp(
             `constraint using index ${indexName}, which is no unique index of ${rel.name} that the typer follows`
         );
@@ -2382,6 +2441,8 @@ function tableConstraint(
                     if (c.is_no_inherit) {
                         col.notNullNoInherit = true;
                     }
+                } else if (!col.notNull) {
+                    invalidNotNull(cat, rel, col, c.conname);
                 }
             }
             break;
@@ -2416,15 +2477,69 @@ function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
     if (rel == null) {
         return;
     }
-    const cmds = (b.cmds ?? []).map(cmd => get(cmd, 'AlterTableCmd') ?? {});
+    const cmds = dropsFirst(
+        (b.cmds ?? []).map(cmd => get(cmd, 'AlterTableCmd') ?? {})
+    );
     // All of an ALTER TABLE's changes happen, or none.
     const undo = cmds.length > 1 ? cat.snapshot() : undefined;
     try {
         alterRelation(cat, rel, cmds, b.relation?.inh === true);
     } catch (e) {
         undo?.();
+        if (e instanceof GiveUp) {
+            deferUsingIndexes(cat, rel, cmds);
+        }
         throw e;
     }
+}
+
+/**
+ * After a give-up on an ALTER TABLE, which Postgres runs whole. A deferrable constraint that it
+ * made USING INDEX may be of any index that may have the name, which may defer from then on.
+ */
+function deferUsingIndexes(
+    cat: StaticCatalog,
+    rel: Relation,
+    cmds: Array<Body<'AlterTableCmd'>>
+): void {
+    // The undo puts copies of the relations back
+    const table = cat.relations.get(`${rel.schema}.${rel.name}`) ?? rel;
+    for (const cmd of cmds) {
+        const con =
+            cmd.subtype === 'AT_AddConstraint'
+                ? get(cmd.def, 'Constraint')
+                : undefined;
+        const index = con?.indexname;
+        if (con == null || index == null || !isDeferrableKey(con)) {
+            continue;
+        }
+        for (const k of table.keys) {
+            if (k.index && mayBeNamed(k, index)) {
+                k.mayDefer = true;
+            }
+        }
+    }
+}
+
+/** The subcommands that Postgres runs in its first pass, AT_PASS_DROP. */
+const dropPass = new Set([
+    'AT_DropColumn',
+    'AT_DropConstraint',
+    'AT_DropNotNull'
+]);
+
+/**
+ * An ALTER TABLE's subcommands in the order that Postgres runs them, as far as it matters to the
+ * catalog: its drops before the rest, each in the order written. So `ADD UNIQUE (a), DROP
+ * CONSTRAINT t_a_key` gives the new key the name that the old one had.
+ */
+function dropsFirst(
+    cmds: Array<Body<'AlterTableCmd'>>
+): Array<Body<'AlterTableCmd'>> {
+    const drops = cmds.filter(c => dropPass.has(c.subtype ?? ''));
+    return drops.length === 0
+        ? cmds
+        : [...drops, ...cmds.filter(c => !dropPass.has(c.subtype ?? ''))];
 }
 
 /** ALTER TABLE subcommands that reach the tables inheriting from the one altered. */
@@ -2452,15 +2567,21 @@ function alterRelation(
     const notNull = new Set(
         rel.columns.filter(x => x.notNull).map(x => x.name)
     );
+    // Postgres adds the foreign keys in a pass after the others' (AT_PASS_ADD_OTHERCONSTR), and
+    // names and checks them then: a key or a column that a later subcommand adds may be what one
+    // references. With one subcommand there's nothing to wait for, and no snapshot to undo the
+    // change, so its foreign keys are checked as it runs.
+    const checkLater = cmds.length > 1;
     try {
-        // Postgres adds the foreign keys in a pass after the others' (AT_PASS_ADD_OTHERCONSTR),
-        // and names them then.
         const foreign: ForeignKeyConstraint[] = [];
         for (const cmd of cmds) {
-            alterCommand(cat, rel, cmd, recurse, foreign);
+            alterCommand(cat, rel, cmd, recurse, foreign, checkLater);
         }
         if (parent == null) {
             for (const fk of foreign) {
+                if (checkLater) {
+                    checkForeignKey(cat, rel, fk.target, fk.refColumns);
+                }
                 addForeignKey(cat, rel, fk);
             }
         }
@@ -2633,6 +2754,7 @@ function dropNotNull(cat: StaticCatalog, rel: Relation, x: Column): void {
     }
     x.notNull = false;
     forgetNotNull(x);
+    delete x.notNullInvalid;
     // Views and generated columns over it may be NULL now; they are not re-derived.
     const key = `${rel.schema}.${rel.name}`;
     for (const v of cat.relations.values()) {
@@ -2744,7 +2866,8 @@ function alterCommand(
     rel: Relation,
     c: Body<'AlterTableCmd'>,
     recurse: boolean,
-    foreign: ForeignKeyConstraint[]
+    foreign: ForeignKeyConstraint[],
+    checkLater: boolean
 ): void {
     const col = (): Column => {
         const found = rel.columns.find(x => x.name === c.name);
@@ -2769,8 +2892,10 @@ function alterCommand(
             const definition = columnDef(cat, def);
             rel.columns.push(definition.column);
             try {
-                for (const fk of definition.foreignKeys) {
-                    checkForeignKey(cat, rel, fk.target, fk.refColumns);
+                if (!checkLater) {
+                    for (const fk of definition.foreignKeys) {
+                        checkForeignKey(cat, rel, fk.target, fk.refColumns);
+                    }
                 }
                 checkExpressions(cat, rel, definition.checks);
             } catch (e) {
@@ -2795,7 +2920,7 @@ function alterCommand(
             dropColumn(cat, rel, c.name ?? '', c.behavior === 'DROP_CASCADE');
             return;
         case 'AT_SetNotNull':
-            col().notNull = true;
+            validateNotNull(rel, col());
             return;
         case 'AT_DropNotNull':
             dropNotNull(cat, rel, col());
@@ -2850,7 +2975,9 @@ function alterCommand(
         case 'AT_AddConstraint': {
             const con = get(c.def, 'Constraint') ?? {};
             if (con.contype === 'CONSTR_FOREIGN') {
-                checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs));
+                if (!checkLater) {
+                    checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs));
+                }
                 foreign.push(foreignKeyConstraint(con));
                 return;
             }
@@ -2890,6 +3017,11 @@ function alterCommand(
             rel.foreignKeys = rel.foreignKeys.filter(
                 k => !mayBeNamed(k, c.name ?? '')
             );
+            for (const x of rel.columns) {
+                if (x.notNullInvalid === c.name) {
+                    delete x.notNullInvalid;
+                }
+            }
             const constrained = rel.columns.filter(x =>
                 mayNameNotNull(x, c.name ?? '')
             );
@@ -3081,7 +3213,16 @@ function renameNotNull(
     for (const x of named) {
         x.notNullName = given(cat, newname);
     }
-    if (recurse) {
+    // An invalid one is renamed too, but its new name stays among those the catalog doesn't
+    // follow: the caller keeps it there, as no NOT NULL that it follows has it.
+    for (const x of rel.columns) {
+        if (x.notNullInvalid === name) {
+            x.notNullInvalid = newname;
+        }
+    }
+    // Postgres renames the children's NOT NULL constraints of the name only with the table's: a
+    // child's own constraint may have the name of a key of the table.
+    if (recurse && named.length > 0) {
         for (const child of rel.children ?? []) {
             renameNotNull(cat, child, name, newname, true);
         }
@@ -3208,22 +3349,27 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
         case 'OBJECT_INDEX': {
             // Renaming a constraint's index renames the constraint.
             const name = b.relation?.relname ?? '';
-            const schema = indexSchema(cat, b.relation);
-            if (schema == null) {
+            const schemas = indexSchemas(cat, b.relation);
+            if (schemas.length === 0) {
                 // An index that the catalog has no name of: the new name may be taken all the same.
                 addOtherName(othersOf(cat, cat.creationSchema), newname);
                 return;
             }
-            let renamed = false;
-            for (const r of cat.relations.values()) {
-                if (r.schema === schema) {
-                    renamed =
-                        renameKey(cat, r, name, newname, 'index') || renamed;
+            // Of several schemas, the catalog can't tell whose index Postgres renamed
+            const sure = schemas.length === 1;
+            for (const schema of schemas) {
+                let renamed = false;
+                for (const r of cat.relations.values()) {
+                    if (r.schema === schema) {
+                        renamed =
+                            renameKey(cat, r, name, newname, 'index', sure) ||
+                            renamed;
+                    }
                 }
-            }
-            if (!renamed) {
-                // An EXCLUDE constraint takes its index's new name too.
-                addOtherName(othersOf(cat, schema), newname);
+                if (!renamed) {
+                    // An EXCLUDE constraint takes its index's new name too.
+                    addOtherName(othersOf(cat, schema), newname);
+                }
             }
             return;
         }
@@ -3267,30 +3413,42 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
 }
 
 /**
- * The schema of the index that a statement names: the one it gives, or the first of the search
- * path with an index that has the name or may have it. None where no schema of the path has
- * such an index that the catalog knows of: Postgres refuses the statement, or skips it under IF
- * EXISTS, unless the catalog never saw the index.
+ * The schemas that may hold the index that a statement names: the one it gives, or those of the
+ * search path with an index that may have the name, up to the first that surely has it. An
+ * index that only may have the name needn't, and Postgres then finds a later schema's. None
+ * where no schema of the path has such an index that the catalog knows of: Postgres refuses the
+ * statement, or skips it under IF EXISTS, unless the catalog never saw the index.
  */
-function indexSchema(
+function indexSchemas(
     cat: StaticCatalog,
     rv: Body<'RangeVar'> | undefined
-): string | undefined {
+): string[] {
     if (rv?.schemaname != null) {
-        return rv.schemaname;
+        return [rv.schemaname];
     }
     const name = rv?.relname ?? '';
     const relations = [...cat.relations.values()];
-    return cat.searchPath.find(schema => {
+    const schemas: string[] = [];
+    for (const schema of cat.searchPath) {
         const others = cat.otherNames.get(schema);
-        return (
-            (others != null && mayBeOthers(others, name, 'relations')) ||
-            relations.some(
-                r =>
-                    r.schema === schema && r.keys.some(k => mayBeNamed(k, name))
-            )
-        );
-    });
+        const keys = relations
+            .filter(r => r.schema === schema)
+            .flatMap(r => r.keys.filter(k => mayBeNamed(k, name)));
+        if (
+            keys.length === 0 &&
+            !(others != null && mayBeOthers(others, name, 'relations'))
+        ) {
+            continue;
+        }
+        schemas.push(schema);
+        if (
+            others?.relations.has(name) === true ||
+            keys.some(k => k.unsure == null)
+        ) {
+            break;
+        }
+    }
+    return schemas;
 }
 
 /**
@@ -3299,18 +3457,22 @@ function indexSchema(
  * constraint's is no unique index's that is no constraint: a foreign key of the table may have
  * that index's name, and RENAME CONSTRAINT renames the foreign key alone. A key unsure of its
  * name that may have had it no longer pins a row, as the catalog can't tell its name from here
- * on, and the new name may be another's.
+ * on, and the new name may be another's. So does one that has the name, where the rename isn't
+ * `sure` to be of `rel`'s.
  */
 function renameKey(
     cat: StaticCatalog,
     rel: Relation,
     name: string,
     newname: string,
-    named: 'constraint' | 'index'
+    named: 'constraint' | 'index',
+    sure = true
 ): boolean {
     const candidates =
         named === 'index' ? rel.keys : rel.keys.filter(k => !k.index);
-    const key = candidates.find(k => k.unsure == null && k.name === name);
+    const key = sure
+        ? candidates.find(k => k.unsure == null && k.name === name)
+        : undefined;
     if (key != null) {
         key.name = given(cat, newname);
         return true;

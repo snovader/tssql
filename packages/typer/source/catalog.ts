@@ -162,6 +162,12 @@ export interface Column {
     /** NOT NULL NO INHERIT: the constraint is the table's alone, and no child takes it. */
     notNullNoInherit?: boolean;
     /**
+     * The name of a NOT NULL ... NOT VALID constraint, which leaves the column nullable, since
+     * the rows already there may hold NULLs. SET NOT NULL validates it under this name. The
+     * catalog may not have seen it go, so that constraint is unsure of its name.
+     */
+    notNullInvalid?: string;
+    /**
      * The column is there only for a parent's: dropped from the parent, it is dropped here. One
      * the table also declares itself stays.
      */
@@ -183,12 +189,13 @@ export interface Key {
      */
     deferrable?: boolean;
     /**
-     * A partition's deferrable key stands in for this one, which is immediate itself: Postgres
-     * attaches the partition's index to it as it is. A transaction may hold rows of that
-     * partition that break it, so it pins no row. It is a key in every other way, and a foreign
+     * Immediate as far as the catalog knows, but a transaction may hold rows that break it, so it
+     * pins no row. A partition's deferrable key stands in for it: Postgres attaches the
+     * partition's index to it as it is. Or a deferrable USING INDEX that the typer gave up on may
+     * have made its index a deferrable constraint. It is a key in every other way, and a foreign
      * key can reference it.
      */
-    partitionDeferrable?: boolean;
+    mayDefer?: boolean;
     /**
      * The names that its index has for its columns, INCLUDE columns too, where a column was
      * renamed since: RENAME COLUMN leaves an index's own names, and Postgres names a copy of
