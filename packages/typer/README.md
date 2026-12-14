@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,843 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,844 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,843                   | 1,777       | 1           | 30           | 0          | 26      | 9               | 0 of 626 run     |
+| Statements    | 1,844                   | 1,778       | 1           | 30           | 0          | 26      | 9               | 0 of 627 run     |
 | DDL scenarios | 165 scripts, 716 checks | 143 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -360,6 +360,11 @@ the versions is read as Postgres 19 has it.
   (`perform pg_sleep(1)`, `perform set_config(...)`), is ignored. A call made
   otherwise (`select app.migrate()` at the top level of a file, or inside the
   block with SELECT or an assignment) is not followed.
+- **An ALTER TABLE subcommand that the static typer can't follow**, such as
+  `ADD CONSTRAINT ... USING INDEX` of an index over an expression, is skipped
+  with a warning. The statement's other subcommands are followed, since Postgres
+  ran them all: a DROP CONSTRAINT beside it still drops its key. An error in any
+  subcommand refuses the whole statement, as in Postgres.
 - **ROLLBACK** undoes what the file did since it began or last committed, as
   when the file is sent as one query; a tool that sends statement by statement
   (psql) would keep what came before BEGIN.

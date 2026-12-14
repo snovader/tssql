@@ -230,3 +230,10 @@ alter table self_old rename to self_new;
 alter table self_new drop constraint self_old_pkey cascade;
 alter table self_new add unique (b);
 alter table self_new drop constraint self_new_b_key;
+
+-- An ALTER TABLE that the typer gives up on in one subcommand: Postgres ran it whole, so its
+-- other subcommands are followed. Here the DROP CONSTRAINT drops undone_a_key.
+create table undone (a int, b int, unique (a));
+create index on undone ((b + 1));
+create unique index on undone (b);
+alter table undone drop constraint undone_a_key, add constraint undone_c unique using index undone_b_idx;

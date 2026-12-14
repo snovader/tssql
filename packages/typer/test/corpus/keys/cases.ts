@@ -292,6 +292,13 @@ export const cases: Case[] = [
         [2],
         'insert into self_new values (2, null, 2), (3, null, 2)',
         ['parent']
+    ),
+    // A key that an ALTER TABLE dropped, though the typer gave up on another of its subcommands
+    run(
+        'select * from undone where a = $1',
+        [2],
+        'insert into undone values (2, 2), (2, 3)',
+        ['b']
     )
 ];
 
