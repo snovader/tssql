@@ -48,7 +48,7 @@
   },
   "scripts": {
     "build": "rolldown -c && tsc -p tsconfig.dist.json",
-    "prepack": "node ../../scripts/require-yarn.ts && yarn build"
+    "prepack": "require-yarn && yarn build"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.6.3",
@@ -59,7 +59,8 @@
   },
   "devDependencies": {
     "@electric-sql/pglite-socket": "0.3.3",
-    "@snovader/tsconfig": "^0.1.0",
+    "@snovader/pack": "^0.1.0",
+    "@snovader/tsconfig": "^0.2.0",
     "kysely": "^0.29.9",
     "rolldown": "^1.5.0",
     "tssql": "workspace:*",
