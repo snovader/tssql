@@ -1,6 +1,6 @@
 // What the static catalog makes of DDL: views typed at CREATE, migrations replayed in order,
 // domains, generated columns, extensions and the search path, and the names Postgres gives keys
-// where it can't tell them.
+// and foreign keys where it can't tell them.
 import { describe, expect, it } from 'hypotes';
 import { SchemaError } from '../source/ddl.ts';
 import { Schema } from '../source/typer.ts';
@@ -164,7 +164,7 @@ describe('the static catalog', () => {
     });
 });
 
-describe('the names Postgres gives keys', () => {
+describe('the names Postgres gives keys and foreign keys', () => {
     // The names below were measured on PGlite 0.6.3 (Postgres 19). A key that its statement
     // names not takes the first free name of the table, its columns and a label, as
     // test/corpus/ddl/scenarios.ts checks against PGlite. Where an index or a sequence that the
@@ -216,6 +216,28 @@ describe('the names Postgres gives keys', () => {
         expect(schema.warnings.map(w => w.message)).toEqual([
             'constraint using index t_lower_idx1, which is no unique index of t that the typer follows'
         ]);
+    });
+
+    it('is unsure of a foreign key name that a CHECK constraint may have, not an index', async () => {
+        // Postgres names the foreign keys t_a_fkey1, after the CHECK constraint, and u_a_fkey,
+        // since it numbers a foreign key's name only against constraints. Each is renamed to the
+        // name its table's key on b would take, which then takes t_b_key1 and u_b_key1.
+        const schema = await schemaOf(`
+            create table r (id int primary key);
+            create table t (a int references r, b int, constraint t_a_fkey check (a > 0));
+            create index u_a_fkey on r (id);
+            create sequence u_a_fkey1;
+            create table u (a int references r, b int);
+            alter table t rename constraint t_a_fkey1 to t_b_key;
+            alter table u rename constraint u_a_fkey to u_b_key;
+            alter table t add unique (b);
+            alter table u add unique (b);`);
+        const conflict = (table: string, name: string): string =>
+            `insert into ${table} values (1) on conflict on constraint ${name} do nothing`;
+        expect(schema.type(conflict('t', 't_b_key1')).kind).toBe('gave-up');
+        expect(schema.type(conflict('u', 'u_b_key1')).kind).toBe('typed');
+        expect(schema.type(conflict('u', 'u_b_key')).kind).toBe('error');
+        expect(schema.warnings).toEqual([]);
     });
 
     it('lets a key unsure of its name go, where a statement may rename it', async () => {

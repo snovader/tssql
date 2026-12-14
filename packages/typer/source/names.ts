@@ -1,12 +1,13 @@
-// The names Postgres gives an index, and the constraint it backs, where the statement names none:
-// indexcmds.c's ChooseIndexName and ChooseIndexColumnNames, and namespace.c's makeObjectName.
-// A name is the table's, then the index's columns, then a label (`pkey`, `key`, `idx`), cut to
-// 63 bytes. Where a relation of the schema, or for a constraint any constraint of it, already
-// has the name, ChooseRelationName appends 1, 2, ... to the label. A NOT NULL constraint's name
-// is made alike, by ChooseConstraintName, from the table, its column and `not_null`, but only a
-// constraint of the schema takes it. This module makes the names a stem stands for, and keeps
-// the names of what the catalog doesn't follow; which name is free is the catalog's to say, in
-// ddl.ts.
+// The names Postgres gives an index, the constraint it backs, a foreign key and a NOT NULL
+// constraint, where the statement names none: indexcmds.c's ChooseIndexName and
+// ChooseIndexColumnNames, tablecmds.c's ChooseForeignKeyConstraintNameAddition, and namespace.c's
+// makeObjectName. A name is the table's, then the columns' (a NOT NULL's column), then a label
+// (`pkey`, `key`, `idx`, `fkey`, `not_null`), cut to 63 bytes. Where the name is taken,
+// ChooseRelationName and ChooseConstraintName append 1, 2, ... to the label: for an index, where
+// a relation of the schema has the name, for a key, where a relation or a constraint of the
+// schema has it, and for a foreign key or a NOT NULL constraint, where a constraint has it. This
+// module makes the names a stem stands for, and keeps the names of what the catalog doesn't
+// follow; which name is free is the catalog's to say, in ddl.ts.
 import { Buffer } from 'node:buffer';
 
 /** Postgres' NAMEDATALEN: a name has at most 63 bytes. */
@@ -103,12 +104,12 @@ function indexColumnNames(columns: string[]): string[] {
 }
 
 /**
- * ChooseIndexNameAddition: the columns' names joined by `_`. Postgres stops at the column that
- * takes them past 63 bytes, since makeObjectName cuts the rest.
+ * ChooseIndexNameAddition and ChooseForeignKeyConstraintNameAddition: the names joined by `_`.
+ * Postgres stops at the name that takes them past 63 bytes, since makeObjectName cuts the rest.
  */
-function nameAddition(columns: string[]): string {
+function nameAddition(names: string[]): string {
     let addition = '';
-    for (const name of indexColumnNames(columns)) {
+    for (const name of names) {
         addition += addition === '' ? name : `_${name}`;
         if (byteLength(addition) > nameBytes) {
             break;
@@ -135,14 +136,27 @@ export function indexStem(
     }
     return {
         table,
-        columns: nameAddition(columns),
+        columns: nameAddition(indexColumnNames(columns)),
         label: kind === 'unique' ? 'key' : 'idx'
     };
 }
 
 /**
- * Whether a statement that names `name` may mean the key: by its name, or where the key is
- * unsure of its name, by any of its stem's.
+ * The stem of the default name of a foreign key of `table` over `columns`, its referencing ones:
+ * `t_a_b_fkey`. A column named twice is named twice, as `t_a_a_fkey`, unlike an index's.
+ */
+export function foreignKeyStem(table: string, columns: string[]): NameStem {
+    return { table, columns: nameAddition(columns), label: 'fkey' };
+}
+
+/** The stem of the default name of a NOT NULL constraint of `table`'s `column`: `t_a_not_null`. */
+export function notNullStem(table: string, column: string): NameStem {
+    return { table, columns: column, label: 'not_null' };
+}
+
+/**
+ * Whether a statement that names `name` may mean the key or the foreign key: by its name, or
+ * where it is unsure of its name, by any of its stem's.
  */
 export function mayBeNamed(
     key: { name: string; unsure?: NameStem },
@@ -154,16 +168,30 @@ export function mayBeNamed(
 }
 
 /**
+ * What takes a default name in Postgres: a relation of the schema, for an index's name
+ * (ChooseRelationName), a relation or a constraint, for a key's, and a constraint, for a foreign
+ * key's (ChooseConstraintName).
+ */
+export type TakenBy = 'relations' | 'relations and constraints' | 'constraints';
+
+/**
  * The names in a schema of what the catalog doesn't follow, such as sequences, other indexes and
- * CHECK constraints, which a key's default name may not take. Plain data, which the catalog's
- * snapshot clones.
+ * CHECK constraints, which a default name may not take. Plain data, which the catalog's snapshot
+ * clones.
  */
 export interface OtherNames {
-    names: Set<string>;
+    /** Names of relations: sequences and indexes. */
+    relations: Set<string>;
     /**
-     * Stems of default names, by their first name. A stem whose numbered names makeObjectName
-     * cuts is also here by each of those without its number, with the number's count of digits:
-     * `cutKey`.
+     * Names of constraints: CHECK, EXCLUDE and trigger ones. An EXCLUDE constraint's index has
+     * its name.
+     */
+    constraints: Set<string>;
+    /**
+     * Stems of default names, by their first name. A stem's label says what may have its names:
+     * no name of an index's stem is a foreign key's, nor the other way round. A stem whose
+     * numbered names makeObjectName cuts is also here by each of those without its number, with
+     * the number's count of digits: `cutKey`.
      */
     stems: Map<string, NameStem[]>;
     /** Labels, where any default name with the label may be taken: an expression's index's. */
@@ -171,7 +199,12 @@ export interface OtherNames {
 }
 
 export function otherNames(): OtherNames {
-    return { names: new Set(), stems: new Map(), labels: new Set() };
+    return {
+        relations: new Set(),
+        constraints: new Set(),
+        stems: new Map(),
+        labels: new Set()
+    };
 }
 
 /**
@@ -203,14 +236,23 @@ export function addOtherStem(others: OtherNames, stem: NameStem): void {
     }
 }
 
-/** Whether something the catalog doesn't follow may have the name. */
-export function mayBeOthers(others: OtherNames, name: string): boolean {
-    if (others.names.has(name)) {
+/** Whether something the catalog doesn't follow, of what `by` says, may have the name. */
+export function mayBeOthers(
+    others: OtherNames,
+    name: string,
+    by: TakenBy
+): boolean {
+    const relations = by !== 'constraints';
+    const constraints = by !== 'relations';
+    if (
+        (relations && others.relations.has(name)) ||
+        (constraints && others.constraints.has(name))
+    ) {
         return true;
     }
     const digits = /\d*$/.exec(name)?.[0] ?? '';
     const label = /_([a-z]+)\d*$/.exec(name)?.[1];
-    if (label != null && others.labels.has(label)) {
+    if (relations && label != null && others.labels.has(label)) {
         return true;
     }
     // A stem's name with a number is its first name with the number, unless the number made

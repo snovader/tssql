@@ -911,6 +911,101 @@ export const scenarios: Scenario[] = [
         ]
     },
     {
+        name: 'default foreign key names are cut to 63 bytes, the longer part first',
+        // Each table's second foreign key is renamed by the name Postgres gave it, to the name its
+        // key on b then would have: the key takes a number only where the catalog knows the name.
+        ddl: `
+            create table r (id int primary key, x int, unique (id, x));
+            create table ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff (a int references r references r, b int);
+            alter table ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff rename constraint fffffffffffffffffffffffffffffffffffffffffffffffffffffff_a_fkey1 to fffffffffffffffffffffffffffffffffffffffffffffffffffffffff_b_key;
+            alter table ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff add unique (b);
+            create table c (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa int references r references r, b int);
+            alter table c rename constraint c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_fkey1 to c_b_key;
+            alter table c add unique (b);
+            create table "ééééééééééééééééééééééééééééééé" (a int references r references r, b int);
+            alter table "ééééééééééééééééééééééééééééééé" rename constraint "ééééééééééééééééééééééééééé_a_fkey1" to "éééééééééééééééééééééééééééé_b_key";
+            alter table "ééééééééééééééééééééééééééééééé" add unique (b);
+            create table m (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa int, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb int, b int, foreign key (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) references r (id, x), foreign key (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) references r (id, x));
+            alter table m rename constraint m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbb_fkey1 to m_b_key;
+            alter table m add unique (b);`,
+        statements: [
+            'insert into ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff (b) values (1) on conflict on constraint ffffffffffffffffffffffffffffffffffffffffffffffffffffffff_b_key1 do nothing',
+            'insert into c (b) values (1) on conflict on constraint c_b_key1 do nothing',
+            'insert into "ééééééééééééééééééééééééééééééé" (b) values (1) on conflict on constraint "éééééééééééééééééééééééééééé_b_key1" do nothing',
+            'insert into m (b) values (1) on conflict on constraint m_b_key1 do nothing'
+        ]
+    },
+    {
+        name: 'a default foreign key name takes a number where a constraint of the schema has it, not a relation',
+        ddl: `
+            create table r (id int primary key);
+            create table k (x int constraint t_a_fkey unique, y int constraint u_a_fkey references r, z int constraint v_a_fkey not null);
+            create table t (a int references r, b int);
+            create table u (a int references r, b int);
+            create table v (a int references r, b int);
+            create table w_a_fkey (x int);
+            create table w (a int references r, b int);
+            create table x (a int, b int);
+            alter table x add foreign key (a) references r, add foreign key (a) references r;
+            create schema s;
+            create table s.k (q int constraint y_a_fkey unique);
+            create table y (a int references r, b int);
+            create table z (a int, b int, constraint z_a_fkey unique (b));
+            create unique index z_a_fkey1 on z (a);
+            alter table z add foreign key (a) references r;
+            alter table t rename constraint t_a_fkey1 to t_b_key;
+            alter table u rename constraint u_a_fkey1 to u_b_key;
+            alter table v rename constraint v_a_fkey1 to v_b_key;
+            alter table w rename constraint w_a_fkey to w_b_key;
+            alter table x rename constraint x_a_fkey1 to x_b_key;
+            alter table y rename constraint y_a_fkey to y_b_key;
+            alter table z rename constraint z_a_fkey1 to z_b_key;
+            alter table t add unique (b);
+            alter table u add unique (b);
+            alter table v add unique (b);
+            alter table w add unique (b);
+            alter table x add unique (b);
+            alter table y add unique (b);
+            alter table z add unique (b);`,
+        statements: [
+            'insert into t (b) values (1) on conflict on constraint t_b_key1 do nothing',
+            'insert into u (b) values (1) on conflict on constraint u_b_key1 do nothing',
+            'insert into v (b) values (1) on conflict on constraint v_b_key1 do nothing',
+            'insert into w (b) values (1) on conflict on constraint w_b_key1 do nothing',
+            'insert into x (b) values (1) on conflict on constraint x_b_key1 do nothing',
+            'insert into y (b) values (1) on conflict on constraint y_b_key1 do nothing',
+            'insert into z (b) values (1) on conflict on constraint z_b_key1 do nothing'
+        ]
+    },
+    {
+        name: 'foreign keys are named after the other constraints of their statement, in the order given',
+        ddl: `
+            create table r (id int primary key);
+            create table t (a int references r, b int, c int, d int, constraint t_a_fkey unique (b), foreign key (a) references r, constraint t_a_fkey3 unique (c));
+            create table u (a int, b int, constraint u_a_fkey foreign key (b) references r, foreign key (a) references r);
+            create table v (a int, b int);
+            alter table v add foreign key (a) references r, add constraint v_a_fkey unique (b);
+            alter table v add column c int references r constraint v_c_fkey unique;
+            create table w (a int references r, b int);
+            alter table w add foreign key (a) references r, drop constraint w_a_fkey;
+            alter table t rename constraint t_a_fkey2 to t_d_key;
+            alter table u rename constraint u_a_fkey1 to u_b_key;
+            alter table v rename constraint v_a_fkey1 to v_b_key;
+            alter table v rename constraint v_c_fkey1 to v_a_key;
+            alter table w rename constraint w_a_fkey to w_b_key;
+            alter table t add unique (d);
+            alter table u add unique (b);
+            alter table v add unique (b), add unique (a);
+            alter table w add unique (b);`,
+        statements: [
+            'insert into t (d) values (1) on conflict on constraint t_d_key1 do nothing',
+            'insert into u (b) values (1) on conflict on constraint u_b_key1 do nothing',
+            'insert into v (b) values (1) on conflict on constraint v_b_key1 do nothing',
+            'insert into v (b) values (1) on conflict on constraint v_a_key1 do nothing',
+            'insert into w (b) values (1) on conflict on constraint w_b_key1 do nothing'
+        ]
+    },
+    {
         name: 'create table as, with no data, and select into',
         ddl: `
             create table src (id int primary key, a text not null, n numeric(8, 2));
