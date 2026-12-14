@@ -122,11 +122,13 @@ typer's: the types as plain data, read from `pg_type`; what can be NULL, as
 described below; and the cardinality `many`, or `none` for a statement that
 returns no rows. A describer says whether a statement returns rows in
 `returnsRows`. One that can't, as postgres.js can't tell a statement without
-rows from rows without columns, leaves it out, and the statement tells: of the
-statements described with no columns, only a SELECT returns rows. The typer
-keeps the answers of the last 1,000 statements by their text, as `CheckedTyper`
-does. It rejects where the describer does, as for a lost connection, and doesn't
-keep that.
+rows from rows without columns, leaves it out, and the statement tells. Of the
+statements described with no columns, a SELECT returns rows, unless it has an
+INTO. EXECUTE and FETCH are `many`: the statement prepared or the cursor
+declared before decides, and the syntax doesn't show it, so an EXECUTE of a
+DELETE is `many` too. The typer keeps the answers of the last 1,000 statements
+by their text, as `CheckedTyper` does. It rejects where the describer does, as
+for a lost connection, and doesn't keep that.
 
 `PgliteDescriber.open(files, options)` starts PGlite and runs the schema files
 in it. It loads the extensions that the files create from PGlite's contrib

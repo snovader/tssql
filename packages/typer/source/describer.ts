@@ -5,7 +5,7 @@
 // types come from DatabaseCatalog, what can be NULL from nullability.ts, and how many rows from
 // whether there are any, which is all that Postgres says.
 import { loadModule, parseSync } from 'libpg-query';
-import { get } from './ast.ts';
+import { get, type Body } from './ast.ts';
 import { DatabaseCatalog, type Query } from './database-catalog.ts';
 import { describedNullability, type ColumnOrigin } from './nullability.ts';
 import { StatementCache } from './statement-cache.ts';
@@ -83,11 +83,14 @@ export async function typeDescribed(
 
 /**
  * Whether a statement that was described with no columns returns rows all the same, where the
- * describer didn't say. Of the statements that Postgres prepares, only a SELECT does: one with
- * an empty select list, or of a table without columns. A write's RETURNING has a column or
- * Postgres refuses it, and SELECT INTO makes a table. The corpus checks this against what PGlite
- * says. A statement that the parser doesn't take is taken to return rows: `many` is what's said
- * where it isn't known.
+ * describer didn't say. A SELECT does: one with an empty select list, or of a table without
+ * columns. A write's RETURNING has a column or Postgres refuses it, and SELECT INTO makes a
+ * table. EXECUTE and FETCH give the rows of a statement prepared or a cursor declared before,
+ * which the syntax doesn't show: `execute p` of `prepare p as select from t` returns rows without
+ * columns, of `prepare p as delete from t` none. Each is taken to return rows, as a statement
+ * that the parser doesn't take is: `many` is what's said where it isn't known. MOVE returns none,
+ * and EXPLAIN and SHOW have a column. The corpus and describer.test.ts check this against what
+ * PGlite says.
  */
 async function returnsRowsUndescribed(sql: string): Promise<boolean> {
     if (sql.trim() === '') {
@@ -102,7 +105,23 @@ async function returnsRowsUndescribed(sql: string): Promise<boolean> {
         return true;
     }
     const select = get(stmt, 'SelectStmt');
-    return select != null && select.intoClause == null;
+    if (select != null) {
+        return leftmost(select).intoClause == null;
+    }
+    const fetch = get(stmt, 'FetchStmt');
+    return get(stmt, 'ExecuteStmt') != null || (fetch != null && !fetch.ismove);
+}
+
+/**
+ * The first SELECT of a set operation, or the statement itself. libpg-query puts a SELECT INTO's
+ * INTO there, which Postgres allows on no other SELECT of UNION, INTERSECT or EXCEPT.
+ */
+function leftmost(select: Body<'SelectStmt'>): Body<'SelectStmt'> {
+    let first = select;
+    while (first.larg != null) {
+        first = first.larg;
+    }
+    return first;
 }
 
 /**

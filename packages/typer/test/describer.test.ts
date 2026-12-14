@@ -255,19 +255,37 @@ describe("a describer that doesn't say whether a statement returns rows", () => 
             'select from kinds': 'many',
             'table kinds': 'many',
             'select id into copied from kinds': 'none',
+            // libpg-query puts the INTO on the first SELECT, not on the set operation
+            'select into copied from kinds union select from kinds': 'none',
+            'with k as (select from kinds) select into copied from k except select from k': 'none',
             'create table copied as select from kinds': 'none',
+            // A prepared statement's and a cursor's rows, which have no columns here
+            'execute nothing': 'many',
+            'fetch 2 from cursor': 'many',
+            'fetch backward 1 from cursor': 'many',
+            'move 1 in cursor': 'none',
+            'explain select from kinds': 'many',
             'call noop()': 'none',
             'set search_path = public': 'none',
             'do $$ begin end $$': 'none',
             '': 'none',
             '   ': 'none'
         };
-        await pg.exec('create procedure noop() language sql as $$ select 1 $$');
+        await pg.exec(`
+            create procedure noop() language sql as $$ select 1 $$;
+            prepare nothing as select from kinds;
+            begin;
+            declare cursor scroll cursor for select from kinds;`);
         for (const [sql, cardinality] of Object.entries(statements)) {
             const told = typed(await pg.type(sql));
             expect(told.cardinality, sql).toBe(cardinality);
             expect(await untold.type(sql), sql).toEqual(told);
         }
+
+        // The syntax doesn't show what was prepared: EXECUTE is taken to return rows, as it may
+        await pg.exec('prepare gone as delete from kinds');
+        expect(typed(await pg.type('execute gone')).cardinality).toBe('none');
+        expect(typed(await untold.type('execute gone')).cardinality).toBe('many');
     });
 
     it('takes a statement that its parser refuses to return rows', async () => {
