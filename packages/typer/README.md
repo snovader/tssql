@@ -395,10 +395,11 @@ the versions is read as Postgres 19 has it.
   that surely has it: Postgres renames only one of them. A deferrable constraint
   made USING INDEX of such a key is given up on, and the key pins no row from
   then on. An ALTER TABLE drops before it adds, as Postgres does, so that
-  `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key `t_a_key`. A key can still be numbered differently for a name
-  that the catalog never sees: a domain's constraint, a constraint trigger, an
-  identity column's sequence named in its options, or an index that
-  `ALTER TABLE ... SET SCHEMA` moves into the schema.
+  `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key `t_a_key`. A key
+  can still be numbered differently for a name that the catalog never sees: a
+  domain's constraint, a constraint trigger, an identity column's sequence named
+  in its options, or an index that `ALTER TABLE ... SET SCHEMA` moves into the
+  schema.
 - **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
   hold NULLs, though Postgres marks it NOT NULL.
