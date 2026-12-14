@@ -359,135 +359,135 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-android-arm-eabi@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-android-arm-eabi@npm:0.161.0"
+"@oxc-transform/binding-android-arm-eabi@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-android-arm-eabi@npm:0.162.0"
   conditions: os=android & cpu=arm
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-android-arm64@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-android-arm64@npm:0.161.0"
+"@oxc-transform/binding-android-arm64@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-android-arm64@npm:0.162.0"
   conditions: os=android & cpu=arm64
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-darwin-arm64@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-darwin-arm64@npm:0.161.0"
+"@oxc-transform/binding-darwin-arm64@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-darwin-arm64@npm:0.162.0"
   conditions: os=darwin & cpu=arm64
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-darwin-x64@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-darwin-x64@npm:0.161.0"
+"@oxc-transform/binding-darwin-x64@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-darwin-x64@npm:0.162.0"
   conditions: os=darwin & cpu=x64
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-freebsd-x64@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-freebsd-x64@npm:0.161.0"
+"@oxc-transform/binding-freebsd-x64@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-freebsd-x64@npm:0.162.0"
   conditions: os=freebsd & cpu=x64
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-arm-gnueabihf@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-arm-gnueabihf@npm:0.161.0"
+"@oxc-transform/binding-linux-arm-gnueabihf@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-arm-gnueabihf@npm:0.162.0"
   conditions: os=linux & cpu=arm
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-arm-musleabihf@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-arm-musleabihf@npm:0.161.0"
+"@oxc-transform/binding-linux-arm-musleabihf@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-arm-musleabihf@npm:0.162.0"
   conditions: os=linux & cpu=arm
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-arm64-gnu@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-arm64-gnu@npm:0.161.0"
+"@oxc-transform/binding-linux-arm64-gnu@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-arm64-gnu@npm:0.162.0"
   conditions: os=linux & cpu=arm64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-arm64-musl@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-arm64-musl@npm:0.161.0"
+"@oxc-transform/binding-linux-arm64-musl@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-arm64-musl@npm:0.162.0"
   conditions: os=linux & cpu=arm64 & libc=musl
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-ppc64-gnu@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-ppc64-gnu@npm:0.161.0"
+"@oxc-transform/binding-linux-ppc64-gnu@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-ppc64-gnu@npm:0.162.0"
   conditions: os=linux & cpu=ppc64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-riscv64-gnu@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-riscv64-gnu@npm:0.161.0"
+"@oxc-transform/binding-linux-riscv64-gnu@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-riscv64-gnu@npm:0.162.0"
   conditions: os=linux & cpu=riscv64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-riscv64-musl@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-riscv64-musl@npm:0.161.0"
+"@oxc-transform/binding-linux-riscv64-musl@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-riscv64-musl@npm:0.162.0"
   conditions: os=linux & cpu=riscv64 & libc=musl
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-s390x-gnu@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-s390x-gnu@npm:0.161.0"
+"@oxc-transform/binding-linux-s390x-gnu@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-s390x-gnu@npm:0.162.0"
   conditions: os=linux & cpu=s390x & libc=glibc
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-x64-gnu@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-x64-gnu@npm:0.161.0"
+"@oxc-transform/binding-linux-x64-gnu@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-x64-gnu@npm:0.162.0"
   conditions: os=linux & cpu=x64 & libc=glibc
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-linux-x64-musl@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-linux-x64-musl@npm:0.161.0"
+"@oxc-transform/binding-linux-x64-musl@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-linux-x64-musl@npm:0.162.0"
   conditions: os=linux & cpu=x64 & libc=musl
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-openharmony-arm64@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-openharmony-arm64@npm:0.161.0"
+"@oxc-transform/binding-openharmony-arm64@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-openharmony-arm64@npm:0.162.0"
   conditions: os=openharmony & cpu=arm64
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-win32-arm64-msvc@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-win32-arm64-msvc@npm:0.161.0"
+"@oxc-transform/binding-win32-arm64-msvc@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-win32-arm64-msvc@npm:0.162.0"
   conditions: os=win32 & cpu=arm64
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-win32-ia32-msvc@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-win32-ia32-msvc@npm:0.161.0"
+"@oxc-transform/binding-win32-ia32-msvc@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-win32-ia32-msvc@npm:0.162.0"
   conditions: os=win32 & cpu=ia32
   languageName: node
   linkType: hard
 
-"@oxc-transform/binding-win32-x64-msvc@npm:0.161.0":
-  version: 0.161.0
-  resolution: "@oxc-transform/binding-win32-x64-msvc@npm:0.161.0"
+"@oxc-transform/binding-win32-x64-msvc@npm:0.162.0":
+  version: 0.162.0
+  resolution: "@oxc-transform/binding-win32-x64-msvc@npm:0.162.0"
   conditions: os=win32 & cpu=x64
   languageName: node
   linkType: hard
@@ -1018,12 +1018,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@snovader/node-hooks@npm:^0.3.0":
-  version: 0.3.0
-  resolution: "@snovader/node-hooks@npm:0.3.0"
+"@snovader/node-hooks@npm:^0.4.0":
+  version: 0.4.0
+  resolution: "@snovader/node-hooks@npm:0.4.0"
   dependencies:
-    oxc-transform: "npm:^0.161.0"
-  checksum: 10c0/2980282e15a2325e859f3df2ba95a991edb07f4fa5f7d03d88e4bdb03ddf24ad3317ec217b24da795000f1a994a36fc2502068a5c8eb11d0c197f9c627d5d191
+    oxc-transform: "npm:^0.162.0"
+  checksum: 10c0/9ef3ea730189345a385a0c82ded0c6d169ab9a07dcc1eddfc918e06a842542f0a568a2a586b574369c85480d4fdeedf425e46de3c5acd5c73547d9f51f86b283
   languageName: node
   linkType: hard
 
@@ -1876,29 +1876,29 @@ __metadata:
   languageName: node
   linkType: hard
 
-"oxc-transform@npm:^0.161.0":
-  version: 0.161.0
-  resolution: "oxc-transform@npm:0.161.0"
+"oxc-transform@npm:^0.162.0":
+  version: 0.162.0
+  resolution: "oxc-transform@npm:0.162.0"
   dependencies:
-    "@oxc-transform/binding-android-arm-eabi": "npm:0.161.0"
-    "@oxc-transform/binding-android-arm64": "npm:0.161.0"
-    "@oxc-transform/binding-darwin-arm64": "npm:0.161.0"
-    "@oxc-transform/binding-darwin-x64": "npm:0.161.0"
-    "@oxc-transform/binding-freebsd-x64": "npm:0.161.0"
-    "@oxc-transform/binding-linux-arm-gnueabihf": "npm:0.161.0"
-    "@oxc-transform/binding-linux-arm-musleabihf": "npm:0.161.0"
-    "@oxc-transform/binding-linux-arm64-gnu": "npm:0.161.0"
-    "@oxc-transform/binding-linux-arm64-musl": "npm:0.161.0"
-    "@oxc-transform/binding-linux-ppc64-gnu": "npm:0.161.0"
-    "@oxc-transform/binding-linux-riscv64-gnu": "npm:0.161.0"
-    "@oxc-transform/binding-linux-riscv64-musl": "npm:0.161.0"
-    "@oxc-transform/binding-linux-s390x-gnu": "npm:0.161.0"
-    "@oxc-transform/binding-linux-x64-gnu": "npm:0.161.0"
-    "@oxc-transform/binding-linux-x64-musl": "npm:0.161.0"
-    "@oxc-transform/binding-openharmony-arm64": "npm:0.161.0"
-    "@oxc-transform/binding-win32-arm64-msvc": "npm:0.161.0"
-    "@oxc-transform/binding-win32-ia32-msvc": "npm:0.161.0"
-    "@oxc-transform/binding-win32-x64-msvc": "npm:0.161.0"
+    "@oxc-transform/binding-android-arm-eabi": "npm:0.162.0"
+    "@oxc-transform/binding-android-arm64": "npm:0.162.0"
+    "@oxc-transform/binding-darwin-arm64": "npm:0.162.0"
+    "@oxc-transform/binding-darwin-x64": "npm:0.162.0"
+    "@oxc-transform/binding-freebsd-x64": "npm:0.162.0"
+    "@oxc-transform/binding-linux-arm-gnueabihf": "npm:0.162.0"
+    "@oxc-transform/binding-linux-arm-musleabihf": "npm:0.162.0"
+    "@oxc-transform/binding-linux-arm64-gnu": "npm:0.162.0"
+    "@oxc-transform/binding-linux-arm64-musl": "npm:0.162.0"
+    "@oxc-transform/binding-linux-ppc64-gnu": "npm:0.162.0"
+    "@oxc-transform/binding-linux-riscv64-gnu": "npm:0.162.0"
+    "@oxc-transform/binding-linux-riscv64-musl": "npm:0.162.0"
+    "@oxc-transform/binding-linux-s390x-gnu": "npm:0.162.0"
+    "@oxc-transform/binding-linux-x64-gnu": "npm:0.162.0"
+    "@oxc-transform/binding-linux-x64-musl": "npm:0.162.0"
+    "@oxc-transform/binding-openharmony-arm64": "npm:0.162.0"
+    "@oxc-transform/binding-win32-arm64-msvc": "npm:0.162.0"
+    "@oxc-transform/binding-win32-ia32-msvc": "npm:0.162.0"
+    "@oxc-transform/binding-win32-x64-msvc": "npm:0.162.0"
   dependenciesMeta:
     "@oxc-transform/binding-android-arm-eabi":
       optional: true
@@ -1938,7 +1938,7 @@ __metadata:
       optional: true
     "@oxc-transform/binding-win32-x64-msvc":
       optional: true
-  checksum: 10c0/7535621eab46c4106400f98a98ed55aa1b98db847c5da36bddb4a08a70a07b205f9f485e0452c2d1f29aef83e8a75cf93b9cae6ce84668748dca25d289bf2e86
+  checksum: 10c0/fe32a8ea7a9b678338abd27958ffe4f9ab85dadae6329276c6bddf279403fe757f125cab5adf5187b03e63a9d5a6d8e756a8f757a6f609793ec3db5992f22ffb
   languageName: node
   linkType: hard
 
@@ -2481,7 +2481,7 @@ __metadata:
   dependencies:
     "@electric-sql/pglite": "npm:^0.6.3"
     "@electric-sql/pglite-socket": "npm:^0.3.3"
-    "@snovader/node-hooks": "npm:^0.3.0"
+    "@snovader/node-hooks": "npm:^0.4.0"
     "@snovader/pack": "npm:^0.1.0"
     "@snovader/tsconfig": "npm:^0.2.0"
     "@tssql/mapper": "workspace:*"
