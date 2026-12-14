@@ -33,10 +33,10 @@ a second loader.
 - The loader reads the whole catalog in one statement, in one round trip. On a
   schema of corpus size this takes 9 to 23 ms, and the replay 0.4 to 22 ms.
 - Every statement is still described by the database, as it is now. Postgres
-  confirms the static typer's column names, column types, parameter types and
-  errors. Where they differ, Postgres' answer is used. So for those, a bug in
-  the loader, or a Postgres version unlike PGlite's, costs precision, not
-  correctness.
+  confirms the static typer's column names, the names of column and parameter
+  types, and errors. Where they differ, Postgres' answer is used. So for those,
+  a bug in the loader, or a Postgres version unlike PGlite's, costs precision,
+  not correctness.
 - Postgres confirms nothing else. `compare` in `pglite.ts` doesn't look at
   cardinality, at what can be NULL, or at a JSON shape, which a describe doesn't
   give. Those are the static catalog's answers alone. A loader that misses a
@@ -44,6 +44,13 @@ a second loader.
   `zero-or-one` or a wrong NOT NULL. So does a built-in function that is strict
   in `builtins.json`'s Postgres 19 and not in the database's 14 to 18. The
   replayed catalog has to be right for these, as the schema files' has to be.
+- `compare` matches a type by its schema and name alone, so it doesn't look at
+  an enum's labels either. A replay that misses a label keeps the wrong union
+  under `confirm: 'all'`, while the database returns the missing value. On
+  PGlite, with `('sad', 'ok')` replayed and `('sad', 'ok', 'happy')` in the
+  database, `select m from t` was typed `"sad" | "ok"` and returned `happy`. The
+  design below compares labels too. A range's subtype isn't compared either, but
+  a range renders as the string Postgres sends, so it changes no TypeScript.
 
 What it gives: in the corpus, 371 of the 1,341 statements that the static typer
 types get `one` or `zero-or-one` (281 and 90), and 64 get a JSON shape. On a
@@ -230,7 +237,9 @@ In the mapper, for a project on `DATABASE_URL`:
   describer, confirming every statement (`confirm: 'all'`). Its notes, which
   name PGlite now, name the database. Every statement is described, as now, in
   one round trip. The static answer stands where its names and types agree with
-  the database's.
+  the database's, an enum's labels included. `compare` doesn't check labels now,
+  but `DescribedTyper` reads them from `pg_enum`, so comparing them costs no
+  query.
 - Where the server is older than 14, or the replay fails: `DescribedTyper`
   alone, as now, with the reason in the debug log.
 
