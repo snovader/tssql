@@ -161,3 +161,28 @@ alter table places add unique (a);
 alter table places add constraint places_c unique using index places_first deferrable;
 create table places_copy (like places including indexes);
 alter table places_copy drop constraint places_copy_a_key1;
+
+-- An ALTER TABLE drops before it adds, whatever the order of its subcommands: the new key takes
+-- the name that the dropped one had, replaced_a_key, and goes with it.
+create table replaced (a int, unique (a));
+alter table replaced add unique (a), drop constraint replaced_a_key;
+alter table replaced drop constraint replaced_a_key;
+
+-- A constraint made deferrable of an index unsure of its name: the typer gives up on it, and the
+-- index may be the one that Postgres made deferrable.
+create table deferred_using (a int);
+create index on deferred_using ((a + 1));
+create unique index on deferred_using (a);
+alter table deferred_using add constraint deferred_using_c unique using index deferred_using_a_idx initially deferred;
+
+-- An index renamed by a name that an earlier schema of the path may have but needn't: Postgres
+-- renames the later schema's, which a drop by the new name then takes.
+create schema early;
+create table early.hidden (a int);
+create index on early.hidden ((a + 1));
+create table shown (a int);
+create unique index shown_a_idx on shown (a);
+set search_path = early, public;
+alter index shown_a_idx rename to shown_renamed;
+set search_path = public;
+drop index shown_renamed;

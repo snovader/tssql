@@ -553,6 +553,25 @@ export const scenarios: Scenario[] = [
             alter table t add foreign key (x) references t (a), add constraint t_a unique (a) deferrable;`
     },
     {
+        name: 'an ALTER TABLE drops before it adds or sets, whatever the order written',
+        ddl: `
+            create table t (a int, b int, c int not null, unique (a));
+            alter table t add unique (a), drop constraint t_a_key;
+            alter table t add column b text, drop column b;
+            alter table t alter c set not null, alter c drop not null;
+            alter table t drop constraint t_a_key;`,
+        statements: [
+            'insert into t (a, c) values (1, 1) on conflict (a) do nothing',
+            'insert into t (a, c) values (1, 1) on conflict on constraint t_a_key do nothing'
+        ]
+    },
+    {
+        name: 'a column added and dropped in one ALTER TABLE is refused',
+        ddl: `
+            create table t (a int);
+            alter table t add column b int, drop column b;`
+    },
+    {
         name: 'altering a missing table is refused, unless if exists',
         ddl: `
             alter table if exists nope add column a int;

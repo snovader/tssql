@@ -247,6 +247,23 @@ export const cases: Case[] = [
         'select * from places_copy where a = $1',
         [2],
         'set constraints all deferred; insert into places_copy values (2), (2)'
+    ),
+    // A key replaced in one ALTER TABLE, and dropped by its name. A key that USING INDEX may
+    // have made deferrable, and one that a rename from another schema's path may have reached.
+    run(
+        'select * from replaced where a = $1',
+        [2],
+        'insert into replaced values (2), (2)'
+    ),
+    run(
+        'select * from deferred_using where a = $1',
+        [2],
+        'insert into deferred_using values (2), (2)'
+    ),
+    run(
+        'select * from shown where a = $1',
+        [2],
+        'insert into shown values (2), (2)'
     )
 ];
 
