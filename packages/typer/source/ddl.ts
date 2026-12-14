@@ -20,6 +20,7 @@ import {
 import {
     OID,
     type Column,
+    type Key,
     type PgType,
     type Relation,
     type StaticCatalog,
@@ -945,10 +946,15 @@ function inferGenerated(cat: StaticCatalog, rel: Relation): void {
     }
 }
 
+/** A column's PRIMARY KEY or UNIQUE constraint. */
+interface ColumnKey {
+    deferrable: boolean;
+}
+
 interface ColumnDefinition {
     column: Column;
-    primary: boolean;
-    unique: boolean;
+    primary?: ColumnKey;
+    unique?: ColumnKey;
     fk?: { table: string; refColumns: string[]; target?: Body<'RangeVar'> };
     /** CHECK expressions, to be checked once the table's columns are known. */
     checks: Node[];
@@ -973,12 +979,25 @@ function columnDef(
         notNull: d.is_not_null === true || isSerial,
         hasDefault: isSerial || d.raw_default != null
     };
-    let primary = false;
-    let unique = false;
+    let primary: ColumnKey | undefined;
+    let unique: ColumnKey | undefined;
     let fk: ColumnDefinition['fk'];
     const checks: Node[] = [];
+    // DEFERRABLE and INITIALLY DEFERRED come as constraints of their own, after the one they
+    // qualify. INITIALLY DEFERRED alone makes it deferrable too, as transformConstraintAttrs does.
+    let last: ColumnKey | undefined;
     for (const c of d.constraints ?? []) {
         const con = get(c, 'Constraint');
+        if (
+            con?.contype === 'CONSTR_ATTR_DEFERRABLE' ||
+            con?.contype === 'CONSTR_ATTR_DEFERRED'
+        ) {
+            if (last != null) {
+                last.deferrable = true;
+            }
+            continue;
+        }
+        last = undefined;
         switch (con?.contype) {
             case 'CONSTR_NOTNULL':
                 column.notNull = true;
@@ -995,11 +1014,12 @@ function columnDef(
                 }
                 break;
             case 'CONSTR_PRIMARY':
-                primary = true;
+                // Deferrable or not, the key's column is NOT NULL, which no transaction defers.
+                primary = last = { deferrable: false };
                 column.notNull = true;
                 break;
             case 'CONSTR_UNIQUE':
-                unique = true;
+                unique = last = { deferrable: false };
                 break;
             case 'CONSTR_DEFAULT':
                 column.hasDefault = true;
@@ -1029,7 +1049,13 @@ function columnDef(
                 break;
         }
     }
-    return { column, primary, unique, checks, ...(fk && { fk }) };
+    return {
+        column,
+        checks,
+        ...(primary && { primary }),
+        ...(unique && { unique }),
+        ...(fk && { fk })
+    };
 }
 
 /** Every node of a parse tree, depth first. */
@@ -1110,9 +1136,15 @@ function checkForeignKey(
         (target.schemaname == null || target.schemaname === rel.schema);
     const to = self ? rel : findRelation(cat, target);
     if (refColumns.length === 0) {
-        if (!to.keys.some(k => k.primary)) {
+        const primary = to.keys.find(k => k.primary);
+        if (primary == null) {
             throw new SqlError(
                 `there is no primary key for referenced table "${to.name}"`
+            );
+        }
+        if (primary.deferrable) {
+            throw new SqlError(
+                `cannot use a deferrable primary key for referenced table "${to.name}"`
             );
         }
         return;
@@ -1124,17 +1156,21 @@ function checkForeignKey(
             );
         }
     }
+    if (to.kind !== 'table') {
+        return;
+    }
     const wanted = new Set(refColumns);
-    if (
-        to.kind === 'table' &&
-        !to.keys.some(
-            k =>
-                k.columns.length === wanted.size &&
-                k.columns.every(c => wanted.has(c))
-        )
-    ) {
+    const matching = to.keys.filter(
+        k =>
+            k.columns.length === wanted.size &&
+            k.columns.every(c => wanted.has(c))
+    );
+    // As transformFkeyCheckAttrs does: a deferrable key that matches only changes the message.
+    if (!matching.some(k => !k.deferrable)) {
         throw new SqlError(
-            `there is no unique constraint matching given keys for referenced table "${to.name}"`
+            matching.length > 0
+                ? `cannot use a deferrable unique constraint for referenced table "${to.name}"`
+                : `there is no unique constraint matching given keys for referenced table "${to.name}"`
         );
     }
 }
@@ -1145,14 +1181,16 @@ function addColumnKeys(rel: Relation, def: ColumnDefinition): void {
         rel.keys.unshift({
             name: `${rel.name}_pkey`,
             columns: [column.name],
-            primary: true
+            primary: true,
+            ...(primary.deferrable && { deferrable: true })
         });
     }
     if (unique) {
         rel.keys.push({
             name: `${rel.name}_${column.name}_key`,
             columns: [column.name],
-            primary: false
+            primary: false,
+            ...(unique.deferrable && { deferrable: true })
         });
     }
     if (fk) {
@@ -1340,10 +1378,40 @@ function rowType(cat: StaticCatalog, rel: Relation): void {
     });
 }
 
+/**
+ * The name and columns of a PRIMARY KEY or UNIQUE table constraint. ADD CONSTRAINT ... USING INDEX
+ * makes a unique index the constraint: it takes the index's columns, and its name where it has
+ * none of its own.
+ */
+function keyOf(
+    rel: Relation,
+    c: Body<'Constraint'>,
+    defaultName: (columns: string[]) => string
+): Pick<Key, 'name' | 'columns'> {
+    if (c.indexname == null) {
+        const columns = strs(c.keys);
+        return { name: c.conname ?? defaultName(columns), columns };
+    }
+    const index = rel.keys.find(k => k.index && k.name === c.indexname);
+    if (index == null) {
+        // Postgres refuses any other index, but this one may be a unique index the catalog
+        // leaves out, such as one over an expression.
+        throw new GiveUp(
+            `constraint using index ${c.indexname}, which is no unique index of ${rel.name} that the typer follows`
+        );
+    }
+    rel.keys.splice(rel.keys.indexOf(index), 1);
+    return { name: c.conname ?? index.name, columns: index.columns };
+}
+
 function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
-    const cols = strs(c.keys);
     switch (c.contype) {
-        case 'CONSTR_PRIMARY':
+        case 'CONSTR_PRIMARY': {
+            const { name, columns: cols } = keyOf(
+                rel,
+                c,
+                () => `${rel.name}_pkey`
+            );
             for (const n of cols) {
                 const col = rel.columns.find(x => x.name === n);
                 if (col == null) {
@@ -1355,18 +1423,26 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
                 col.notNull = true;
             }
             rel.keys.unshift({
-                name: c.conname ?? `${rel.name}_pkey`,
+                name,
                 columns: cols,
-                primary: true
+                primary: true,
+                ...(c.deferrable === true && { deferrable: true })
             });
             return;
-        case 'CONSTR_UNIQUE':
+        }
+        case 'CONSTR_UNIQUE': {
+            const key = keyOf(
+                rel,
+                c,
+                cols => `${rel.name}_${cols.join('_')}_key`
+            );
             rel.keys.push({
-                name: c.conname ?? `${rel.name}_${cols.join('_')}_key`,
-                columns: cols,
-                primary: false
+                ...key,
+                primary: false,
+                ...(c.deferrable === true && { deferrable: true })
             });
             return;
+        }
         case 'CONSTR_FOREIGN': {
             const fkCols = strs(c.fk_attrs);
             rel.foreignKeys.push({
@@ -1379,7 +1455,7 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
         }
         case 'CONSTR_NOTNULL':
             // Postgres 18: ALTER TABLE ... ADD CONSTRAINT name NOT NULL col.
-            for (const n of cols) {
+            for (const n of strs(c.keys)) {
                 const col = rel.columns.find(x => x.name === n);
                 if (col == null) {
                     throw new SqlError(

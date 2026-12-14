@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { q, type Case } from '../case.ts';
 import { cases as blog } from './blog/cases.ts';
 import { cases as json } from './json/cases.ts';
+import { cases as keys } from './keys/cases.ts';
 import { cases as kysely } from './kysely/cases.ts';
 import { cases as landscape } from './landscape/cases.ts';
 import { cases as nullability } from './nullability/cases.ts';
@@ -146,6 +147,14 @@ export const suites: Suite[] = [
         files: [join(here, 'json', 'schema.sql')],
         cases: json,
         seed: join(here, 'json', 'seed.sql')
+    },
+    // Keys that pin a row, and DEFERRABLE keys, which don't: each statement that pins one runs
+    // after a setup that breaks it, so that its cardinality is held against two rows.
+    {
+        name: 'keys',
+        files: [join(here, 'keys', 'schema.sql')],
+        cases: keys,
+        seed: join(here, 'keys', 'seed.sql')
     }
 ];
 
