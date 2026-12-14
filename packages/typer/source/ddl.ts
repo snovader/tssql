@@ -1262,6 +1262,7 @@ function columnDef(
     // the one they qualify. INITIALLY DEFERRED alone makes it deferrable too, as
     // transformConstraintAttrs does.
     let last: KeyConstraint | undefined;
+    let notNullName: string | undefined;
     const key = (con: Body<'Constraint'>, primary: boolean): KeyConstraint => {
         const k: KeyConstraint = {
             ...(con.conname != null && { name: con.conname }),
@@ -1299,10 +1300,18 @@ function columnDef(
         last = undefined;
         switch (con?.contype) {
             case 'CONSTR_NOTNULL':
-                ownNotNull(
-                    column,
-                    con.conname == null ? undefined : given(cat, con.conname)
-                );
+                // A column's NOT NULL constraints are one: the name that one of them gives
+                // stays where another gives none, and two names are refused.
+                if (con.conname != null) {
+                    if (notNullName != null && notNullName !== con.conname) {
+                        throw new SqlError(
+                            `conflicting not-null constraint names "${notNullName}" and "${con.conname}"`,
+                            con.location
+                        );
+                    }
+                    notNullName = given(cat, con.conname);
+                }
+                ownNotNull(column, notNullName);
                 break;
             case 'CONSTR_NULL':
                 column.notNull = false;

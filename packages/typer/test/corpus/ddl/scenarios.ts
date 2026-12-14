@@ -103,6 +103,22 @@ export const scenarios: Scenario[] = [
             create table t (x int constraint src_id_not_null not null, like src);`
     },
     {
+        name: "a column's NOT NULL constraints are one, under the name that one of them gives",
+        ddl: `
+            create table t (a int constraint a_set not null not null, b int not null constraint b_set not null);
+            alter table t add column c int constraint c_set not null not null default 0;
+            create table p (a int not null);
+            create table c (a int constraint own not null not null) inherits (p);
+            alter table t drop constraint a_set, drop constraint b_set, drop constraint c_set;
+            alter table c no inherit p;
+            alter table c drop constraint own;`
+    },
+    {
+        name: "a column's NOT NULL constraints of two names are refused",
+        ddl: `
+            create table t (a int constraint one not null constraint other not null);`
+    },
+    {
         name: 'a default NOT NULL constraint name takes a number where a constraint of the schema has it',
         ddl: `
             create table a (b_x int not null);
