@@ -111,6 +111,38 @@ describe('a type read from the database', () => {
         }
     });
 
+    // Postgres 13's pg_range has no rngmultitypid, which came with multiranges in 14. A view
+    // without it shadows pg_catalog's, through a search_path that names pg_catalog after it, so
+    // that naming the column fails as on 13: `column m.rngmultitypid does not exist`. Postgres 13
+    // has no multirange to type, so neither has the statement.
+    it("is read from a catalog that has no pg_range.rngmultitypid, as Postgres 13's", async () => {
+        const pg13 = await PgliteDescriber.open(
+            [
+                ...kinds,
+                {
+                    file: 'pg13.sql',
+                    sql: `
+                        create schema pg13;
+                        create view pg13.pg_range as
+                            select rngtypid, rngsubtype, rngcollation, rngsubopc, rngcanonical,
+                                rngsubdiff
+                            from pg_catalog.pg_range;`
+                }
+            ],
+            { searchPath: ['pg13', 'pg_catalog', 'public'] }
+        );
+        try {
+            const sql = 'select m, ms, d, w, ps, r, s, ss, grid from kinds';
+            const described = typed(await new DescribedTyper(pg13).type(sql));
+            expect(described.columns).toEqual(typed(schema.type(sql)).columns);
+            await expect(pg13.query('select rngmultitypid from pg_range')).rejects.toThrow(
+                'column "rngmultitypid" does not exist'
+            );
+        } finally {
+            await pg13.close();
+        }
+    });
+
     it('is a pseudo-type named for its OID where the catalog has no such type', async () => {
         const stale: Describer = {
             describe: () =>
