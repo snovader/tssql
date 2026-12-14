@@ -167,6 +167,13 @@ export interface Key {
      * functionally dependent, and no foreign key can reference it.
      */
     deferrable?: boolean;
+    /**
+     * A partition's deferrable key stands in for this one, which is immediate itself: Postgres
+     * attaches the partition's index to it as it is. A transaction may hold rows of that
+     * partition that break it, so it pins no row. It is a key in every other way, and a foreign
+     * key can reference it.
+     */
+    partitionDeferrable?: boolean;
 }
 
 export interface ForeignKey {

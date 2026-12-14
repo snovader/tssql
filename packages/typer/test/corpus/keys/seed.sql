@@ -6,3 +6,6 @@ insert into versions values (1, 1), (1, 2);
 insert into later values (1, 1, 1, 'a'), (2, 2, 2, 'b');
 insert into copies values (1, 'a', 1, 'one');
 insert into parted values (1, 1), (2, 1);
+insert into split values (1, 1);
+insert into halves values (1, 1);
+insert into thirds values (1, 1);

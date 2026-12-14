@@ -54,3 +54,21 @@ create table copies (like items including all);
 create table parted (id int, part int, primary key (id, part) deferrable initially deferred)
     partition by list (part);
 create table parted_one partition of parted for values in (1);
+
+-- Partitions whose deferrable keys stand in for their table's immediate ones: attached, there
+-- before the table's key, and made deferrable of the index that is attached.
+create table split (id int, part int, unique (id, part)) partition by list (part);
+create table split_one (id int, part int, unique (id, part) deferrable);
+alter table split attach partition split_one for values in (1);
+
+create table halves (id int, part int) partition by list (part);
+create table halves_one partition of halves for values in (1);
+alter table halves_one add unique (id, part) deferrable;
+alter table halves add unique (id, part);
+
+create table thirds (id int, part int) partition by list (part);
+create table thirds_one (id int, part int);
+create unique index thirds_one_idx on thirds_one (id, part);
+create unique index thirds_idx on thirds (id, part);
+alter table thirds attach partition thirds_one for values in (1);
+alter table thirds_one add constraint thirds_one_key unique using index thirds_one_idx deferrable;

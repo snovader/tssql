@@ -4732,11 +4732,15 @@ function visible(n: FromNode): Array<{ name: string }> {
 
 /**
  * Whether the pinned columns cover a key of the relation, so that it holds at most one row that
- * matches. A deferrable key doesn't count: a transaction may hold rows that break it.
+ * matches. A deferrable key doesn't count, nor one that a partition's deferrable key stands in
+ * for: a transaction may hold rows that break it.
  */
 function pinsRow(rel: Relation, pinned: Set<string>): boolean {
     return rel.keys.some(
-        k => !k.deferrable && k.columns.every(c => pinned.has(c))
+        k =>
+            !k.deferrable &&
+            !k.partitionDeferrable &&
+            k.columns.every(c => pinned.has(c))
     );
 }
 

@@ -130,6 +130,14 @@ export const cases: Case[] = [
         'select * from parted where id = $1 and part = $2',
         [3, 1],
         'insert into parted values (3, 1), (3, 1)'
+    ),
+    // A table's immediate key that a partition's deferrable key stands in for
+    ...['split', 'halves', 'thirds'].map(table =>
+        run(
+            `select * from ${table} where id = $1 and part = $2`,
+            [3, 1],
+            `set constraints all deferred; insert into ${table} values (3, 1), (3, 1)`
+        )
     )
 ];
 

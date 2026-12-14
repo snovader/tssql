@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,811 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,814 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,811                   | 1,745       | 1           | 30           | 0          | 26      | 9               | 0 of 594 run     |
+| Statements    | 1,814                   | 1,748       | 1           | 30           | 0          | 26      | 9               | 0 of 597 run     |
 | DDL scenarios | 130 scripts, 485 checks | 108 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -77,6 +77,12 @@ key `k` is `many`.
   GROUP BY its columns doesn't let a statement select the table's others.
 - ON CONFLICT on a deferrable key types, as Postgres describes it. Postgres
   refuses it only when it plans the statement.
+- A partitioned table's immediate key pins no row either, where a partition has
+  a deferrable key over the same columns. Postgres attaches that partition's
+  index to the table's as it is, so a transaction may hold rows of the partition
+  that break the table's key. The typer goes by the columns alone, so it also
+  says `many` for a few tables where Postgres made the partition an index of its
+  own.
 
 What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The

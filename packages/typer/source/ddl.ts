@@ -701,12 +701,106 @@ function uniqueIndex(cat: StaticCatalog, ix: Body<'IndexStmt'>): void {
     const rel = findRelationIfAny(cat, ix.relation);
     const cols = (ix.indexParams ?? []).map(p => get(p, 'IndexElem')?.name);
     if (rel != null && cols.every(c => c != null)) {
-        rel.keys.push({
+        const key: Key = {
             name: ix.idxname ?? `${rel.name}_${cols.join('_')}_idx`,
             columns: cols,
             primary: false,
             index: true
-        });
+        };
+        rel.keys.push(withPartitionsDeferrable(rel, key));
+    }
+}
+
+/** Whether a transaction may hold rows that break the key: its own, or a partition's. */
+const defers = (k: Key): boolean =>
+    k.deferrable === true || k.partitionDeferrable === true;
+
+/** Whether two keys are over the same columns, in any order. */
+function sameKeyColumns(a: Key, b: Key): boolean {
+    return (
+        a.columns.length === b.columns.length &&
+        a.columns.every(n => b.columns.includes(n))
+    );
+}
+
+/**
+ * Whether a partition of `rel`, at any level, has a deferrable key over the columns of `key`.
+ * Postgres attaches such an index to the table's own, rather than make the partition another:
+ * the table's key is then immediate by name, and a transaction may still hold rows that break
+ * it. A key of another kind over the same columns isn't attached, and counts all the same: the
+ * catalog only loses a `zero-or-one` there.
+ */
+function partitionDefers(rel: Relation, key: Key): boolean {
+    return (rel.children ?? []).some(
+        child =>
+            child.partition === true &&
+            (child.keys.some(k => defers(k) && sameKeyColumns(k, key)) ||
+                partitionDefers(child, key))
+    );
+}
+
+const isDeferrableKey = (c: Body<'Constraint'>): boolean =>
+    (c.contype === 'CONSTR_PRIMARY' || c.contype === 'CONSTR_UNIQUE') &&
+    (c.deferrable === true || c.initdeferred === true);
+
+/**
+ * A deferrable key that a partition gets after its table has its keys. USING INDEX can make
+ * it of the index that is attached to the table's key, which the partition's deferrable key
+ * then stands in for. So the table's keys over the same columns are marked, and all of them
+ * where the index is one that the catalog doesn't follow. A key over columns of its own is a
+ * new index, and the mark only loses a `zero-or-one`.
+ */
+function deferParentsKeys(
+    cat: StaticCatalog,
+    rel: Relation,
+    c: Body<'Constraint'>
+): void {
+    const columns =
+        c.indexname == null
+            ? strs(c.keys)
+            : rel.keys.find(k => k.index && k.name === c.indexname)?.columns;
+    const key =
+        columns == null ? undefined : { name: '', columns, primary: false };
+
+    for (const parent of cat.relations.values()) {
+        if (parent.children?.includes(rel)) {
+            for (const k of parent.keys) {
+                if (key == null || sameKeyColumns(k, key)) {
+                    deferForPartition(cat, parent, k);
+                }
+            }
+        }
+    }
+}
+
+/** A key that `rel` gets, marked where a partition's deferrable key stands in for it. */
+function withPartitionsDeferrable(rel: Relation, key: Key): Key {
+    if (!key.deferrable && partitionDefers(rel, key)) {
+        key.partitionDeferrable = true;
+    }
+    return key;
+}
+
+/**
+ * Marks a key of `rel` that a partition's deferrable key now stands in for, and with it the
+ * keys that it is attached to in turn, where `rel` is a partition itself.
+ */
+function deferForPartition(cat: StaticCatalog, rel: Relation, key: Key): void {
+    if (defers(key)) {
+        return;
+    }
+    key.partitionDeferrable = true;
+    if (!rel.partition) {
+        return;
+    }
+    for (const parent of cat.relations.values()) {
+        if (parent.children?.includes(rel)) {
+            for (const k of parent.keys) {
+                if (sameKeyColumns(k, key)) {
+                    deferForPartition(cat, parent, k);
+                }
+            }
+        }
     }
 }
 
@@ -1430,12 +1524,13 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
                 }
                 col.notNull = true;
             }
-            rel.keys.unshift({
+            const key: Key = {
                 name,
                 columns: cols,
                 primary: true,
                 ...(c.deferrable === true && { deferrable: true })
-            });
+            };
+            rel.keys.unshift(withPartitionsDeferrable(rel, key));
             return;
         }
         case 'CONSTR_UNIQUE': {
@@ -1444,11 +1539,12 @@ function tableConstraint(rel: Relation, c: Body<'Constraint'>): void {
                 c,
                 cols => `${rel.name}_${cols.join('_')}_key`
             );
-            rel.keys.push({
+            const unique: Key = {
                 ...key,
                 primary: false,
                 ...(c.deferrable === true && { deferrable: true })
-            });
+            };
+            rel.keys.push(withPartitionsDeferrable(rel, unique));
             return;
         }
         case 'CONSTR_FOREIGN': {
@@ -1863,6 +1959,9 @@ function alterCommand(
             if (con.contype === 'CONSTR_FOREIGN') {
                 checkForeignKey(cat, rel, con.pktable, strs(con.pk_attrs));
             }
+            if (rel.partition && isDeferrableKey(con)) {
+                deferParentsKeys(cat, rel, con);
+            }
             tableConstraint(rel, con);
             if (con.contype === 'CONSTR_CHECK' && con.raw_expr != null) {
                 checkExpressions(cat, rel, [con.raw_expr]);
@@ -1889,14 +1988,15 @@ function alterCommand(
             for (const x of child.columns) {
                 x.inherited = true;
             }
-            // The parent's keys become the partition's as well.
+            // The parent's keys become the partition's as well. Where the partition, or one of
+            // its own, has a deferrable key over the same columns, that key stands in for the
+            // parent's, which then pins no row.
             for (const k of rel.keys) {
-                const has = child.keys.some(
-                    x =>
-                        x.columns.length === k.columns.length &&
-                        x.columns.every(n => k.columns.includes(n))
-                );
-                if (!has) {
+                const own = child.keys.filter(x => sameKeyColumns(x, k));
+                if (own.some(defers) || partitionDefers(child, k)) {
+                    deferForPartition(cat, rel, k);
+                }
+                if (own.length === 0) {
                     child.keys.push(structuredClone(k));
                 }
             }
