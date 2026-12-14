@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,834 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,837 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,834                   | 1,768       | 1           | 30           | 0          | 26      | 9               | 0 of 617 run     |
+| Statements    | 1,837                   | 1,771       | 1           | 30           | 0          | 26      | 9               | 0 of 620 run     |
 | DDL scenarios | 157 scripts, 693 checks | 135 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -395,11 +395,12 @@ the versions is read as Postgres 19 has it.
   default name, Postgres may have numbered it, and the catalog can't tell. A
   DROP that may name that key drops it, a RENAME lets it go with a warning, and
   ON CONFLICT ON CONSTRAINT by any of its names gives up. A RENAME lets such a
-  foreign key go too, which changes no type. A name can still be numbered
-  differently for one that the catalog never sees: an identity column's sequence
-  named in its options, an index that `ALTER TABLE ... SET SCHEMA` moves into
-  the schema, or the foreign key that a partition in another schema takes from
-  its partitioned table.
+  foreign key go too, which changes no type. A foreign key goes with the table,
+  the column or the key that it references, and its name is free again. A name
+  can still be numbered differently for one that the catalog never sees: an
+  identity column's sequence named in its options, an index that
+  `ALTER TABLE ... SET SCHEMA` moves into the schema, or the foreign key that a
+  partition in another schema takes from its partitioned table.
 - **The names of NOT NULL constraints** are Postgres' too, since DROP CONSTRAINT
   finds one by its name, and a column whose constraint Postgres dropped would
   stay NOT NULL here. One that its statement doesn't name takes the table's

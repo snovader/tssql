@@ -36,6 +36,7 @@ import {
 import {
     OID,
     type Column,
+    type ForeignKey,
     type Key,
     type PgType,
     type Relation,
@@ -1136,6 +1137,9 @@ function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
                 );
             }
             cat.renameType(rel.schema, rel.name, rel.name, to);
+            for (const [, fk] of foreignKeysTo(cat, rel)) {
+                fk.tableSchema = to;
+            }
             rel.schema = to;
             cat.relations.set(`${to}.${rel.name}`, rel);
             return;
@@ -1694,12 +1698,25 @@ function addCheckNames(
     }
 }
 
-/** Adds a foreign key to a table, by its own name or the one Postgres gives it. */
+/**
+ * Adds a foreign key to a table, by its own name or the one Postgres gives it. It keeps the
+ * table and the columns that it references, a primary key's where it names none, since it goes
+ * when one of them does.
+ */
 function addForeignKey(
     cat: StaticCatalog,
     rel: Relation,
     fk: ForeignKeyConstraint
 ): void {
+    const self =
+        fk.target?.relname === rel.name &&
+        (fk.target.schemaname == null || fk.target.schemaname === rel.schema);
+    const to = self ? rel : findRelationIfAny(cat, fk.target);
+    const refColumns =
+        fk.refColumns.length > 0
+            ? fk.refColumns
+            : (to?.keys.find(k => k.primary)?.columns ?? []);
+
     rel.foreignKeys.push({
         ...(fk.name == null
             ? defaultName(
@@ -1710,9 +1727,76 @@ function addForeignKey(
               )
             : { name: given(cat, fk.name) }),
         columns: fk.columns,
-        table: fk.target?.relname ?? '',
-        refColumns: fk.refColumns
+        table: to?.name ?? fk.target?.relname ?? '',
+        tableSchema: to?.schema ?? fk.target?.schemaname ?? '',
+        refColumns: [...refColumns]
     });
+}
+
+const references = (fk: ForeignKey, to: Relation): boolean =>
+    fk.tableSchema === to.schema && fk.table === to.name;
+
+/** Each foreign key that references `to`, with the table that has it. */
+function* foreignKeysTo(
+    cat: StaticCatalog,
+    to: Relation
+): Generator<[Relation, ForeignKey]> {
+    for (const r of cat.relations.values()) {
+        for (const fk of r.foreignKeys) {
+            if (references(fk, to)) {
+                yield [r, fk];
+            }
+        }
+    }
+}
+
+/**
+ * Drops the foreign keys that reference `to`, and that `gone` says. Postgres drops a foreign
+ * key under CASCADE with the table, the column or the key that it references, and refuses the
+ * statement otherwise. A name that a dropped one had is free again for a default name.
+ */
+function dropForeignKeysTo(
+    cat: StaticCatalog,
+    to: Relation,
+    gone: (fk: ForeignKey) => boolean = () => true
+): void {
+    // A table's foreign keys are replaced, never changed in place, so the walk goes on over
+    // the list that it started on.
+    for (const [r, fk] of foreignKeysTo(cat, to)) {
+        if (gone(fk)) {
+            r.foreignKeys = r.foreignKeys.filter(k => k !== fk);
+        }
+    }
+}
+
+/**
+ * Drops the foreign keys that reference keys of `rel` that were dropped. A foreign key uses one
+ * index, and where another key of the same columns is left, the catalog can't tell which: the
+ * foreign key may be there still, so only its name is kept, among those the catalog doesn't
+ * follow.
+ */
+function dropForeignKeysOn(
+    cat: StaticCatalog,
+    rel: Relation,
+    keys: Key[]
+): void {
+    const over = (fk: ForeignKey, k: Key): boolean =>
+        k.columns.length === fk.refColumns.length &&
+        k.columns.every(n => fk.refColumns.includes(n));
+
+    for (const [r, fk] of foreignKeysTo(cat, rel)) {
+        if (!keys.some(k => over(fk, k))) {
+            continue;
+        }
+        r.foreignKeys = r.foreignKeys.filter(k => k !== fk);
+        if (rel.keys.some(k => over(fk, k))) {
+            const others = othersOf(cat, r.schema);
+            others.constraints.add(fk.name);
+            if (fk.unsure != null) {
+                addOtherStem(others, fk.unsure);
+            }
+        }
+    }
 }
 
 /** Notes a name that a key, a foreign key or a NOT NULL constraint is given. */
@@ -2630,6 +2714,7 @@ function dropColumn(
         k => !k.columns.includes(name) && !(k.include ?? []).includes(name)
     );
     rel.foreignKeys = rel.foreignKeys.filter(k => !k.columns.includes(name));
+    dropForeignKeysTo(cat, rel, fk => fk.refColumns.includes(name));
     rowType(cat, rel);
 }
 
@@ -2801,7 +2886,7 @@ function alterCommand(
             return;
         }
         case 'AT_DropConstraint': {
-            dropKeys(rel, k => mayBeNamed(k, c.name ?? ''));
+            dropKeys(cat, rel, k => mayBeNamed(k, c.name ?? ''));
             rel.foreignKeys = rel.foreignKeys.filter(
                 k => !mayBeNamed(k, c.name ?? '')
             );
@@ -2924,15 +3009,22 @@ function attaches(own: Key, parents: Key): boolean {
  * it is found as ATTACH PARTITION finds it. Where a partition has two such keys, both go: one
  * of them Postgres keeps, and the catalog can't tell which.
  */
-function dropKeys(rel: Relation, dropped: (key: Key) => boolean): void {
+function dropKeys(
+    cat: StaticCatalog,
+    rel: Relation,
+    dropped: (key: Key) => boolean
+): void {
     const gone = rel.keys.filter(dropped);
     if (gone.length === 0) {
         return;
     }
     rel.keys = rel.keys.filter(k => !gone.includes(k));
+    dropForeignKeysOn(cat, rel, gone);
     for (const child of rel.children ?? []) {
         if (child.partition) {
-            dropKeys(child, k => gone.some(parents => attaches(k, parents)));
+            dropKeys(cat, child, k =>
+                gone.some(parents => attaches(k, parents))
+            );
         }
     }
 }
@@ -3018,6 +3110,9 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 );
             }
             cat.renameType(rel.schema, rel.name, newname);
+            for (const [, fk] of foreignKeysTo(cat, rel)) {
+                fk.table = newname;
+            }
             rel.name = newname;
             cat.relations.set(`${rel.schema}.${rel.name}`, rel);
             return;
@@ -3054,6 +3149,9 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 }
                 for (const k of r.foreignKeys) {
                     k.columns = renamed(k.columns);
+                }
+                for (const [, fk] of foreignKeysTo(cat, r)) {
+                    fk.refColumns = renamed(fk.refColumns);
                 }
                 c.name = newname;
                 for (const child of r.children ?? []) {
@@ -3379,7 +3477,7 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                     if (names.length > 1 && rel.schema !== names.at(-2)) {
                         continue;
                     }
-                    dropKeys(rel, k => mayBeNamed(k, name));
+                    dropKeys(cat, rel, k => mayBeNamed(k, name));
                 }
                 break;
             }
@@ -3504,6 +3602,8 @@ function dropRelation(
         }
     }
     cat.relations.delete(key);
+    // The foreign keys that reference it go with it, and their names are free again.
+    dropForeignKeysTo(cat, rel);
     for (const parent of cat.relations.values()) {
         if (parent.children?.includes(rel)) {
             parent.children = parent.children.filter(c => c !== rel);

@@ -25,3 +25,4 @@ insert into renamed_copy values (1);
 insert into kept values (1);
 insert into mixed_copy values (1);
 insert into places_copy values (1);
+insert into links values (null, null, null, 1, 1, 1);

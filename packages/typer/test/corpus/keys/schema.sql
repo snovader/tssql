@@ -161,3 +161,22 @@ alter table places add unique (a);
 alter table places add constraint places_c unique using index places_first deferrable;
 create table places_copy (like places including indexes);
 alter table places_copy drop constraint places_copy_a_key1;
+
+-- A foreign key goes with the column, the key or the table that it references, and a key made
+-- after takes the name it had: links_e_key, not links_e_key1.
+create table targets (id int primary key, code int unique);
+create table links (a int, b int, c int, d int, e int, f int,
+    constraint links_d_key foreign key (a) references targets,
+    constraint links_e_key foreign key (b) references targets (code));
+alter table targets drop column code cascade;
+alter table links add unique (e);
+alter table links drop constraint links_e_key;
+alter table targets drop constraint targets_pkey cascade;
+alter table links add unique (d);
+alter table links drop constraint links_d_key;
+create table gone (id int primary key);
+alter table links add constraint links_f_key foreign key (c) references gone;
+alter table gone rename to left_behind;
+drop table left_behind cascade;
+alter table links add unique (f);
+alter table links drop constraint links_f_key;

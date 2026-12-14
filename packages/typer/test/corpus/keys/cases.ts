@@ -247,6 +247,15 @@ export const cases: Case[] = [
         'select * from places_copy where a = $1',
         [2],
         'set constraints all deferred; insert into places_copy values (2), (2)'
+    ),
+    // Keys named as the foreign keys that went with what they referenced, and dropped by name
+    ...['d', 'e', 'f'].map(column =>
+        run(
+            `select * from links where ${column} = $1`,
+            [2],
+            'insert into links values (null, null, null, 2, 2, 2), (null, null, null, 2, 2, 2)',
+            ['a', 'b', 'c', 'd', 'e', 'f'].filter(n => n !== column)
+        )
     )
 ];
 

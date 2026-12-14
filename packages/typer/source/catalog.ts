@@ -205,7 +205,10 @@ export interface Key {
 export interface ForeignKey {
     name: string;
     columns: string[];
+    /** The table it references, by its name now, and the schema that has it. */
     table: string;
+    tableSchema: string;
+    /** The columns it references, by their names now: a primary key's where it named none. */
     refColumns: string[];
     /**
      * Postgres chose the name, where something the catalog doesn't follow may have taken `name`
