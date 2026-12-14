@@ -162,6 +162,12 @@ export interface Column {
     /** NOT NULL NO INHERIT: the constraint is the table's alone, and no child takes it. */
     notNullNoInherit?: boolean;
     /**
+     * The name of a NOT NULL ... NOT VALID constraint, which leaves the column nullable, since
+     * the rows already there may hold NULLs. SET NOT NULL validates it under this name. The
+     * catalog may not have seen it go, so that constraint is unsure of its name.
+     */
+    notNullInvalid?: string;
+    /**
      * The column is there only for a parent's: dropped from the parent, it is dropped here. One
      * the table also declares itself stays.
      */

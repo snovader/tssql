@@ -18,7 +18,7 @@ typer refuses or gives up on.
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 159 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 161 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
@@ -40,7 +40,7 @@ and the counts.
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
 | Statements    | 1,837                   | 1,771       | 1           | 30           | 0          | 26      | 9               | 0 of 620 run     |
-| DDL scenarios | 159 scripts, 664 checks | 137 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| DDL scenarios | 161 scripts, 673 checks | 139 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -413,16 +413,20 @@ the versions is read as Postgres 19 has it.
   column's NOT NULL, a table's, or a PRIMARY KEY, and an attached partition
   keeps its own. `NOT NULL NO INHERIT` is the table's alone. Dropping a parent's
   NOT NULL constraint drops the children's that are the parent's alone, and
-  renaming it renames theirs. A child of two parents keeps the constraint while
-  either parent has it. Where the catalog can't tell, it calls a column nullable
-  that Postgres keeps NOT NULL:
+  renaming it renames theirs, but renaming a key doesn't. A child of two parents
+  keeps the constraint while either parent has it. Where the catalog can't tell,
+  it calls a column nullable that Postgres keeps NOT NULL:
   - `ALTER COLUMN ... DROP NOT NULL` on one of two parents drops the child's
     here, whatever the other parent has;
   - `ALTER CONSTRAINT ... INHERIT` gives the children the constraint in
     Postgres, and none here.
 - **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
-  hold NULLs, though Postgres marks it NOT NULL.
+  hold NULLs, though Postgres marks it NOT NULL. Its name is taken all the same,
+  and SET NOT NULL validates it under that name. The catalog keeps the name
+  among those it doesn't follow, so a NOT NULL that would take it is unsure of
+  its name. LIKE and a child copy it as a valid NOT NULL constraint, which the
+  catalog leaves nullable.
 - **CREATE OPERATOR, CREATE CAST and CREATE AGGREGATE** are followed in their
   plain forms (the result of a user-defined operator or aggregate is always
   nullable). Ordered-set aggregates, the old aggregate syntax, an operator whose

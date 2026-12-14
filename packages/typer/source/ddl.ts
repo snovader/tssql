@@ -50,6 +50,7 @@ import {
     otherNames,
     stemName,
     type IndexKind,
+    type NameStem,
     type OtherNames
 } from './names.ts';
 import {
@@ -1552,6 +1553,45 @@ function inheritNotNull(column: Column, from: Column): void {
     }
 }
 
+/**
+ * NOT NULL ... NOT VALID on a nullable column. Its name, given or chosen, is taken all the same:
+ * the catalog keeps it among the names it doesn't follow, so that a NOT NULL that would take it
+ * is unsure of its name.
+ */
+function invalidNotNull(
+    cat: StaticCatalog,
+    rel: Relation,
+    column: Column,
+    name: string | undefined
+): void {
+    const others = othersOf(cat, rel.schema);
+    if (name == null) {
+        addOtherStem(others, notNullStem(rel, column.name));
+        return;
+    }
+    others.names.add(name);
+    column.notNullInvalid = name;
+}
+
+/**
+ * SET NOT NULL. Where the column has a NOT VALID constraint, Postgres validates it, under its
+ * name. The catalog may have missed that constraint's drop, so it is also any of the names that
+ * Postgres would choose.
+ */
+function validateNotNull(rel: Relation, column: Column): void {
+    if (!column.notNull && column.notNullInvalid != null) {
+        column.notNullName = column.notNullInvalid;
+        column.notNullUnsure = notNullStem(rel, column.name);
+    }
+    delete column.notNullInvalid;
+    column.notNull = true;
+}
+
+/** The stem of the names that Postgres chooses for a NOT NULL constraint of the column. */
+function notNullStem(rel: Relation, column: string): NameStem {
+    return { table: rel.name, columns: column, label: 'not_null' };
+}
+
 /** Whether a statement that names a constraint `name` may mean the column's NOT NULL. */
 function mayNameNotNull(column: Column, name: string): boolean {
     return (
@@ -1577,7 +1617,7 @@ function defaultNotNullName(
     rel: Relation,
     column: string
 ): Pick<Column, 'notNullName' | 'notNullUnsure'> {
-    const stem = { table: rel.name, columns: column, label: 'not_null' };
+    const stem = notNullStem(rel, column);
     for (let collisions = 0; ; collisions++) {
         const name = stemName(stem, collisions);
         if (constraintNamed(cat, rel, name)) {
@@ -2319,6 +2359,8 @@ function tableConstraint(
                     if (c.is_no_inherit) {
                         col.notNullNoInherit = true;
                     }
+                } else if (!col.notNull) {
+                    invalidNotNull(cat, rel, col, c.conname);
                 }
             }
             break;
@@ -2623,6 +2665,7 @@ function dropNotNull(cat: StaticCatalog, rel: Relation, x: Column): void {
     }
     x.notNull = false;
     forgetNotNull(x);
+    delete x.notNullInvalid;
     // Views and generated columns over it may be NULL now; they are not re-derived.
     const key = `${rel.schema}.${rel.name}`;
     for (const v of cat.relations.values()) {
@@ -2793,7 +2836,7 @@ function alterCommand(
             dropColumn(cat, rel, c.name ?? '', c.behavior === 'DROP_CASCADE');
             return;
         case 'AT_SetNotNull':
-            col().notNull = true;
+            validateNotNull(rel, col());
             return;
         case 'AT_DropNotNull':
             dropNotNull(cat, rel, col());
@@ -2886,6 +2929,11 @@ function alterCommand(
         case 'AT_DropConstraint': {
             dropKeys(rel, k => mayBeNamed(k, c.name ?? ''));
             rel.foreignKeys = rel.foreignKeys.filter(k => k.name !== c.name);
+            for (const x of rel.columns) {
+                if (x.notNullInvalid === c.name) {
+                    delete x.notNullInvalid;
+                }
+            }
             const constrained = rel.columns.filter(x =>
                 mayNameNotNull(x, c.name ?? '')
             );
@@ -3070,7 +3118,16 @@ function renameNotNull(
     for (const x of named) {
         x.notNullName = given(cat, newname);
     }
-    if (recurse) {
+    // An invalid one is renamed too, but its new name stays among those the catalog doesn't
+    // follow: the caller keeps it there, as no NOT NULL that it follows has it.
+    for (const x of rel.columns) {
+        if (x.notNullInvalid === name) {
+            x.notNullInvalid = newname;
+        }
+    }
+    // Postgres renames the children's NOT NULL constraints of the name only with the table's: a
+    // child's own constraint may have the name of a key of the table.
+    if (recurse && named.length > 0) {
         for (const child of rel.children ?? []) {
             renameNotNull(cat, child, name, newname, true);
         }

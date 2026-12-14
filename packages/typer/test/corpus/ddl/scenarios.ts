@@ -778,6 +778,42 @@ export const scenarios: Scenario[] = [
             alter table t add column b int, drop column b;`
     },
     {
+        name: "renaming a table's key leaves a child's NOT NULL constraint of the same name",
+        ddl: `
+            create table p (a int, constraint p_a_key unique (a));
+            create table c (b int constraint p_a_key not null) inherits (p);
+            alter table p rename constraint p_a_key to p_u;
+            alter table c drop constraint p_a_key;`
+    },
+    {
+        name: 'a NOT NULL constraint that is NOT VALID takes its name, and SET NOT NULL validates it',
+        ddl: `
+            create table t (a int, b int);
+            alter table t add constraint t_b_not_null not null a not valid;
+            alter table t alter b set not null;
+            alter table t drop constraint t_b_not_null1;
+            alter table t drop constraint t_b_not_null;
+            create table u (a int);
+            alter table u add constraint nn not null a not valid;
+            alter table u alter a set not null;
+            alter table u drop constraint nn;
+            create table v (a int);
+            alter table v add not null a not valid;
+            alter table v alter a set not null;
+            alter table v drop constraint v_a_not_null;
+            create table w (a int, b int);
+            alter table w add constraint w_nn not null a not valid;
+            alter table w rename constraint w_nn to w_b_not_null;
+            alter table w alter b set not null;
+            alter table w drop constraint w_b_not_null1;
+            alter table w drop constraint w_b_not_null;
+            create table x (a int, b int);
+            alter table x add constraint x_b_not_null not null a not valid;
+            alter table x alter a drop not null;
+            alter table x alter b set not null;
+            alter table x drop constraint x_b_not_null;`
+    },
+    {
         name: 'altering a missing table is refused, unless if exists',
         ddl: `
             alter table if exists nope add column a int;
