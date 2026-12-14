@@ -33,9 +33,17 @@ a second loader.
 - The loader reads the whole catalog in one statement, in one round trip. On a
   schema of corpus size this takes 9 to 23 ms, and the replay 0.4 to 22 ms.
 - Every statement is still described by the database, as it is now. Postgres
-  confirms the static typer's names and types. Where they differ, Postgres'
-  answer is used. So a bug in the loader, or a Postgres version unlike PGlite's,
-  costs precision, not correctness of types.
+  confirms the static typer's column names, column types, parameter types and
+  errors. Where they differ, Postgres' answer is used. So for those, a bug in
+  the loader, or a Postgres version unlike PGlite's, costs precision, not
+  correctness.
+- Postgres confirms nothing else. `compare` in `pglite.ts` doesn't look at
+  cardinality, at what can be NULL, or at a JSON shape, which a describe doesn't
+  give. Those are the static catalog's answers alone. A loader that misses a
+  key's deferrability, or a NOT NULL constraint that was dropped, gives a wrong
+  `zero-or-one` or a wrong NOT NULL. So does a built-in function that is strict
+  in `builtins.json`'s Postgres 19 and not in the database's 14 to 18. The
+  replayed catalog has to be right for these, as the schema files' has to be.
 
 What it gives: in the corpus, 371 of the 1,341 statements that the static typer
 types get `one` or `zero-or-one` (281 and 90), and 64 get a JSON shape. On a
@@ -106,11 +114,11 @@ from the schema files, but Postgres confirms every one, by `compare` in
 - A function with `%TYPE` in its signature. `pg_get_functiondef` writes the
   resolved type.
 
-One case found a bug of the static typer, which schema files have too. A
-`DEFERRABLE` unique constraint is taken for a key. Inside a transaction it can
+One case found a bug of the static typer, which schema files had too. A
+`DEFERRABLE` unique constraint was taken for a key. Inside a transaction it can
 be broken until the commit: on PGlite, `select * from t where c = 1` returned
-two rows, where the static typer says `zero-or-one`. It should not count as a
-key. That is a fix to `ddl.ts`, apart from this design.
+two rows, where the static typer said `zero-or-one`. snovader/tssql#37 fixes it
+in `ddl.ts`, apart from this design: a deferrable key pins no row.
 
 ## 3. Replaying DDL, or loading the catalog directly
 
