@@ -183,7 +183,50 @@ export const cases: Case[] = [
         'select * from unsure where id = $1',
         [2],
         'insert into unsure values (2), (2)'
-    )
+    ),
+    run(
+        'select * from bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb where id = $1',
+        [2],
+        'insert into bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb values (2), (2)'
+    ),
+    // A partition's key that went with its table's, and keys that never reached a partition
+    run(
+        'select * from regions_one where region = $1 and a = $2',
+        [1, 2],
+        'insert into regions values (2, 1, 2), (3, 1, 2)',
+        ['id']
+    ),
+    run(
+        'select * from zones_one where zone = $1 and a = $2',
+        [1, 2],
+        'insert into zones_one values (2, 1, 2), (3, 1, 2)',
+        ['id']
+    ),
+    run(
+        'select * from zones_one where zone = $1 and id = $2',
+        [1, 2],
+        'insert into zones_one values (2, 1, 2), (2, 1, 3)',
+        ['a']
+    ),
+    run(
+        'select * from zones where zone = $1 and a = $2',
+        [1, 2],
+        'insert into zones values (2, 1, 2), (3, 1, 2)',
+        ['id']
+    ),
+    run(
+        'select * from zones where zone = $1 and id = $2',
+        [1, 2],
+        'insert into zones values (2, 1, 2), (2, 1, 3)',
+        ['a']
+    ),
+    // A key of another schema that kept its name when the search path's index was renamed
+    run(
+        'select * from other.labels where id = $1',
+        [2],
+        'insert into other.labels values (2), (2)'
+    ),
+    run('select * from labels where id = $1', [1])
 ];
 
 /** A statement, its arguments, the setup that breaks the key it pins, and its nullable columns. */

@@ -158,7 +158,11 @@ export function mayBeNamed(
  */
 export interface OtherNames {
     names: Set<string>;
-    /** Stems of default names, by their first name. */
+    /**
+     * Stems of default names, by their first name. A stem whose numbered names makeObjectName
+     * cuts is also here by each of those without its number, with the number's count of digits:
+     * `cutKey`.
+     */
     stems: Map<string, NameStem[]>;
     /** Labels, where any default name with the label may be taken: an expression's index's. */
     labels: Set<string>;
@@ -168,13 +172,32 @@ export function otherNames(): OtherNames {
     return { names: new Set(), stems: new Map(), labels: new Set() };
 }
 
+/**
+ * The most digits of a number that a cut stem is looked up by: makeObjectName cuts a name by
+ * the count of its number's digits alone, so each count has one name without the number.
+ */
+const cutDigits = 6;
+
+/** The key of a stem's names whose number has `digits` digits, and which are cut to fit it. */
+const cutKey = (unnumbered: string, digits: number): string =>
+    `${unnumbered}\0${digits}`;
+
 export function addOtherStem(others: OtherNames, stem: NameStem): void {
     const first = stemName(stem);
-    const stems = others.stems.get(first);
-    if (stems == null) {
-        others.stems.set(first, [stem]);
-    } else {
-        stems.push(stem);
+    const keys = [first];
+    for (let digits = 1; digits <= cutDigits; digits++) {
+        const unnumbered = stemName(stem, 10 ** (digits - 1)).slice(0, -digits);
+        if (unnumbered !== first) {
+            keys.push(cutKey(unnumbered, digits));
+        }
+    }
+    for (const key of keys) {
+        const stems = others.stems.get(key);
+        if (stems == null) {
+            others.stems.set(key, [stem]);
+        } else {
+            stems.push(stem);
+        }
     }
 }
 
@@ -189,11 +212,20 @@ export function mayBeOthers(others: OtherNames, name: string): boolean {
         return true;
     }
     // A stem's name with a number is its first name with the number, unless the number made
-    // makeObjectName cut it, which leaves at least 57 bytes: three bytes off each part at most.
-    const first = name.slice(0, name.length - digits.length);
+    // makeObjectName cut it: then it is under the cut name. Past `cutDigits` digits, every stem
+    // is tried.
+    const unnumbered = name.slice(0, name.length - digits.length);
     const stems =
-        byteLength(name) < nameBytes - 6
-            ? (others.stems.get(first) ?? [])
-            : [...others.stems.values()].flat();
-    return stems.some(stem => isStemName(stem, name));
+        digits.length > cutDigits
+            ? new Set([...others.stems.values()].flat())
+            : [
+                  ...(others.stems.get(unnumbered) ?? []),
+                  ...(others.stems.get(cutKey(unnumbered, digits.length)) ?? [])
+              ];
+    for (const stem of stems) {
+        if (isStemName(stem, name)) {
+            return true;
+        }
+    }
+    return false;
 }

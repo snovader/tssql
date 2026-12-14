@@ -108,3 +108,32 @@ create table unsure (id int);
 create index unsure_id_key on unsure (id) where id > 0;
 alter table unsure add unique (id);
 alter table unsure drop constraint unsure_id_key1;
+
+-- A partitioned table's key goes from its partitions with it, where it has the partition's name.
+create table regions (id int, region int, a int) partition by list (region);
+create table regions_one partition of regions for values in (1);
+alter table regions add unique (region, a);
+alter table regions drop constraint regions_region_a_key;
+
+-- An index ON ONLY a partitioned table, and a key that ALTER TABLE ONLY adds, make no key of a
+-- partition. Nor of the table: the index is invalid until each partition's is attached.
+create table zones (id int, zone int, a int) partition by list (zone);
+create table zones_one partition of zones for values in (1);
+create unique index on only zones (zone, a);
+alter table only zones add unique (zone, id);
+
+-- An index renamed by a name without a schema is the search path's: another schema's key of the
+-- name keeps it.
+create schema other;
+create table other.labels (id int unique);
+create table labels (id int unique);
+alter index labels_id_key rename to labels_id;
+alter table other.labels drop constraint labels_id_key;
+
+-- The same where the number cuts the name a byte shorter: a table has the first name, an index
+-- the typer leaves out the next, and Postgres names the key bbb..._id_idx2.
+create table bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_id_idx (x int);
+create table bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id int);
+create index on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id) where id > 0;
+create unique index on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id);
+drop index bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_id_idx2;

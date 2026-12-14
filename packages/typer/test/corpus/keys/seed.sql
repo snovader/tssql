@@ -16,3 +16,8 @@ insert into clash values (1);
 insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa values (1);
 insert into included values (1);
 insert into unsure values (1);
+insert into regions values (1, 1, 1);
+insert into zones values (1, 1, 1);
+insert into other.labels values (1);
+insert into labels values (1);
+insert into bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb values (1);

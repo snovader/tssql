@@ -11,20 +11,20 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,822 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,830 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 136 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 137 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
   statement gets its nullability from `describedNullability()`, described below.
   It must call nullable every column that can be NULL: by the hand-written truth
-  where a statement has one (148 statements), and otherwise by the static
+  where a statement has one (153 statements), and otherwise by the static
   typer's answer, where its types agree with Postgres'.
 - **Functions that keep a value.** Each function that the analysis calls NOT
   NULL over non-null arguments is called on PGlite with edge values of its
@@ -39,8 +39,8 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,822                   | 1,756       | 1           | 30           | 0          | 26      | 9               | 0 of 605 run     |
-| DDL scenarios | 136 scripts, 561 checks | 114 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| Statements    | 1,830                   | 1,764       | 1           | 30           | 0          | 26      | 9               | 0 of 613 run     |
+| DDL scenarios | 137 scripts, 573 checks | 115 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -83,6 +83,11 @@ key `k` is `many`.
   that break the table's key. The typer goes by the columns alone, so it also
   says `many` for a few tables where Postgres made the partition an index of its
   own.
+
+Nor does a key that `CREATE UNIQUE INDEX ON ONLY` or `ALTER TABLE ONLY` adds to
+a table that has partitions. Its index is invalid until an index of each
+partition is attached to it, which the typer doesn't follow, and it checks no
+row until then. The partitions get no key from it.
 
 What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The
