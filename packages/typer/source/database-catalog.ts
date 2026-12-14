@@ -173,8 +173,9 @@ export class DatabaseCatalog {
     }
 
     /**
-     * Loads the types and everything they refer to: elements, domains' bases, ranges' subtypes
-     * and enums' labels. `sqlType()` and `baseType()` answer for them afterwards.
+     * Loads the types and everything they refer to: elements, domains' bases, ranges' subtypes,
+     * multiranges' ranges and enums' labels. `sqlType()` and `baseType()` answer for them
+     * afterwards.
      *
      * The types are published together, once everything they refer to is read. Two statements
      * are typed at once where two files are, and one that found an array without its element
@@ -191,21 +192,24 @@ export class DatabaseCatalog {
                 `select t.oid::int as oid, t.typname::text as name, n.nspname::text as schema,
                     t.typtype::text as kind, t.typcategory::text as category,
                     t.typelem::int as elem, t.typbasetype::int as base,
-                    coalesce(r.rngsubtype, m.rngtypid, 0)::int as subtype
+                    coalesce(r.rngsubtype, 0)::int as subtype
                 from pg_type t
                 join pg_namespace n on n.oid = t.typnamespace
                 left join pg_range r on r.rngtypid = t.oid
-                left join pg_range m on m.rngmultitypid = t.oid
                 where t.oid = any($1::int[])`,
                 [oidList(wanted)]
             )) as Array<Omit<TypeRow, 'labels'>>;
             const labels = await this.#enumLabels(
                 rows.filter(r => r.kind === 'e').map(r => r.oid)
             );
+            const ranges = await this.#multirangeRanges(
+                rows.filter(r => r.kind === 'm').map(r => r.oid)
+            );
 
             for (const row of rows) {
                 loaded.set(row.oid, {
                     ...row,
+                    subtype: ranges.get(row.oid) ?? row.subtype,
                     labels: labels.get(row.oid) ?? []
                 });
             }
@@ -216,9 +220,10 @@ export class DatabaseCatalog {
                 }
             }
 
-            wanted = [
-                ...new Set(rows.flatMap(r => [r.elem, r.base, r.subtype]))
-            ].filter(missing);
+            const referred = rows.flatMap(r => [r.elem, r.base, r.subtype]);
+            wanted = [...new Set([...referred, ...ranges.values()])].filter(
+                missing
+            );
         }
 
         // No await from here: a type and what it refers to appear in the same step. One that
@@ -347,6 +352,22 @@ export class DatabaseCatalog {
             }
         }
         return labels;
+    }
+
+    /**
+     * Each multirange's range type. pg_range.rngmultitypid came with multiranges, in Postgres 14,
+     * so only a catalog that has a multirange is asked for it: Postgres 13 has neither.
+     */
+    async #multirangeRanges(oids: number[]): Promise<Map<number, number>> {
+        if (oids.length === 0) {
+            return new Map();
+        }
+        const rows = (await this.#query(
+            `select rngmultitypid::int as oid, rngtypid::int as range from pg_range
+            where rngmultitypid = any($1::int[])`,
+            [oidList(oids)]
+        )) as Array<{ oid: number; range: number }>;
+        return new Map(rows.map(r => [r.oid, r.range]));
     }
 
     /** The tables with a BEFORE UPDATE row trigger on them or on a table that inherits from them. */
