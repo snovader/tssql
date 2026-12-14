@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'hypotes';
 import { SchemaError } from '../source/ddl.ts';
 import { Schema } from '../source/typer.ts';
-import { schemaOf, typed, typesOf } from './helpers.ts';
+import { columnsOf, schemaOf, typed, typesOf } from './helpers.ts';
 
 describe('the static catalog', () => {
     it('keeps the columns a SELECT * view was created with', async () => {
@@ -216,6 +216,27 @@ describe('the names Postgres gives keys', () => {
         expect(schema.warnings.map(w => w.message)).toEqual([
             'constraint using index t_lower_idx1, which is no unique index of t that the typer follows'
         ]);
+    });
+
+    it('follows the rest of an ALTER TABLE that it gives up on in one subcommand', async () => {
+        // Postgres runs the statement whole, as PGlite shows: t_a_key goes, c comes, and t_b_idx
+        // becomes the deferrable constraint t_u.
+        const schema = await schemaOf(`
+            create table t (a int unique, b int);
+            create index on t ((b + 1));
+            create unique index on t (b);
+            alter table t drop constraint t_a_key, add column c text not null,
+                add constraint t_u unique using index t_b_idx deferrable;`);
+        expect(schema.warnings.map(w => w.message)).toEqual([
+            'constraint using index t_b_idx, which is no unique index of t that the typer follows'
+        ]);
+        expect(columnsOf(schema.type('select * from t'))).toEqual({
+            a: 'int4?',
+            b: 'int4?',
+            c: 'text'
+        });
+        expect(typed(schema.type('select * from t where a = $1')).cardinality).toBe('many');
+        expect(typed(schema.type('select * from t where b = $1')).cardinality).toBe('many');
     });
 
     it('lets a key unsure of its name go, where a statement may rename it', async () => {

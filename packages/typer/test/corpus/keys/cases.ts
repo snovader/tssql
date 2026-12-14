@@ -264,6 +264,13 @@ export const cases: Case[] = [
         'select * from shown where a = $1',
         [2],
         'insert into shown values (2), (2)'
+    ),
+    // A key that an ALTER TABLE dropped, though the typer gave up on another of its subcommands
+    run(
+        'select * from undone where a = $1',
+        [2],
+        'insert into undone values (2, 2), (2, 3)',
+        ['b']
     )
 ];
 

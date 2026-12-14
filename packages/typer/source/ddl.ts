@@ -2272,7 +2272,14 @@ function constraintUsingIndex(
     const index = rel.keys.find(k => k.index && mayBeNamed(k, indexName));
     if (index == null || index.unsure != null) {
         // Postgres refuses any other index, but this one may be a unique index the catalog
-        // leaves out, such as one over an expression. alterTable marks the indexes that may be it.
+        // leaves out, such as one over an expression. Each index that may be it may defer now.
+        if (keyConstraint(c).deferrable) {
+            for (const k of rel.keys) {
+                if (k.index && mayBeNamed(k, indexName)) {
+                    k.mayDefer = true;
+                }
+            }
+        }
         throw new GiveUp(
             `constraint using index ${indexName}, which is no unique index of ${rel.name} that the typer follows`
         );
@@ -2398,44 +2405,33 @@ function alterTable(cat: StaticCatalog, b: Body<'AlterTableStmt'>): void {
     const cmds = dropsFirst(
         (b.cmds ?? []).map(cmd => get(cmd, 'AlterTableCmd') ?? {})
     );
-    // All of an ALTER TABLE's changes happen, or none.
+    // All of an ALTER TABLE's changes happen, or none: an error undoes them.
     const undo = cmds.length > 1 ? cat.snapshot() : undefined;
+    const gaveUp: GiveUp[] = [];
     try {
-        alterRelation(cat, rel, cmds, b.relation?.inh === true);
+        alterRelation(cat, rel, cmds, b.relation?.inh === true, gaveUp);
     } catch (e) {
         undo?.();
-        if (e instanceof GiveUp) {
-            deferUsingIndexes(cat, rel, cmds);
-        }
         throw e;
     }
+    reportGiveUps(cat, gaveUp);
 }
 
 /**
- * After a give-up on an ALTER TABLE, which Postgres runs whole. A deferrable constraint that it
- * made USING INDEX may be of any index that may have the name, which may defer from then on.
+ * The subcommands of an ALTER TABLE that the typer gave up on. Postgres ran the statement whole,
+ * so each is skipped, as it would be alone in its statement, and the others stay. A DROP
+ * CONSTRAINT beside one still drops its key. The first is thrown, for applySql to report as it
+ * does any give-up, and the others are warnings of their own.
  */
-function deferUsingIndexes(
-    cat: StaticCatalog,
-    rel: Relation,
-    cmds: Array<Body<'AlterTableCmd'>>
-): void {
-    // The undo puts copies of the relations back
-    const table = cat.relations.get(`${rel.schema}.${rel.name}`) ?? rel;
-    for (const cmd of cmds) {
-        const con =
-            cmd.subtype === 'AT_AddConstraint'
-                ? get(cmd.def, 'Constraint')
-                : undefined;
-        const index = con?.indexname;
-        if (con == null || index == null || !isDeferrableKey(con)) {
-            continue;
-        }
-        for (const k of table.keys) {
-            if (k.index && mayBeNamed(k, index)) {
-                k.mayDefer = true;
-            }
-        }
+function reportGiveUps(cat: StaticCatalog, gaveUp: GiveUp[]): void {
+    // A child gives up on what its parent gave up on, as a rule with the same reason
+    const reasons = [...new Map(gaveUp.map(g => [g.message, g])).values()];
+    const [first, ...rest] = reasons;
+    for (const g of rest) {
+        cat.warnings.push({ message: g.message });
+    }
+    if (first != null) {
+        throw first;
     }
 }
 
@@ -2471,14 +2467,16 @@ const inheritedAlters = new Set([
 ]);
 
 /**
- * ALTER TABLE's subcommands on `rel`, and with `recurse`, on the tables inheriting from it. A
- * child is altered with the `parent` whose ALTER reaches it.
+ * An ALTER TABLE's subcommands on `rel`, and with `recurse`, on the tables inheriting from it.
+ * A subcommand that the typer gives up on is skipped, and goes into `gaveUp`. A child is
+ * altered with the `parent` whose ALTER reaches it.
  */
 function alterRelation(
     cat: StaticCatalog,
     rel: Relation,
     cmds: Array<Body<'AlterTableCmd'>>,
     recurse: boolean,
+    gaveUp: GiveUp[],
     parent?: Relation
 ): void {
     const notNull = new Set(
@@ -2491,7 +2489,14 @@ function alterRelation(
         cmds.length > 1 ? [] : undefined;
     try {
         for (const cmd of cmds) {
-            alterCommand(cat, rel, cmd, recurse, foreignKeys);
+            try {
+                alterCommand(cat, rel, cmd, recurse, foreignKeys);
+            } catch (e) {
+                if (!(e instanceof GiveUp)) {
+                    throw e;
+                }
+                gaveUp.push(e);
+            }
         }
         for (const check of foreignKeys ?? []) {
             check();
@@ -2525,7 +2530,7 @@ function alterRelation(
                 .filter(n => !child.columns.some(x => x.name === n))
         );
         try {
-            alterRelation(cat, child, inherited, true, rel);
+            alterRelation(cat, child, inherited, true, gaveUp, rel);
         } catch (e) {
             if (!(e instanceof SqlError)) {
                 throw e;
