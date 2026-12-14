@@ -226,7 +226,28 @@ export const cases: Case[] = [
         [2],
         'insert into other.labels values (2), (2)'
     ),
-    run('select * from labels where id = $1', [1])
+    run('select * from labels where id = $1', [1]),
+    // Copies named by their index's own column names, and in the order the indexes were made
+    run(
+        'select * from renamed_copy where b = $1',
+        [2],
+        'insert into renamed_copy values (2), (2)'
+    ),
+    run(
+        'select * from kept where id = $1',
+        [2],
+        'insert into kept values (2), (2)'
+    ),
+    run(
+        'select * from mixed_copy where a = $1',
+        [2],
+        'insert into mixed_copy values (2), (2)'
+    ),
+    run(
+        'select * from places_copy where a = $1',
+        [2],
+        'set constraints all deferred; insert into places_copy values (2), (2)'
+    )
 ];
 
 /** A statement, its arguments, the setup that breaks the key it pins, and its nullable columns. */

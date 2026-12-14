@@ -178,6 +178,12 @@ export interface Key {
      */
     partitionDeferrable?: boolean;
     /**
+     * The names that its index has for its columns, INCLUDE columns too, where a column was
+     * renamed since: RENAME COLUMN leaves an index's own names, and Postgres names a copy of
+     * the index by them.
+     */
+    indexColumns?: string[];
+    /**
      * Postgres chose the name, where something the catalog doesn't follow may have taken `name`
      * first: the key is named one of the stem's names that the catalog doesn't know taken.
      */

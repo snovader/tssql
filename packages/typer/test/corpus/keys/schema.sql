@@ -137,3 +137,27 @@ create table bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id in
 create index on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id) where id > 0;
 create unique index on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id);
 drop index bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_id_idx2;
+
+-- A copy is named by the names that its index has for its columns, which RENAME COLUMN leaves:
+-- renamed_copy_a_key. A renamed INCLUDE column takes its key with it when dropped.
+create table renamed (a int unique);
+alter table renamed rename a to b;
+create table renamed_copy (like renamed including indexes);
+alter table renamed_copy drop constraint renamed_copy_a_key;
+create table kept (id int, note text, unique (id) include (note));
+alter table kept rename note to memo;
+alter table kept drop column memo;
+
+-- LIKE copies the indexes in the order they were made: an index that the typer leaves out takes
+-- mixed_copy_a_idx, and a constraint made of the first index takes places_copy_a_key.
+create table mixed (a int);
+create index on mixed (a);
+create unique index on mixed (a);
+create table mixed_copy (like mixed including indexes);
+drop index mixed_copy_a_idx1;
+create table places (a int);
+create unique index places_first on places (a);
+alter table places add unique (a);
+alter table places add constraint places_c unique using index places_first deferrable;
+create table places_copy (like places including indexes);
+alter table places_copy drop constraint places_copy_a_key1;

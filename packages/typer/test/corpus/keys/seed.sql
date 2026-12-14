@@ -21,3 +21,7 @@ insert into zones values (1, 1, 1);
 insert into other.labels values (1);
 insert into labels values (1);
 insert into bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb values (1);
+insert into renamed_copy values (1);
+insert into kept values (1);
+insert into mixed_copy values (1);
+insert into places_copy values (1);

@@ -1698,7 +1698,9 @@ function sameIndex(a: KeyConstraint, b: KeyConstraint): boolean {
 
 /**
  * Another table's key, as Postgres copies it into `rel`, with a name of `rel`'s: LIKE ...
- * INCLUDING INDEXES, and a partition's of its parent's keys.
+ * INCLUDING INDEXES, and a partition's of its parent's keys. The name is made of the names
+ * that the index has for its columns, which a column renamed since doesn't change, and which
+ * the copy's index takes over.
  */
 function copiedKey(cat: StaticCatalog, rel: Relation, k: Key): Key {
     const copy = structuredClone(k);
@@ -1706,13 +1708,20 @@ function copiedKey(cat: StaticCatalog, rel: Relation, k: Key): Key {
     const kind = k.primary ? 'primary' : k.index ? 'index' : 'unique';
     return Object.assign(
         copy,
-        defaultKeyName(cat, rel, kind, [...k.columns, ...(k.include ?? [])])
+        defaultKeyName(
+            cat,
+            rel,
+            kind,
+            k.indexColumns ?? [...k.columns, ...(k.include ?? [])]
+        )
     );
 }
 
 /**
  * Copies the indexes of `from` that the catalog leaves out: their names, `rel`'s, can't be
- * told, so that any default name of an index may be taken.
+ * told, so that any default name of an index may be taken. Postgres copies a table's indexes
+ * in the order they were made, the ones left out among the keys, so they are noted before a
+ * key is copied: a copied unique index is then unsure of its name.
  */
 function copyOtherIndexes(
     cat: StaticCatalog,
@@ -1759,10 +1768,10 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
         }
         if (b.partbound != null) {
             // A partition takes its parent's indexes first, before its own.
+            copyOtherIndexes(cat, p, rel);
             for (const k of p.keys) {
                 rel.keys.push(copiedKey(cat, rel, k));
             }
-            copyOtherIndexes(cat, p, rel);
             rel.partition = true;
             cloneTriggers(p, rel);
         }
@@ -1881,10 +1890,10 @@ function createTable(cat: StaticCatalog, b: Body<'CreateStmt'>): void {
     // LIKE copies its table's indexes once the table's own are made. Postgres names them anew,
     // whatever their names were.
     for (const src of likes) {
+        copyOtherIndexes(cat, src, rel);
         for (const k of src.keys) {
             rel.keys.push(copiedKey(cat, rel, k));
         }
-        copyOtherIndexes(cat, src, rel);
     }
     for (const [target, refColumns] of foreign) {
         checkForeignKey(cat, rel, target, refColumns);
@@ -1939,12 +1948,13 @@ function constraintUsingIndex(
             `constraint using index ${indexName}, which is no unique index of ${rel.name} that the typer follows`
         );
     }
-    rel.keys.splice(rel.keys.indexOf(index), 1);
+    const at = rel.keys.indexOf(index);
     const { deferrable, primary } = keyConstraint(c);
     const key: Key = {
         name: given(cat, c.conname ?? index.name),
         columns: index.columns,
         ...(index.include && { include: index.include }),
+        ...(index.indexColumns && { indexColumns: index.indexColumns }),
         primary,
         ...(deferrable && { deferrable: true })
     };
@@ -1955,9 +1965,12 @@ function constraintUsingIndex(
                 col.notNull = true;
             }
         }
+        rel.keys.splice(at, 1);
         rel.keys.unshift(withPartitionsDeferrable(rel, key));
     } else {
-        rel.keys.push(withPartitionsDeferrable(rel, key));
+        // The index stays where it was among the table's: LIKE and a partition copy the
+        // indexes in the order they were made, and number equal names in that order.
+        rel.keys[at] = withPartitionsDeferrable(rel, key);
     }
 }
 
@@ -2440,6 +2453,7 @@ function alterCommand(
             // matches one is attached to it, and Postgres makes the others. Where the partition,
             // or one of its own, has a deferrable key over the same columns, that key may stand
             // in for the parent's, which then pins no row.
+            copyOtherIndexes(cat, rel, child);
             for (const k of rel.keys) {
                 if (
                     child.keys.some(x => defers(x) && sameKeyColumns(x, k)) ||
@@ -2451,7 +2465,6 @@ function alterCommand(
                     child.keys.push(copiedKey(cat, child, k));
                 }
             }
-            copyOtherIndexes(cat, rel, child);
             return;
         }
         case 'AT_DetachPartition': {
@@ -2607,12 +2620,23 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 if (c == null) {
                     return;
                 }
-                c.name = newname;
-                for (const k of [...r.keys, ...r.foreignKeys]) {
-                    k.columns = k.columns.map(n =>
-                        n === b.subname ? newname : n
-                    );
+                const renamed = (names: string[]): string[] =>
+                    names.map(n => (n === b.subname ? newname : n));
+                for (const k of r.keys) {
+                    const indexed = [...k.columns, ...(k.include ?? [])];
+                    if (indexed.includes(c.name)) {
+                        // The index keeps the names that its columns had.
+                        k.indexColumns ??= indexed;
+                    }
+                    k.columns = renamed(k.columns);
+                    if (k.include != null) {
+                        k.include = renamed(k.include);
+                    }
                 }
+                for (const k of r.foreignKeys) {
+                    k.columns = renamed(k.columns);
+                }
+                c.name = newname;
                 for (const child of r.children ?? []) {
                     renameIn(child);
                 }

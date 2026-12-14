@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,830 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,834 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,830                   | 1,764       | 1           | 30           | 0          | 26      | 9               | 0 of 613 run     |
+| Statements    | 1,834                   | 1,768       | 1           | 30           | 0          | 26      | 9               | 0 of 617 run     |
 | DDL scenarios | 137 scripts, 573 checks | 115 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -381,15 +381,19 @@ the versions is read as Postgres 19 has it.
   takes the table's name, its columns' and `pkey`, `key` or `idx`, cut to 63
   bytes, and numbered (`t_a_key1`) where a relation of the schema, or a
   constraint, has the name. DROP CONSTRAINT, DROP INDEX, RENAME and ON CONFLICT
-  ON CONSTRAINT find a key by that name. The catalog keeps the names of
-  sequences, of indexes that make no key, and of CHECK and EXCLUDE constraints,
-  though it doesn't follow them. Where one of those may have a key's name,
-  Postgres may have numbered it, and the catalog can't tell. A DROP that may
-  name that key drops it, a RENAME lets it go with a warning, and ON CONFLICT ON
-  CONSTRAINT by any of its names gives up. A key can still be numbered
-  differently for a name that the catalog never sees: a domain's constraint, a
-  constraint trigger, an identity column's sequence named in its options, or an
-  index that `ALTER TABLE ... SET SCHEMA` moves into the schema.
+  ON CONSTRAINT find a key by that name. A key that LIKE or a partition copies
+  is named after the names that its index has for its columns, which RENAME
+  COLUMN leaves as they were. Postgres copies a table's indexes in the order
+  they were made, so where the table has an index that makes no key, a copied
+  unique index is unsure of its name. The catalog keeps the names of sequences,
+  of indexes that make no key, and of CHECK and EXCLUDE constraints, though it
+  doesn't follow them. Where one of those may have a key's name, Postgres may
+  have numbered it, and the catalog can't tell. A DROP that may name that key
+  drops it, a RENAME lets it go with a warning, and ON CONFLICT ON CONSTRAINT by
+  any of its names gives up. A key can still be numbered differently for a name
+  that the catalog never sees: a domain's constraint, a constraint trigger, an
+  identity column's sequence named in its options, or an index that
+  `ALTER TABLE ... SET SCHEMA` moves into the schema.
 - **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
   hold NULLs, though Postgres marks it NOT NULL.
