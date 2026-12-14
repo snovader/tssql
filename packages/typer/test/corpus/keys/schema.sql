@@ -205,3 +205,28 @@ set search_path = early, public;
 alter index shown_a_idx rename to shown_renamed;
 set search_path = public;
 drop index shown_renamed;
+
+-- DROP CONSTRAINT drops a foreign key, and never a unique index of the same name, which keeps
+-- the name: the key made next is named fk_index_b_key1.
+create table fk_target (id int primary key);
+create table fk_index (a int, b int);
+create unique index fk_index_b_key on fk_index (a);
+alter table fk_index add constraint fk_index_b_key foreign key (b) references fk_target;
+alter table fk_index drop constraint fk_index_b_key;
+alter table fk_index add unique (b);
+alter table fk_index drop constraint fk_index_b_key1;
+
+-- A foreign key goes with the key that dropping an INCLUDE column drops, and with the key of a
+-- table that references itself under its new name: the keys made next take their names.
+create table inc_target (id int, note int, unique (id) include (note));
+create table inc_ref (a int, b int,
+    constraint inc_ref_b_key foreign key (a) references inc_target (id));
+alter table inc_target drop column note cascade;
+alter table inc_ref add unique (b);
+alter table inc_ref drop constraint inc_ref_b_key;
+create table self_old (id int primary key, parent int, b int,
+    constraint self_new_b_key foreign key (parent) references self_old);
+alter table self_old rename to self_new;
+alter table self_new drop constraint self_old_pkey cascade;
+alter table self_new add unique (b);
+alter table self_new drop constraint self_new_b_key;

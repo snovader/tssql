@@ -2831,9 +2831,12 @@ function dropColumn(
             dropRelation(cat, v, true);
         }
     }
-    // An index goes with any column it has, INCLUDE columns too.
-    rel.keys = rel.keys.filter(
-        k => !k.columns.includes(name) && !(k.include ?? []).includes(name)
+    // An index goes with any column it has, INCLUDE columns too, and the foreign keys on it with
+    // it: one over the key's columns uses its index, though the column isn't among them.
+    dropKeys(
+        cat,
+        rel,
+        k => k.columns.includes(name) || (k.include ?? []).includes(name)
     );
     rel.foreignKeys = rel.foreignKeys.filter(k => !k.columns.includes(name));
     dropForeignKeysTo(cat, rel, fk => fk.refColumns.includes(name));
@@ -3013,7 +3016,8 @@ function alterCommand(
             return;
         }
         case 'AT_DropConstraint': {
-            dropKeys(cat, rel, k => mayBeNamed(k, c.name ?? ''));
+            // A unique index that is no constraint stays, whatever its name.
+            dropKeys(cat, rel, k => !k.index && mayBeNamed(k, c.name ?? ''));
             rel.foreignKeys = rel.foreignKeys.filter(
                 k => !mayBeNamed(k, c.name ?? '')
             );
@@ -3243,6 +3247,10 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 return;
             }
             const old = `${rel.schema}.${rel.name}`;
+            // Before the table leaves the catalog: its own foreign keys may reference it.
+            for (const [, fk] of foreignKeysTo(cat, rel)) {
+                fk.table = newname;
+            }
             cat.relations.delete(old);
             // Views read relations by OID: renaming a table does not break them.
             for (const v of cat.relations.values()) {
@@ -3251,9 +3259,6 @@ function rename(cat: StaticCatalog, b: Body<'RenameStmt'>): void {
                 );
             }
             cat.renameType(rel.schema, rel.name, newname);
-            for (const [, fk] of foreignKeysTo(cat, rel)) {
-                fk.table = newname;
-            }
             rel.name = newname;
             cat.relations.set(`${rel.schema}.${rel.name}`, rel);
             return;

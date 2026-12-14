@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,840 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,843 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,840                   | 1,774       | 1           | 30           | 0          | 26      | 9               | 0 of 623 run     |
+| Statements    | 1,843                   | 1,777       | 1           | 30           | 0          | 26      | 9               | 0 of 626 run     |
 | DDL scenarios | 165 scripts, 716 checks | 143 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -401,12 +401,13 @@ the versions is read as Postgres 19 has it.
   deferrable constraint made USING INDEX of such a key is given up on, and the
   key pins no row from then on. An ALTER TABLE drops before it adds, as Postgres
   does, so that `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key
-  `t_a_key`. A foreign key goes with the table, the column or the key that it
-  references, and its name is free again. A name can still be numbered
-  differently for one that the catalog never sees: an identity column's sequence
-  named in its options, an index that `ALTER TABLE ... SET SCHEMA` moves into
-  the schema, or the foreign key that a partition in another schema takes from
-  its partitioned table.
+  `t_a_key`. DROP CONSTRAINT leaves a unique index that is no constraint,
+  whatever its name. A foreign key goes with the table, the column or the key
+  that it references, a key that goes with its INCLUDE column included, and its
+  name is free again. A name can still be numbered differently for one that the
+  catalog never sees: an identity column's sequence named in its options, an
+  index that `ALTER TABLE ... SET SCHEMA` moves into the schema, or the foreign
+  key that a partition in another schema takes from its partitioned table.
 - **The names of NOT NULL constraints** are Postgres' too, since DROP CONSTRAINT
   finds one by its name, and a column whose constraint Postgres dropped would
   stay NOT NULL here. One that its statement doesn't name takes the table's

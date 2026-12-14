@@ -29,3 +29,6 @@ insert into links values (null, null, null, 1, 1, 1);
 insert into replaced values (1);
 insert into deferred_using values (1);
 insert into shown values (1);
+insert into fk_index values (1, null);
+insert into inc_ref values (null, 1);
+insert into self_new values (1, null, 1);

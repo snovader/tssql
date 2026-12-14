@@ -273,6 +273,25 @@ export const cases: Case[] = [
         'select * from shown where a = $1',
         [2],
         'insert into shown values (2), (2)'
+    ),
+    // Keys named as a unique index that a DROP CONSTRAINT left, and as foreign keys that went
+    // with an INCLUDE column's key and with a renamed table's own key
+    run(
+        'select * from fk_index where b = $1',
+        [2],
+        'insert into fk_index values (2, 2), (3, 2)'
+    ),
+    run(
+        'select * from inc_ref where b = $1',
+        [2],
+        'insert into inc_ref values (null, 2), (null, 2)',
+        ['a']
+    ),
+    run(
+        'select * from self_new where b = $1',
+        [2],
+        'insert into self_new values (2, null, 2), (3, null, 2)',
+        ['parent']
     )
 ];
 
