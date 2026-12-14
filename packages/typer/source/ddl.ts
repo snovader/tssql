@@ -1130,6 +1130,10 @@ function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
                 );
             }
             const old = `${rel.schema}.${rel.name}`;
+            // Before the table leaves the catalog: its own foreign keys may reference it.
+            for (const [, fk] of foreignKeysTo(cat, rel)) {
+                fk.tableSchema = to;
+            }
             cat.relations.delete(old);
             for (const v of cat.relations.values()) {
                 v.dependsOn = v.dependsOn.map(d =>
@@ -1137,9 +1141,6 @@ function setSchema(cat: StaticCatalog, a: Body<'AlterObjectSchemaStmt'>): void {
                 );
             }
             cat.renameType(rel.schema, rel.name, rel.name, to);
-            for (const [, fk] of foreignKeysTo(cat, rel)) {
-                fk.tableSchema = to;
-            }
             rel.schema = to;
             cat.relations.set(`${to}.${rel.name}`, rel);
             return;
@@ -1674,7 +1675,7 @@ function checkForeignKey(
     if (target == null) {
         return;
     }
-    const to = referencedTable(cat, rel, target);
+    const to = referencedTable(cat, rel, target) ?? findRelation(cat, target);
     if (refColumns.length === 0) {
         const primary = to.keys.find(k => k.primary);
         if (primary == null) {
@@ -1716,15 +1717,16 @@ function checkForeignKey(
 }
 
 /**
- * The table a foreign key references. Postgres finds it by the search path once the table that
- * the key is on exists, so an unqualified name finds that table only where no schema before its
- * own has a table of the name. CREATE TABLE checks its foreign keys before the catalog has it.
+ * The table a foreign key references, if any. Postgres finds it by the search path once the
+ * table that the key is on exists, so an unqualified name finds that table only where no schema
+ * before its own has a table of the name. CREATE TABLE checks and adds its foreign keys before
+ * the catalog has it.
  */
 function referencedTable(
     cat: StaticCatalog,
     rel: Relation,
     target: Body<'RangeVar'>
-): Relation {
+): Relation | undefined {
     if (target.relname === rel.name) {
         const schemas =
             target.schemaname == null
@@ -1740,7 +1742,7 @@ function referencedTable(
             }
         }
     }
-    return findRelation(cat, target);
+    return findRelationIfAny(cat, target);
 }
 
 /**
@@ -1767,10 +1769,8 @@ function addForeignKey(
     rel: Relation,
     fk: ForeignKeyConstraint
 ): void {
-    const self =
-        fk.target?.relname === rel.name &&
-        (fk.target.schemaname == null || fk.target.schemaname === rel.schema);
-    const to = self ? rel : findRelationIfAny(cat, fk.target);
+    const to =
+        fk.target == null ? undefined : referencedTable(cat, rel, fk.target);
     const refColumns =
         fk.refColumns.length > 0
             ? fk.refColumns
@@ -3642,19 +3642,38 @@ function drop(cat: StaticCatalog, b: Body<'DropStmt'>): void {
                 break;
             }
             case 'OBJECT_INDEX': {
-                // A dropped unique index no longer makes a key.
+                // A dropped unique index no longer makes a key. Without a schema, it is the
+                // search path's: dropIndex finds it as RENAME does.
                 const names = strs(get(obj, 'List')?.items);
-                const name = names.at(-1) ?? '';
-                for (const rel of cat.relations.values()) {
-                    if (names.length > 1 && rel.schema !== names.at(-2)) {
-                        continue;
-                    }
-                    dropKeys(cat, rel, k => mayBeNamed(k, name));
-                }
+                const schema = names.at(-2);
+                dropIndex(cat, {
+                    relname: names.at(-1) ?? '',
+                    ...(schema != null && { schemaname: schema })
+                });
                 break;
             }
             default:
                 break;
+        }
+    }
+}
+
+/**
+ * DROP INDEX: the keys that may be the index go, in the schemas that may hold it. Of several
+ * schemas, the catalog can't tell whose index Postgres dropped, so the name stays taken in each,
+ * among those the catalog doesn't follow.
+ */
+function dropIndex(cat: StaticCatalog, rv: Body<'RangeVar'>): void {
+    const name = rv.relname ?? '';
+    const schemas = indexSchemas(cat, rv);
+    for (const rel of cat.relations.values()) {
+        if (schemas.includes(rel.schema)) {
+            dropKeys(cat, rel, k => mayBeNamed(k, name));
+        }
+    }
+    if (schemas.length > 1) {
+        for (const schema of schemas) {
+            addOtherName(othersOf(cat, schema), name);
         }
     }
 }

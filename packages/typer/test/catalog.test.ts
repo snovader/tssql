@@ -261,6 +261,28 @@ describe('the names Postgres gives keys and foreign keys', () => {
         expect(typed(schema.type('select * from t where b = $1')).cardinality).toBe('many');
     });
 
+    it('lets go the keys that a DROP INDEX without a schema may drop, in each schema of the path', async () => {
+        // early's index over an expression may be named shown_a_idx, though Postgres named it
+        // hidden_expr_idx: the typer can't tell which schema's index went, so neither pins a row.
+        // A schema off the path keeps its key.
+        const schema = await schemaOf(`
+            create schema early;
+            create schema off;
+            create table early.hidden (a int);
+            create index on early.hidden ((a + 1));
+            create table shown (a int);
+            create unique index shown_a_idx on shown (a);
+            create table off.shown (a int);
+            create unique index shown_a_idx on off.shown (a);
+            set search_path = early, public;
+            drop index shown_a_idx;
+            set search_path = public;`);
+        expect(typed(schema.type('select * from shown where a = $1')).cardinality).toBe('many');
+        expect(typed(schema.type('select * from off.shown where a = $1')).cardinality).toBe(
+            'zero-or-one'
+        );
+    });
+
     it('lets a key unsure of its name go, where a statement may rename it', async () => {
         const schema = await schemaOf(`
             create table t (id int);

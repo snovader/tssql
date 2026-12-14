@@ -33,3 +33,6 @@ insert into fk_index values (1, null);
 insert into inc_ref values (null, 1);
 insert into self_new values (1, null, 1);
 insert into undone values (1, 1);
+insert into off_path.off_path values (1, 1);
+insert into moved_to.moved values (1, null, 1);
+insert into twin values (1, null, 1);

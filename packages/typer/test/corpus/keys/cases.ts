@@ -299,6 +299,26 @@ export const cases: Case[] = [
         [2],
         'insert into undone values (2, 2), (2, 3)',
         ['b']
+    ),
+    // Keys named as an index of a schema off the path, which DROP INDEX left, and as foreign
+    // keys that went with a moved table's key and with the key of the table they reference
+    run(
+        'select * from off_path.off_path where b = $1',
+        [2],
+        'insert into off_path.off_path values (2, 2), (3, 2)',
+        ['a']
+    ),
+    run(
+        'select * from moved_to.moved where b = $1',
+        [2],
+        'insert into moved_to.moved values (2, null, 2), (3, null, 2)',
+        ['parent']
+    ),
+    run(
+        'select * from twin where b = $1',
+        [2],
+        'insert into twin values (2, null, 2), (3, null, 2)',
+        ['p']
     )
 ];
 

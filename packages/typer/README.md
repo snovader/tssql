@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,844 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,847 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,844                   | 1,778       | 1           | 30           | 0          | 26      | 9               | 0 of 627 run     |
+| Statements    | 1,847                   | 1,781       | 1           | 30           | 0          | 26      | 9               | 0 of 630 run     |
 | DDL scenarios | 165 scripts, 716 checks | 143 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -400,9 +400,10 @@ the versions is read as Postgres 19 has it.
   default name, Postgres may have numbered it, and the catalog can't tell. A
   DROP that may name that key drops it, a RENAME lets it go with a warning, and
   ON CONFLICT ON CONSTRAINT by any of its names gives up. A RENAME lets such a
-  foreign key go too, which changes no type. A RENAME of an index without a
-  schema lets go the keys of each schema of the search path that may have the
-  name, up to the first that surely has it: Postgres renames only one of them. A
+  foreign key go too, which changes no type. A RENAME or a DROP INDEX of an
+  index without a schema finds it by the search path. Where several schemas of
+  the path may have the name, up to the first that surely has it, it lets go the
+  keys of the name in each: Postgres renames or drops only one of them. A
   deferrable constraint made USING INDEX of such a key is given up on, and the
   key pins no row from then on. An ALTER TABLE drops before it adds, as Postgres
   does, so that `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key

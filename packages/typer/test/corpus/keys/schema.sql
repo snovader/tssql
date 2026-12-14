@@ -237,3 +237,35 @@ create table undone (a int, b int, unique (a));
 create index on undone ((b + 1));
 create unique index on undone (b);
 alter table undone drop constraint undone_a_key, add constraint undone_c unique using index undone_b_idx;
+
+-- DROP INDEX without a schema drops an index of the search path's: another schema's keeps its
+-- name, so the key made next there is named off_path_b_idx1.
+create schema off_path;
+create table off_path.kept (a int, b int);
+create unique index off_path_b_idx on off_path.kept (a);
+drop index if exists off_path_b_idx;
+create table off_path.off_path (a int, b int);
+create unique index on off_path.off_path (b);
+drop index off_path.off_path_b_idx1;
+
+-- A table's own foreign keys go with it to another schema, and a CASCADE drop of its key there
+-- drops them: the key made next takes the name one of them had.
+create schema moved_to;
+create table moved (id int primary key, parent int, b int,
+    constraint moved_b_key foreign key (parent) references moved);
+alter table moved set schema moved_to;
+alter table moved_to.moved drop constraint moved_pkey cascade;
+alter table moved_to.moved add unique (b);
+alter table moved_to.moved drop constraint moved_b_key;
+
+-- A foreign key references the table of its name that the search path finds first, though the
+-- table it is on has the name too: dropping that table's key drops it.
+create schema near;
+set search_path = near, public;
+create table near.twin (id int primary key);
+create table public.twin (id int primary key, p int, b int,
+    constraint twin_b_key foreign key (p) references twin);
+set search_path = public;
+alter table near.twin drop constraint twin_pkey cascade;
+alter table twin add unique (b);
+alter table twin drop constraint twin_b_key;
