@@ -72,6 +72,212 @@ export const scenarios: Scenario[] = [
             alter table u drop constraint a_nn;`
     },
     {
+        name: 'LIKE copies NOT NULL constraints under their names, whatever the options',
+        ddl: `
+            create table src (id int not null, a int constraint a_set not null, b int);
+            create table parent (p int not null);
+            create table child (c int) inherits (parent);
+            create table keyed (k int primary key);
+            create table plain (like src);
+            create table with_all (like src including all);
+            create table with_constraints (like src including constraints);
+            create table from_child (like child);
+            create table from_keyed (like keyed);
+            alter table plain drop constraint src_id_not_null, drop constraint a_set;
+            alter table with_all drop constraint src_id_not_null;
+            alter table with_constraints drop constraint a_set;
+            alter table from_child drop constraint parent_p_not_null;
+            alter table from_keyed drop constraint keyed_k_not_null;`
+    },
+    {
+        name: 'two NOT NULL constraints that LIKE copies under one name are refused',
+        ddl: `
+            create table s1 (a int constraint nn not null);
+            create table s2 (b int constraint nn not null);
+            create table t (like s1, like s2);`
+    },
+    {
+        name: 'a NOT NULL constraint named as one that LIKE copies is refused',
+        ddl: `
+            create table src (id int not null);
+            create table t (x int constraint src_id_not_null not null, like src);`
+    },
+    {
+        name: "a column's NOT NULL constraints are one, under the name that one of them gives",
+        ddl: `
+            create table t (a int constraint a_set not null not null, b int not null constraint b_set not null);
+            alter table t add column c int constraint c_set not null not null default 0;
+            create table p (a int not null);
+            create table c (a int constraint own not null not null) inherits (p);
+            alter table t drop constraint a_set, drop constraint b_set, drop constraint c_set;
+            alter table c no inherit p;
+            alter table c drop constraint own;`
+    },
+    {
+        name: "a column's NOT NULL constraints of two names are refused",
+        ddl: `
+            create table t (a int constraint one not null constraint other not null);`
+    },
+    {
+        name: 'a renamed constraint that only may be a NOT NULL leaves it to be dropped by its own name',
+        ddl: `
+            create table u (a int not null, b int not null, constraint u_a_not_null check (a > 0), constraint u_b_not_null check (b > 0));
+            alter table u rename constraint u_a_not_null to renamed;
+            alter table u drop constraint u_a_not_null1;
+            alter table u rename constraint u_b_not_null1 to mine;
+            alter table u drop constraint mine;`
+    },
+    {
+        name: 'a child of two parents has a NOT NULL from the one it still inherits from',
+        ddl: `
+            create table p1 (a int not null, b int not null, c int not null);
+            create table p2 (a int constraint a2 not null, b int constraint b2 not null, c int constraint c2 not null);
+            create table one () inherits (p1, p2);
+            create table two () inherits (p1, p2);
+            create table apart () inherits (p1, p2);
+            alter table one no inherit p1;
+            alter table p2 drop constraint a2;
+            alter table only p1 drop constraint p1_b_not_null;
+            alter table p2 drop constraint b2;
+            alter table apart no inherit p1;
+            alter table apart no inherit p2;
+            alter table p2 drop constraint c2;`
+    },
+    {
+        name: "a child's PRIMARY KEY or table NOT NULL makes a parent's NOT NULL its own, under its name",
+        ddl: `
+            create table p (a int not null, b int constraint named not null, c int not null, d int not null);
+            create table keyed (primary key (a), not null b, constraint mine not null c, unique (d)) inherits (p);
+            alter table keyed no inherit p;
+            alter table keyed drop constraint keyed_pkey;
+            alter table keyed drop constraint keyed_a_not_null, drop constraint keyed_b_not_null, drop constraint mine, drop constraint p_d_not_null;
+            create table parted (a int not null, b int not null) partition by list (a);
+            create table part partition of parted (a primary key, constraint own not null b) for values in (1);
+            alter table parted detach partition part;
+            alter table part drop constraint part_pkey;
+            alter table part drop constraint part_a_not_null, drop constraint own;
+            create table later () inherits (p);
+            alter table later add primary key (a);
+            alter table later no inherit p;
+            alter table later drop constraint later_pkey;
+            alter table later drop constraint p_a_not_null;`
+    },
+    {
+        name: "a domain's constraint takes a name, so a NOT NULL constraint or a key takes a number",
+        ddl: `
+            create domain d as int constraint t_a_not_null check (value > 0);
+            create domain t_b as int not null;
+            create domain e as int;
+            alter domain e add constraint t_c_not_null check (value > 0);
+            alter domain e rename constraint t_c_not_null to t_d_not_null;
+            create schema s;
+            create domain s.f as int constraint t_e_not_null check (value > 0);
+            create table t (a int not null, b int not null, c int not null, d int not null, e int not null);
+            alter table t drop constraint t_a_not_null1, drop constraint t_b_not_null1, drop constraint t_c_not_null, drop constraint t_d_not_null1, drop constraint t_e_not_null;
+            create domain g as int constraint k_id_key check (value > 0);
+            create table k (id int unique);
+            alter table k drop constraint k_id_key1;`
+    },
+    {
+        name: 'NOT NULL NO INHERIT is the table’s alone',
+        ddl: `
+            create table p (a int not null no inherit, b int, c int not null, constraint b_set not null b no inherit);
+            create table c () inherits (p);
+            create table copy (like p);
+            create table d () inherits (copy);
+            create table q (a int);
+            create table r () inherits (q);
+            alter table q add constraint a_set not null a no inherit;
+            alter table p alter constraint p_c_not_null no inherit;
+            create table e () inherits (p);`
+    },
+    {
+        name: 'a default NOT NULL constraint name takes a number where a constraint of the schema has it',
+        ddl: `
+            create table a (b_x int not null);
+            create table a_b (like a, x int not null);
+            alter table a_b drop constraint a_b_x_not_null1;
+            create table r (id int primary key);
+            create table t (w int constraint c_id_not_null check (w > 0), v int constraint d_id_not_null references r, u int constraint e_id_not_null unique);
+            create table c (id int not null);
+            create table d (id int not null);
+            create table e (id int not null);
+            alter table c drop constraint c_id_not_null1;
+            alter table d drop constraint d_id_not_null1;
+            alter table e drop constraint e_id_not_null1;
+            create function nothing() returns trigger language plpgsql as $$ begin return null; end $$;
+            create constraint trigger f_id_not_null after insert on r for each row execute function nothing();
+            create table f (x int);
+            alter table f add column id int not null default 0;
+            alter table f drop constraint f_id_not_null1;`
+    },
+    {
+        name: 'a default NOT NULL constraint name may be a relation, an index, or another schema’s constraint',
+        ddl: `
+            create table c_id_not_null (x int);
+            create table r (id int);
+            create unique index d_id_not_null on r (id);
+            create schema other;
+            create table other.t (x int constraint e_id_not_null check (x > 0));
+            create table c (id int not null);
+            create table d (id int not null);
+            create table e (id int);
+            alter table e alter column id set not null;
+            alter table c drop constraint c_id_not_null;
+            alter table d drop constraint d_id_not_null;
+            alter table e drop constraint e_id_not_null;`
+    },
+    {
+        name: 'a default NOT NULL constraint name is cut to 63 bytes',
+        ddl: `
+            create table cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc (dddddddddddddddddddddddddddddddddddddddddd int not null, "éééééééééééééééééééééééééééééééééééééééé" int not null);
+            alter table cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc drop constraint ccccccccccccccccccccccccccc_dddddddddddddddddddddddddd_not_null;
+            alter table cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc drop constraint "ccccccccccccccccccccccccccc_ééééééééééééé_not_null";`
+    },
+    {
+        name: 'a child has its parents’ NOT NULL constraints under their names, but for those it declares',
+        ddl: `
+            create table p (id int not null, a int constraint a_set not null, b int);
+            create table q (b int not null);
+            create table kid () inherits (p);
+            create table grandkid () inherits (kid);
+            create table declares (id int not null, a int constraint mine not null) inherits (p);
+            create table two (b int) inherits (p, q);
+            alter table p drop constraint p_id_not_null;
+            alter table p drop constraint a_set;
+            alter table declares drop constraint mine;
+            alter table q drop constraint q_b_not_null;
+            alter table p add column x int not null default 0;
+            alter table p alter column b set not null;
+            alter table p add constraint a_again not null a;
+            alter table p rename constraint a_again to a_required;
+            alter table p drop constraint p_x_not_null, drop constraint a_required;`
+    },
+    {
+        name: 'a partition has its parent’s NOT NULL constraints, an attached one under its own names',
+        ddl: `
+            create table parted (k int, id int not null, a int, b int) partition by list (k);
+            create table part1 partition of parted for values in (1);
+            create table part2 (k int, id int constraint part2_id_set not null, a int, b int);
+            alter table parted attach partition part2 for values in (2);
+            create table part3 partition of parted (b constraint b_set not null) for values in (3);
+            alter table parted add constraint a_set not null a;
+            alter table parted rename constraint a_set to a_required;
+            alter table parted drop constraint parted_id_not_null, drop constraint a_required;
+            alter table part3 drop constraint b_set;`
+    },
+    {
+        name: 'dropping a parent’s NOT NULL constraint with ONLY leaves the children’s',
+        ddl: `
+            create table p (id int not null);
+            create table kid () inherits (p);
+            alter table only p drop constraint p_id_not_null;
+            create table q (id int not null) partition by list (id);
+            create table part partition of q for values in (1);
+            alter table q detach partition part;
+            alter table q drop constraint q_id_not_null;`
+    },
+    {
         name: 'dropping NOT NULL of a primary key column is refused',
         ddl: `
             create table t (a int primary key);
@@ -468,6 +674,146 @@ export const scenarios: Scenario[] = [
             create table c (p int references p (x));`
     },
     {
+        name: 'a foreign key to a deferrable unique constraint is refused',
+        ddl: `
+            create table p (id int, x int unique deferrable);
+            create table c (p int references p (x));`
+    },
+    {
+        name: 'a foreign key to a deferrable primary key is refused',
+        ddl: `
+            create table p (id int primary key deferrable initially deferred);
+            create table c (p int references p);`
+    },
+    {
+        name: 'a foreign key to the columns of a deferrable primary key is refused',
+        ddl: `
+            create table p (id int, primary key (id) deferrable);
+            create table c (p int, foreign key (p) references p (id));`
+    },
+    {
+        name: 'a foreign key added to a deferrable key is refused',
+        ddl: `
+            create table p (id int, x int);
+            alter table p add constraint p_x unique (x) initially deferred;
+            create table c (p int);
+            alter table c add foreign key (p) references p (x);`
+    },
+    {
+        name: 'deferrable keys: NOT NULL, foreign keys, ON CONFLICT and GROUP BY',
+        ddl: `
+            create table t (
+                id int primary key deferrable,
+                a int unique deferrable initially deferred,
+                b int unique initially deferred,
+                c int
+            );
+            alter table t add constraint t_c unique (c) deferrable, add constraint t_c_now unique (c);
+            create table u (id int, x int, primary key (id) deferrable initially deferred);
+            alter table u alter column x set not null;
+            create table r (c int references t (c));
+            create table n (id int primary key, x int);`,
+        statements: [
+            'insert into t (id, a) values (1, 1) on conflict (a) do nothing',
+            'insert into t (id, a) values (1, 1) on conflict on constraint t_a_key do update set a = 2',
+            'insert into t (id) values (1) on conflict do nothing',
+            'insert into t (id, c) values (1, 1) on conflict (c) do nothing returning *',
+            'select id, a from t group by id',
+            'select id, x from u group by id',
+            'select id, x from n group by id',
+            'select id, b from t group by id, b'
+        ]
+    },
+    {
+        name: 'an unqualified foreign key to a table of the same name finds the search path first',
+        ddl: `
+            create schema a;
+            create schema b;
+            set search_path = a, b;
+            create table a.t (id int unique);
+            create table b.t (id int primary key deferrable, p int references t (id));
+            create table b.u (id int unique);
+            create table a.u (id int primary key, p int references b.u (id));`
+    },
+    {
+        name: 'a foreign key to a deferrable key of a table of the same name earlier on the path is refused',
+        ddl: `
+            create schema a;
+            create schema b;
+            set search_path = a, b;
+            create table a.t (id int unique deferrable);
+            create table b.t (id int primary key, p int references t (id));`
+    },
+    {
+        name: 'a foreign key may reference a key added later in the same ALTER TABLE',
+        ddl: `
+            create table t (a int unique deferrable, b int, x int);
+            alter table t add foreign key (x) references t (a), add constraint t_a unique (a);
+            alter table t add column y int references t (c), add column c int unique;
+            alter table t add foreign key (x) references t (b), add primary key (b);`
+    },
+    {
+        name: 'a foreign key to a deferrable key added in the same ALTER TABLE is refused',
+        ddl: `
+            create table t (a int, x int);
+            alter table t add foreign key (x) references t (a), add constraint t_a unique (a) deferrable;`
+    },
+    {
+        name: 'an ALTER TABLE drops before it adds or sets, whatever the order written',
+        ddl: `
+            create table t (a int, b int, c int not null, unique (a));
+            alter table t add unique (a), drop constraint t_a_key;
+            alter table t add column b text, drop column b;
+            alter table t alter c set not null, alter c drop not null;
+            alter table t drop constraint t_a_key;`,
+        statements: [
+            'insert into t (a, c) values (1, 1) on conflict (a) do nothing',
+            'insert into t (a, c) values (1, 1) on conflict on constraint t_a_key do nothing'
+        ]
+    },
+    {
+        name: 'a column added and dropped in one ALTER TABLE is refused',
+        ddl: `
+            create table t (a int);
+            alter table t add column b int, drop column b;`
+    },
+    {
+        name: "renaming a table's key leaves a child's NOT NULL constraint of the same name",
+        ddl: `
+            create table p (a int, constraint p_a_key unique (a));
+            create table c (b int constraint p_a_key not null) inherits (p);
+            alter table p rename constraint p_a_key to p_u;
+            alter table c drop constraint p_a_key;`
+    },
+    {
+        name: 'a NOT NULL constraint that is NOT VALID takes its name, and SET NOT NULL validates it',
+        ddl: `
+            create table t (a int, b int);
+            alter table t add constraint t_b_not_null not null a not valid;
+            alter table t alter b set not null;
+            alter table t drop constraint t_b_not_null1;
+            alter table t drop constraint t_b_not_null;
+            create table u (a int);
+            alter table u add constraint nn not null a not valid;
+            alter table u alter a set not null;
+            alter table u drop constraint nn;
+            create table v (a int);
+            alter table v add not null a not valid;
+            alter table v alter a set not null;
+            alter table v drop constraint v_a_not_null;
+            create table w (a int, b int);
+            alter table w add constraint w_nn not null a not valid;
+            alter table w rename constraint w_nn to w_b_not_null;
+            alter table w alter b set not null;
+            alter table w drop constraint w_b_not_null1;
+            alter table w drop constraint w_b_not_null;
+            create table x (a int, b int);
+            alter table x add constraint x_b_not_null not null a not valid;
+            alter table x alter a drop not null;
+            alter table x alter b set not null;
+            alter table x drop constraint x_b_not_null;`
+    },
+    {
         name: 'altering a missing table is refused, unless if exists',
         ddl: `
             alter table if exists nope add column a int;
@@ -509,6 +855,255 @@ export const scenarios: Scenario[] = [
         statements: [
             'insert into full_copy (id, b) values (1, 2)',
             'insert into plain (id, b) values (1, 2)'
+        ]
+    },
+    {
+        name: 'LIKE ... INCLUDING INDEXES names the keys after the new table',
+        ddl: `
+            create table src (id int primary key, a int, b int, c text, unique (a, b), constraint src_ab_named unique (b, c));
+            create unique index on src (c);
+            create table copies (like src including indexes);
+            create table dropped (like src including indexes);
+            alter table dropped drop constraint dropped_a_b_key;`,
+        statements: [
+            'insert into copies (id) values (1) on conflict on constraint copies_pkey do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_a_b_key do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_b_c_key do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_src_a_b_key do nothing',
+            'insert into copies (id) values (1) on conflict on constraint copies_src_ab_named do nothing',
+            'insert into copies (id) values (1) on conflict on constraint src_ab_named do nothing',
+            // A unique index that is no constraint: copies_c_idx
+            'insert into copies (id) values (1) on conflict on constraint copies_c_idx do nothing',
+            'insert into dropped (id) values (1) on conflict on constraint dropped_a_b_key do nothing',
+            'insert into dropped (id) values (1) on conflict on constraint dropped_b_c_key do nothing'
+        ]
+    },
+    {
+        name: 'default key names are cut to 63 bytes, the longer part first',
+        ddl: `
+            create table aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (a int unique, b int primary key);
+            create table t (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb int, cccccccccc int, unique (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, cccccccccc));
+            create table "ééééééééééééééééééééééééééééééé" (a int unique, b int primary key);
+            create table copy (like aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa including indexes);`,
+        statements: [
+            'insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (b) values (1) on conflict on constraint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_a_key do nothing',
+            'insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (b) values (1) on conflict on constraint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_pkey do nothing',
+            'insert into t (cccccccccc) values (1) on conflict on constraint t_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_key do nothing',
+            'insert into "ééééééééééééééééééééééééééééééé" (b) values (1) on conflict on constraint "éééééééééééééééééééééééééééé_a_key" do nothing',
+            'insert into "ééééééééééééééééééééééééééééééé" (b) values (1) on conflict on constraint "ééééééééééééééééééééééééééééé_pkey" do nothing',
+            'insert into copy (b) values (1) on conflict on constraint copy_a_key do nothing'
+        ]
+    },
+    {
+        name: 'a default key name takes a number where a relation or a constraint has it',
+        ddl: `
+            create table clash_a_b_key (x int);
+            create table clash (a int, b int, unique (a, b));
+            create table fk (a int, b int, constraint fk_a_key foreign key (a, b) references clash (a, b));
+            alter table fk add unique (a);
+            create view pk_pkey as select 1 as x;
+            create table pk (id int primary key);
+            create table twice (a int);
+            alter table twice add unique (a), add unique (a);
+            create table indexed (a int);
+            create unique index on indexed (a);
+            create unique index on indexed (a);
+            create table copies (like clash including indexes, unique (a, b));`,
+        statements: [
+            'insert into clash values (1, 1) on conflict on constraint clash_a_b_key1 do nothing',
+            'insert into clash values (1, 1) on conflict on constraint clash_a_b_key do nothing',
+            'insert into fk values (1, 1) on conflict on constraint fk_a_key1 do nothing',
+            'insert into pk values (1) on conflict on constraint pk_pkey1 do nothing',
+            'insert into twice values (1) on conflict on constraint twice_a_key1 do nothing',
+            // Unique indexes that are no constraint: indexed_a_idx and indexed_a_idx1
+            'insert into indexed values (1) on conflict on constraint indexed_a_idx1 do nothing',
+            // The table's own key first, then LIKE's copy
+            'insert into copies values (1, 1) on conflict on constraint copies_a_b_key do nothing',
+            'insert into copies values (1, 1) on conflict on constraint copies_a_b_key1 do nothing'
+        ]
+    },
+    {
+        name: 'CREATE TABLE makes one index of equal keys, under the name one of them gives',
+        ddl: `
+            create table pk (a int primary key, constraint pk_named unique (a));
+            create table uk (a int unique, constraint uk_named unique (a));
+            create table both_ (a int unique primary key);
+            create table apart (a int, b int, unique (a), unique (a) deferrable, unique nulls not distinct (a), unique (a) include (b), unique (b, a));
+            create table later (a int);
+            alter table later add column b int constraint later_b unique unique;
+            create table named (a int constraint named_pk primary key, b int constraint named_b unique, c int constraint named_c references named (a));`,
+        statements: [
+            'insert into pk values (1) on conflict on constraint pk_named do nothing',
+            'insert into pk values (1) on conflict on constraint pk_pkey do nothing',
+            'insert into uk values (1) on conflict on constraint uk_named do nothing',
+            'insert into uk values (1) on conflict on constraint uk_a_key do nothing',
+            'insert into both_ values (1) on conflict on constraint both__pkey do nothing',
+            'insert into both_ values (1) on conflict on constraint both__a_key do nothing',
+            'insert into apart values (1) on conflict on constraint apart_a_key2 do nothing',
+            'insert into apart values (1) on conflict on constraint apart_a_b_key do nothing',
+            'insert into apart values (1) on conflict on constraint apart_b_a_key do nothing',
+            'insert into later values (1) on conflict on constraint later_b do nothing',
+            'insert into later values (1) on conflict on constraint later_b_key do nothing',
+            'insert into named values (1) on conflict on constraint named_pk do nothing',
+            'insert into named values (1) on conflict on constraint named_b do nothing',
+            'insert into named values (1) on conflict on constraint named_pkey do nothing'
+        ]
+    },
+    {
+        name: "a partition's keys are named after the partition",
+        ddl: `
+            create table p (id int, part int, a int, primary key (id, part), unique (a, part)) partition by list (part);
+            create unique index on p (id, a, part);
+            create table p_one partition of p for values in (1);
+            create table p_two (id int not null, part int not null, a int, constraint mine primary key (id, part));
+            create unique index p_two_pkey1 on p_two (a);
+            alter table p attach partition p_two for values in (2);`,
+        statements: [
+            'insert into p_one values (1, 1) on conflict on constraint p_one_pkey do nothing',
+            'insert into p_one values (1, 1) on conflict on constraint p_one_a_part_key do nothing',
+            'insert into p_one values (1, 1) on conflict on constraint p_pkey do nothing',
+            'insert into p_two values (1, 2) on conflict on constraint mine do nothing',
+            'insert into p_two values (1, 2) on conflict on constraint p_two_a_part_key do nothing'
+        ]
+    },
+    {
+        name: "a key added to a partitioned table is each partition's, by the partition's name",
+        ddl: `
+            create table p (id int, part int, a int) partition by list (part);
+            create table p_one partition of p for values in (1);
+            create table p_sub partition of p for values in (2) partition by list (a);
+            create table p_sub_x partition of p_sub for values in (1);
+            create table p_two partition of p for values in (3);
+            create unique index p_two_custom on p_two (a, part);
+            create table p_three partition of p for values in (4);
+            alter table p_three add constraint own unique (a, part);
+            alter table p add unique (a, part);`,
+        statements: [
+            'insert into p_one values (1, 1) on conflict on constraint p_one_a_part_key do nothing',
+            'insert into p_sub_x values (1, 2, 1) on conflict on constraint p_sub_x_a_part_key do nothing',
+            'insert into p_two values (1, 3) on conflict on constraint p_two_a_part_key do nothing',
+            'insert into p_three values (1, 4) on conflict on constraint own do nothing',
+            'insert into p_three values (1, 4) on conflict on constraint p_three_a_part_key do nothing'
+        ]
+    },
+    {
+        name: 'RENAME CONSTRAINT renames a foreign key, and not a unique index of its name',
+        ddl: `
+            create table r (id int primary key);
+            create table z (a int, b int);
+            create unique index z_a_fkey on z (a);
+            alter table z add foreign key (a) references r;
+            alter table z rename constraint z_a_fkey to z_c_not_null;
+            alter table z add column c int not null default 0;
+            alter table z drop constraint z_c_not_null1;
+            drop index z_a_fkey;`
+    },
+    {
+        name: "renaming a key's index renames the key",
+        ddl: `
+            create table t (a int unique, b int);
+            alter index t_a_key rename to t_a;
+            alter table t add constraint t_b unique (b);
+            alter table t rename constraint t_b to t_b_renamed;`,
+        statements: [
+            'insert into t values (1) on conflict on constraint t_a do nothing',
+            'insert into t values (1) on conflict on constraint t_a_key do nothing',
+            'insert into t values (1) on conflict on constraint t_b_renamed do nothing'
+        ]
+    },
+    {
+        name: 'default foreign key names are cut to 63 bytes, the longer part first',
+        // Each table's second foreign key is renamed by the name Postgres gave it, to the name its
+        // key on b then would have: the key takes a number only where the catalog knows the name.
+        ddl: `
+            create table r (id int primary key, x int, unique (id, x));
+            create table ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff (a int references r references r, b int);
+            alter table ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff rename constraint fffffffffffffffffffffffffffffffffffffffffffffffffffffff_a_fkey1 to fffffffffffffffffffffffffffffffffffffffffffffffffffffffff_b_key;
+            alter table ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff add unique (b);
+            create table c (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa int references r references r, b int);
+            alter table c rename constraint c_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_fkey1 to c_b_key;
+            alter table c add unique (b);
+            create table "ééééééééééééééééééééééééééééééé" (a int references r references r, b int);
+            alter table "ééééééééééééééééééééééééééééééé" rename constraint "ééééééééééééééééééééééééééé_a_fkey1" to "éééééééééééééééééééééééééééé_b_key";
+            alter table "ééééééééééééééééééééééééééééééé" add unique (b);
+            create table m (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa int, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb int, b int, foreign key (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) references r (id, x), foreign key (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) references r (id, x));
+            alter table m rename constraint m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbb_fkey1 to m_b_key;
+            alter table m add unique (b);`,
+        statements: [
+            'insert into ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff (b) values (1) on conflict on constraint ffffffffffffffffffffffffffffffffffffffffffffffffffffffff_b_key1 do nothing',
+            'insert into c (b) values (1) on conflict on constraint c_b_key1 do nothing',
+            'insert into "ééééééééééééééééééééééééééééééé" (b) values (1) on conflict on constraint "éééééééééééééééééééééééééééé_b_key1" do nothing',
+            'insert into m (b) values (1) on conflict on constraint m_b_key1 do nothing'
+        ]
+    },
+    {
+        name: 'a default foreign key name takes a number where a constraint of the schema has it, not a relation',
+        ddl: `
+            create table r (id int primary key);
+            create table k (x int constraint t_a_fkey unique, y int constraint u_a_fkey references r, z int constraint v_a_fkey not null);
+            create table t (a int references r, b int);
+            create table u (a int references r, b int);
+            create table v (a int references r, b int);
+            create table w_a_fkey (x int);
+            create table w (a int references r, b int);
+            create table x (a int, b int);
+            alter table x add foreign key (a) references r, add foreign key (a) references r;
+            create schema s;
+            create table s.k (q int constraint y_a_fkey unique);
+            create table y (a int references r, b int);
+            create table z (a int, b int, constraint z_a_fkey unique (b));
+            create unique index z_a_fkey1 on z (a);
+            alter table z add foreign key (a) references r;
+            alter table t rename constraint t_a_fkey1 to t_b_key;
+            alter table u rename constraint u_a_fkey1 to u_b_key;
+            alter table v rename constraint v_a_fkey1 to v_b_key;
+            alter table w rename constraint w_a_fkey to w_b_key;
+            alter table x rename constraint x_a_fkey1 to x_b_key;
+            alter table y rename constraint y_a_fkey to y_b_key;
+            alter table z rename constraint z_a_fkey1 to z_b_key;
+            alter table t add unique (b);
+            alter table u add unique (b);
+            alter table v add unique (b);
+            alter table w add unique (b);
+            alter table x add unique (b);
+            alter table y add unique (b);
+            alter table z add unique (b);`,
+        statements: [
+            'insert into t (b) values (1) on conflict on constraint t_b_key1 do nothing',
+            'insert into u (b) values (1) on conflict on constraint u_b_key1 do nothing',
+            'insert into v (b) values (1) on conflict on constraint v_b_key1 do nothing',
+            'insert into w (b) values (1) on conflict on constraint w_b_key1 do nothing',
+            'insert into x (b) values (1) on conflict on constraint x_b_key1 do nothing',
+            'insert into y (b) values (1) on conflict on constraint y_b_key1 do nothing',
+            'insert into z (b) values (1) on conflict on constraint z_b_key1 do nothing'
+        ]
+    },
+    {
+        name: 'foreign keys are named after the other constraints of their statement, in the order given',
+        ddl: `
+            create table r (id int primary key);
+            create table t (a int references r, b int, c int, d int, constraint t_a_fkey unique (b), foreign key (a) references r, constraint t_a_fkey3 unique (c));
+            create table u (a int, b int, constraint u_a_fkey foreign key (b) references r, foreign key (a) references r);
+            create table v (a int, b int);
+            alter table v add foreign key (a) references r, add constraint v_a_fkey unique (b);
+            alter table v add column c int references r constraint v_c_fkey unique;
+            create table w (a int references r, b int);
+            alter table w add foreign key (a) references r, drop constraint w_a_fkey;
+            alter table t rename constraint t_a_fkey2 to t_d_key;
+            alter table u rename constraint u_a_fkey1 to u_b_key;
+            alter table v rename constraint v_a_fkey1 to v_b_key;
+            alter table v rename constraint v_c_fkey1 to v_a_key;
+            alter table w rename constraint w_a_fkey to w_b_key;
+            alter table t add unique (d);
+            alter table u add unique (b);
+            alter table v add unique (b), add unique (a);
+            alter table w add unique (b);`,
+        statements: [
+            'insert into t (d) values (1) on conflict on constraint t_d_key1 do nothing',
+            'insert into u (b) values (1) on conflict on constraint u_b_key1 do nothing',
+            'insert into v (b) values (1) on conflict on constraint v_b_key1 do nothing',
+            'insert into v (b) values (1) on conflict on constraint v_a_key1 do nothing',
+            'insert into w (b) values (1) on conflict on constraint w_b_key1 do nothing'
         ]
     },
     {

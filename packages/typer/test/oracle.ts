@@ -89,7 +89,7 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
     }
 }
 
-/** Runs a statement, rolls it back, and holds the rows against the static answer. */
+/** Runs a statement after its setup, rolls back, and holds the rows against the static answer. */
 async function execute(
     pg: PgliteDescriber,
     c: Case,
@@ -98,10 +98,16 @@ async function execute(
     let rows: unknown[][];
     await pg.exec('begin');
     try {
-        rows = await pg.run(c.sql, c.args ?? []);
-    } catch {
-        // An error of the data's, not of the statement's types: nothing to hold against.
-        return undefined;
+        // A setup that fails is the case's mistake: it fails the suite.
+        if (c.setup != null) {
+            await pg.exec(c.setup);
+        }
+        try {
+            rows = await pg.run(c.sql, c.args ?? []);
+        } catch {
+            // An error of the data's, not of the statement's types: nothing to hold against.
+            return undefined;
+        }
     } finally {
         await pg.exec('rollback');
     }

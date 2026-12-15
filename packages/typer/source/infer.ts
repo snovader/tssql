@@ -57,6 +57,7 @@ import {
     type JsonShape
 } from './json.ts';
 import { literalError } from './literal.ts';
+import { mayBeNamed } from './names.ts';
 import {
     canCast,
     canCoerce,
@@ -853,10 +854,12 @@ export class Inferrer {
             }
         }
         const dependent = (entry: Entry): boolean => {
+            // Only a primary key that is not deferrable, as check_functional_grouping has it.
             const primary = entry.relation?.keys.find(k => k.primary);
             return (
                 entry.relation?.kind === 'table' &&
                 primary != null &&
+                !primary.deferrable &&
                 primary.columns.every(c =>
                     groupedColumns.has(`${entry.id}.${c}`)
                 )
@@ -3848,14 +3851,8 @@ export class Inferrer {
         if (b.onConflictClause) {
             const oc = b.onConflictClause;
             const named = oc.infer?.conname;
-            if (
-                named != null &&
-                named !== '' &&
-                !rel.keys.some(k => k.name === named && !k.index)
-            ) {
-                throw new SqlError(
-                    `constraint "${named}" for table "${rel.name}" does not exist`
-                );
+            if (named != null && named !== '') {
+                this.#conflictConstraint(rel, named);
             }
             if (oc.action === 'ONCONFLICT_UPDATE' && oc.infer == null) {
                 throw new SqlError(
@@ -4230,11 +4227,7 @@ export class Inferrer {
                     continue;
                 }
                 const pinned = this.#pinnedColumns(pins, e, scope, single);
-                if (
-                    e.relation.keys.some(k =>
-                        k.columns.every(c => pinned.has(c))
-                    )
-                ) {
+                if (pinsRow(e.relation, pinned)) {
                     single.add(e);
                     grew = true;
                 }
@@ -4246,6 +4239,25 @@ export class Inferrer {
         return limitOne ? 'zero-or-one' : 'many';
     }
 
+    /**
+     * ON CONFLICT ON CONSTRAINT names a PRIMARY KEY or UNIQUE constraint of the table. Where a
+     * key is unsure of its name, the catalog can't tell whether the statement names it.
+     */
+    #conflictConstraint(rel: Relation, name: string): void {
+        const keys = rel.keys.filter(k => !k.index && mayBeNamed(k, name));
+        if (keys.some(k => k.unsure == null)) {
+            return;
+        }
+        if (keys.length > 0) {
+            throw new GiveUp(
+                `ON CONFLICT ON CONSTRAINT ${name}: the typer can't tell whether that is the name Postgres gave ${rel.name}'s key on (${keys[0]?.columns.join(', ')})`
+            );
+        }
+        throw new SqlError(
+            `constraint "${name}" for table "${rel.name}" does not exist`
+        );
+    }
+
     #keyPinned(
         rel: Relation,
         target: Entry,
@@ -4254,7 +4266,7 @@ export class Inferrer {
     ): boolean {
         const pins: Pin[] = equalities(where).map(pair => ({ pair }));
         const pinned = this.#pinnedColumns(pins, target, scope, new Set());
-        return rel.keys.some(k => k.columns.every(c => pinned.has(c)));
+        return pinsRow(rel, pinned);
     }
 
     /** The columns of an entry that equalities tie to values fixed for the whole query. */
@@ -4730,6 +4742,17 @@ function visible(n: FromNode): Array<{ name: string }> {
         ...visible(left).filter(i => !using.includes(i.name)),
         ...visible(right).filter(i => !using.includes(i.name))
     ];
+}
+
+/**
+ * Whether the pinned columns cover a key of the relation, so that it holds at most one row that
+ * matches. A deferrable key doesn't count, nor one that may defer (`Key.mayDefer`): a
+ * transaction may hold rows that break it.
+ */
+function pinsRow(rel: Relation, pinned: Set<string>): boolean {
+    return rel.keys.some(
+        k => !k.deferrable && !k.mayDefer && k.columns.every(c => pinned.has(c))
+    );
 }
 
 /** LIMIT 1 or FETCH FIRST 1 ROW ONLY: WITH TIES can give more. */
