@@ -3,19 +3,14 @@
 // the typer too, installs the three, and runs tsc and `tssql doctor` with the
 // mapper on a project of .tssql files. Packing builds a package in place, and
 // test files run at once, so this file packs each package of the workspace,
-// and no other does.
+// and no other does. @snovader/pack packs and installs, and checks that each
+// tarball holds what its package.json names.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { installNodeModules, pack } from '@snovader/pack';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import {
-    node,
-    packageDirectory,
-    run,
-    succeeded,
-    temporaryDirectory,
-    tscBin
-} from './support/process.ts';
+import { node, packageDirectory, run, temporaryDirectory, tscBin } from './support/process.ts';
 
 const QUERIES = [
     "import { sql, type Query } from 'tssql';",
@@ -31,15 +26,15 @@ afterAll(() => {
     tarballs.remove();
 });
 
+/** The tarballs of the workspace's packages that were packed, by name */
+const packedTarballs = new Map<string, string>();
+
 /** The tarball of a package of the workspace, which Yarn packs the first time it's asked for */
 function packed(name: 'tssql' | 'mapper' | 'typer'): string {
-    const tarball = join(tarballs.path, `${name}.tgz`);
-    if (!existsSync(tarball)) {
-        const pack = run('yarn', ['pack', '--out', tarball], {
-            cwd: join(packageDirectory, '..', name),
-            env: { NODE_OPTIONS: undefined }
-        });
-        succeeded(pack, `yarn pack of ${name}`);
+    let tarball = packedTarballs.get(name);
+    if (tarball == null) {
+        tarball = pack(join(packageDirectory, '..', name), tarballs.path);
+        packedTarballs.set(name, tarball);
     }
     return tarball;
 }
@@ -50,18 +45,10 @@ describe('the packed package, installed from its tarball', () => {
     const installed = join(project, 'node_modules/tssql');
 
     beforeAll(() => {
-        const tarball = packed('tssql');
+        installNodeModules(project, [packed('tssql')]);
 
-        mkdirSync(join(project, 'src'), { recursive: true });
-        writeFileSync(
-            join(project, 'package.json'),
-            JSON.stringify({ name: 'project', private: true, type: 'module' })
-        );
+        mkdirSync(join(project, 'src'));
         writeFileSync(join(project, 'src/queries.tssql'), QUERIES);
-        const npm = run('npm', ['install', '--offline', '--no-audit', '--no-fund', tarball], {
-            cwd: project
-        });
-        succeeded(npm, 'npm install');
     });
 
     afterAll(() => {
@@ -220,13 +207,11 @@ describe('with the content mapper and the typer, packed and installed beside it'
     const modules = join(project, 'node_modules');
 
     beforeAll(() => {
-        const tarballs = [packed('typer'), packed('mapper'), packed('tssql')];
+        // From the registry, for the mapper's dependencies: the parsers,
+        // PGlite and the database client
+        installNodeModules(project, [packed('typer'), packed('mapper'), packed('tssql')]);
 
-        mkdirSync(join(project, 'src'), { recursive: true });
-        writeFileSync(
-            join(project, 'package.json'),
-            JSON.stringify({ name: 'project', private: true, type: 'module' })
-        );
+        mkdirSync(join(project, 'src'));
         writeFileSync(join(project, 'schema.sql'), SCHEMA);
         writeFileSync(join(project, 'src/queries.tssql'), TYPED_QUERIES);
         writeFileSync(
@@ -246,13 +231,6 @@ describe('with the content mapper and the typer, packed and installed beside it'
                 include: ['src']
             })
         );
-
-        // From the registry, for the mapper's dependencies: the parsers,
-        // PGlite and the database client
-        const npm = run('npm', ['install', '--no-audit', '--no-fund', ...tarballs], {
-            cwd: project
-        });
-        succeeded(npm, 'npm install');
     });
 
     afterAll(() => {

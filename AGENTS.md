@@ -290,7 +290,8 @@ review does.
   whatever `files` says. `tssql`'s `test/package.test.ts` checks that the copies
   match it, so change them together.
 - Pack and publish only with Yarn, which replaces the exports and imports with
-  those of `publishConfig`, as `scripts/require-yarn.ts` checks. The packages
+  those of `publishConfig`. Each package's `prepack` runs `require-yarn`, of
+  `@snovader/pack`, which fails under any other package manager. The packages
   are at version 0.0.0 and unpublished: don't publish, tag, or change a version
   unless asked to.
 - The mapper's manifest, under `typescript.contentMapper` in its `package.json`,

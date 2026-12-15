@@ -22,6 +22,11 @@ export interface Case {
     /** Values for the statement's parameters, to run it against the suite's seed data. */
     args?: unknown[];
     /**
+     * Statements run before it in its transaction, which is rolled back after it: rows that the
+     * seed can't hold, such as rows that break a deferred key until the commit.
+     */
+    setup?: string;
+    /**
      * The TypeScript each json column renders as for PGlite, written by hand: what the static
      * typer is meant to work out of the statement. The seed rows check that it holds.
      */

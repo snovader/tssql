@@ -11,20 +11,20 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,794 statements in 16 suites). Column names,
+- **Statements** (`test/corpus`, 1,856 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
-  a syntax error) must agree with Postgres. Five suites, `review`,
-  `review-extra`, `triggers`, `nullability` and `json`, come with seed rows:
-  every statement of theirs that both typers accept is also run, and a column
-  the static typer calls NOT NULL must hold no NULL, the row count must fit the
-  cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 125 schema scripts). Postgres and the
+  a syntax error) must agree with Postgres. Six suites, `review`,
+  `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
+  rows: every statement of theirs that both typers accept is also run, and a
+  column the static typer calls NOT NULL must hold no NULL, the row count must
+  fit the cardinality, and every JSON value must fit its shape (218 values).
+- **DDL scenarios** (`test/corpus/ddl`, 165 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
   statement gets its nullability from `describedNullability()`, described below.
   It must call nullable every column that can be NULL: by the hand-written truth
-  where a statement has one (136 statements), and otherwise by the static
+  where a statement has one (153 statements), and otherwise by the static
   typer's answer, where its types agree with Postgres'.
 - **Functions that keep a value.** Each function that the analysis calls NOT
   NULL over non-null arguments is called on PGlite with edge values of its
@@ -39,8 +39,8 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,794                   | 1,728       | 1           | 30           | 0          | 26      | 9               | 0 of 568 run     |
-| DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| Statements    | 1,856                   | 1,790       | 1           | 30           | 0          | 26      | 9               | 0 of 630 run     |
+| DDL scenarios | 165 scripts, 716 checks | 143 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -64,6 +64,30 @@ it doesn't read the trigger's function.
 - A trigger enabled for REPLICA counts, since a session can be a replica's.
 - Row-level security changes no answer. A write that the policies refuse fails;
   it doesn't return fewer rows.
+
+A key pins a row only where Postgres checks it before the statement ends. A
+DEFERRABLE primary key or UNIQUE constraint doesn't, `INITIALLY IMMEDIATE` or
+not: `SET CONSTRAINTS` can defer it to the commit, and until then a transaction
+may hold rows that break it. So `select * from t where k = $1` over a deferrable
+key `k` is `many`.
+
+- The columns of a deferrable primary key are NOT NULL all the same, since no
+  transaction defers NOT NULL.
+- A deferrable primary key makes no column functionally dependent on it, so
+  GROUP BY its columns doesn't let a statement select the table's others.
+- ON CONFLICT on a deferrable key types, as Postgres describes it. Postgres
+  refuses it only when it plans the statement.
+- A partitioned table's immediate key pins no row either, where a partition has
+  a deferrable key over the same columns. Postgres attaches that partition's
+  index to the table's as it is, so a transaction may hold rows of the partition
+  that break the table's key. The typer goes by the columns alone, so it also
+  says `many` for a few tables where Postgres made the partition an index of its
+  own.
+
+Nor does a key that `CREATE UNIQUE INDEX ON ONLY` or `ALTER TABLE ONLY` adds to
+a table that has partitions. Its index is invalid until an index of each
+partition is attached to it, which the typer doesn't follow, and it checks no
+row until then. The partitions get no key from it.
 
 What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The
@@ -119,16 +143,10 @@ schema files in it. The mapper has one over postgres.js, for a database.
 
 Every describer gets the same answer for a statement, a `Typing` as the static
 typer's: the types as plain data, read from `pg_type`; what can be NULL, as
-described below; and the cardinality `many`, or `none` for a statement that
-returns no rows. A describer says whether a statement returns rows in
-`returnsRows`. One that can't, as postgres.js can't tell a statement without
-rows from rows without columns, leaves it out, and the statement tells. Of the
-statements described with no columns, a SELECT returns rows, unless it has an
-INTO. EXECUTE and FETCH are `many`: the statement prepared or the cursor
-declared before decides, and the syntax doesn't show it, so an EXECUTE of a
-DELETE is `many` too. The typer keeps the answers of the last 1,000 statements
-by their text, as `CheckedTyper` does. It rejects where the describer does, as
-for a lost connection, and doesn't keep that.
+described below; and the cardinality `many`, or `none` where the describer says
+that the statement returns no rows. The typer keeps the answers of the last
+1,000 statements by their text, as `CheckedTyper` does. It rejects where the
+describer does, as for a lost connection, and doesn't keep that.
 
 `PgliteDescriber.open(files, options)` starts PGlite and runs the schema files
 in it. It loads the extensions that the files create from PGlite's contrib
@@ -370,12 +388,18 @@ the versions is read as Postgres 19 has it.
   (`perform pg_sleep(1)`, `perform set_config(...)`), is ignored. A call made
   otherwise (`select app.migrate()` at the top level of a file, or inside the
   block with SELECT or an assignment) is not followed.
+- **An ALTER TABLE subcommand that the static typer can't follow**, such as
+  `ADD CONSTRAINT ... USING INDEX` of an index over an expression, is skipped
+  with a warning. The statement's other subcommands are followed, since Postgres
+  ran them all: a DROP CONSTRAINT beside it still drops its key. An error in any
+  subcommand refuses the whole statement, as in Postgres.
 - **ROLLBACK** undoes what the file did since it began or last committed, as
   when the file is sent as one query; a tool that sends statement by statement
   (psql) would keep what came before BEGIN.
 - **Not refused, though Postgres refuses the script:** a default of the wrong
   type; a SQL function whose body is wrong (bodies are not read); dropping a
-  function a view uses; dropping a CHECK constraint that does not exist; an
+  function a view uses; dropping a CHECK constraint that does not exist;
+  dropping or renaming a child's inherited NOT NULL constraint on its own; an
   extension Postgres does not have; rows that break a constraint.
 - **Dropping or retyping a column a view uses** is found by typing the view's
   query again. A view that reads the column only inside a subquery's `*` can be
@@ -387,8 +411,64 @@ the versions is read as Postgres 19 has it.
   triggers in its partitions. A trigger stays when DROP FUNCTION ... CASCADE
   drops its function, and an INSTEAD OF or BEFORE trigger on the wrong kind of
   relation is not refused.
+- **The names of keys and foreign keys** are Postgres': a key that its statement
+  doesn't name takes the table's name, its columns' and `pkey`, `key` or `idx`,
+  and a foreign key takes the table's, its referencing columns' and `fkey`. The
+  name is cut to 63 bytes. A key's takes a number (`t_a_key1`) where a relation
+  of the schema, or a constraint, has the name. A foreign key's takes one where
+  a constraint has it, and Postgres names it after the other constraints of its
+  statement. DROP CONSTRAINT, DROP INDEX, RENAME and ON CONFLICT ON CONSTRAINT
+  find a key by its name. A key that LIKE or a partition copies is named after
+  the names that its index has for its columns, which RENAME COLUMN leaves as
+  they were. Postgres copies a table's indexes in the order they were made, so
+  where the table has an index that makes no key, a copied unique index is
+  unsure of its name. The catalog keeps the names of sequences, of indexes that
+  make no key, of CHECK, EXCLUDE and trigger constraints, and of domains'
+  constraints, though it doesn't follow them. Where one of those may have a
+  default name, Postgres may have numbered it, and the catalog can't tell. A
+  DROP that may name that key drops it, a RENAME lets it go with a warning, and
+  ON CONFLICT ON CONSTRAINT by any of its names gives up. A RENAME lets such a
+  foreign key go too, which changes no type. A RENAME or a DROP INDEX of an
+  index without a schema finds it by the search path. Where several schemas of
+  the path may have the name, up to the first that surely has it, it lets go the
+  keys of the name in each: Postgres renames or drops only one of them. A
+  deferrable constraint made USING INDEX of such a key is given up on, and the
+  key pins no row from then on. An ALTER TABLE drops before it adds, as Postgres
+  does, so that `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key
+  `t_a_key`. DROP CONSTRAINT leaves a unique index that is no constraint,
+  whatever its name. A foreign key goes with the table, the column or the key
+  that it references, a key that goes with its INCLUDE column included, and its
+  name is free again. A name can still be numbered differently for one that the
+  catalog never sees: an identity column's sequence named in its options, an
+  index that `ALTER TABLE ... SET SCHEMA` moves into the schema, or the foreign
+  key that a partition in another schema takes from its partitioned table.
+- **The names of NOT NULL constraints** are Postgres' too, since DROP CONSTRAINT
+  finds one by its name, and a column whose constraint Postgres dropped would
+  stay NOT NULL here. One that its statement doesn't name takes the table's
+  name, the column's and `not_null`, cut to 63 bytes, and numbered
+  (`t_a_not_null1`) where a constraint of the schema has the name. Where a name
+  that the catalog keeps may be a constraint's, the NOT NULL constraint is
+  unsure of its name. A DROP that may name it drops it, and it stays unsure
+  after a RENAME that may name it. LIKE copies a table's NOT NULL constraints
+  under their names, whatever its options. A child of INHERITS or PARTITION OF
+  has its parents' under theirs, but for those it declares itself, with a
+  column's NOT NULL, a table's, or a PRIMARY KEY, and an attached partition
+  keeps its own. `NOT NULL NO INHERIT` is the table's alone. Dropping a parent's
+  NOT NULL constraint drops the children's that are the parent's alone, and
+  renaming it renames theirs, but renaming a key doesn't. A child of two parents
+  keeps the constraint while either parent has it. Where the catalog can't tell,
+  it calls a column nullable that Postgres keeps NOT NULL:
+  - `ALTER COLUMN ... DROP NOT NULL` on one of two parents drops the child's
+    here, whatever the other parent has;
+  - `ALTER CONSTRAINT ... INHERIT` gives the children the constraint in
+    Postgres, and none here.
+- **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
-  hold NULLs, though Postgres marks it NOT NULL.
+  hold NULLs, though Postgres marks it NOT NULL. Its name is taken all the same,
+  and SET NOT NULL validates it under that name. The catalog keeps the name
+  among those it doesn't follow, so a NOT NULL that would take it is unsure of
+  its name. LIKE and a child copy it as a valid NOT NULL constraint, which the
+  catalog leaves nullable.
 - **CREATE OPERATOR, CREATE CAST and CREATE AGGREGATE** are followed in their
   plain forms (the result of a user-defined operator or aggregate is always
   nullable). Ordered-set aggregates, the old aggregate syntax, an operator whose
