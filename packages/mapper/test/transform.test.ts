@@ -6,7 +6,7 @@ import { Code, type Diagnostic } from '../source/protocol.ts';
 import { report, type Found } from '../source/report.ts';
 import { transform, type TransformOptions } from '../source/transform.ts';
 import type { Cardinality } from '../source/typer.ts';
-import { fakeTyper, ok } from './helpers.ts';
+import { fakeTyper, independentChoices, nestedChoices, ok } from './helpers.ts';
 
 const src = (body: string): string => `import { sql } from "tssql";\n${body}`;
 const run = (
@@ -220,14 +220,138 @@ describe('transform', () => {
         ]);
     });
 
-    it('refuses a statement with more variants than maxVariants', async () => {
-        const flags = Array.from(
-            { length: 7 },
-            (_, i) => `\${f${i} ? sql\`and a${i}\` : sql\`\`}`
-        ).join(' ');
-        const result = await run(src(`sql\`select 1 where true ${flags}\`;`));
-        expect(result.diagnostics?.[0]?.code).toBe(Code.TooManyVariants);
-        expect(result.diagnostics?.[0]?.messageText).toMatch(/128 combinations/);
+    it('types each path through the choices once, and none that a path never meets', async () => {
+        // 64 and 128 combinations of choices, of which a statement can build 7 and 8
+        for (const [choices, paths] of [
+            [6, 7],
+            [7, 8]
+        ]) {
+            const typer = fakeTyper(() => ok({ n: 'number' }));
+            const result = await run(src(nestedChoices(choices)), typer);
+            expect(result.diagnostics).toBeUndefined();
+            expect(typer.seen).toHaveLength(paths);
+            expect(new Set(typer.seen).size).toBe(paths);
+            expect(after(result.text)).toMatch(/^sql<\{ n: number \}, \[ReturnType/);
+        }
+    });
+
+    it('types every combination of choices that are all met', async () => {
+        const typer = fakeTyper(() => ok({ n: 'number' }));
+        const result = await run(src(independentChoices(6)), typer);
+        expect(result.diagnostics).toBeUndefined();
+        expect(typer.seen).toHaveLength(64);
+    });
+
+    it('refuses a statement with more variants than maxVariants, before typing any', async () => {
+        const source = src(independentChoices(7));
+        const typer = fakeTyper(() => ok({ n: 'number' }));
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual([]);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText:
+                    'This statement has more than 64 combinations of optional fragments, the most that maxVariants allows tssql to check.',
+                ...at(source, 'sql`select'),
+                length: 'sql'.length,
+                code: Code.TooManyVariants
+            }
+        ]);
+        expect(after(result.text)).toMatch(/^sql<any, unknown\[\], any>`select 1/);
+    });
+
+    it('counts the paths up to a maxVariants of its own', async () => {
+        const source = src(nestedChoices(6));
+        const withLimit = async (
+            maxVariants: number
+        ): Promise<{ seen: number; codes: number[] }> => {
+            const typer = fakeTyper(() => ok({ n: 'number' }));
+            const result = await transform(source, {
+                modules: ['tssql'],
+                maxVariants,
+                typer,
+                sqlErrors: 'diagnostics'
+            });
+            return {
+                seen: typer.seen.length,
+                codes: result.diagnostics?.map(d => d.code) ?? []
+            };
+        };
+        expect(await withLimit(7)).toEqual({ seen: 7, codes: [] });
+        expect(await withLimit(6)).toEqual({ seen: 0, codes: [Code.TooManyVariants] });
+    });
+
+    it('names only the choices that the failing variant meets, after text outside the BMP', async () => {
+        const source = src(
+            "sql`select '😀' ${a ? sql`, 1 ${b ? sql`, 2` : sql`, 3`}` : sql`, bdy`}`;"
+        );
+        // Postgres places an error in characters, and the emoji is one, of two UTF-16 units
+        const typer = fakeTyper(text =>
+            text.includes('bdy')
+                ? {
+                      ok: false,
+                      kind: 'semantic',
+                      message: 'column "bdy" does not exist',
+                      position: Array.from(text.slice(0, text.indexOf('bdy'))).length + 1
+                  }
+                : ok({ '?column?': 'number' })
+        );
+        const result = await run(source, typer);
+        expect(typer.seen).toHaveLength(3);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'column "bdy" does not exist (when `a` is falsy)',
+                ...at(source, 'bdy'),
+                code: Code.Database
+            }
+        ]);
+    });
+
+    it('places the errors of two arms that build the same SQL at each arm', async () => {
+        const source = src('sql`select ${c ? sql`bdy` : sql`bdy`}`;');
+        const typer = fakeTyper(text => ({
+            ok: false,
+            kind: 'semantic',
+            message: 'column "bdy" does not exist',
+            position: text.indexOf('bdy') + 1
+        }));
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual(['select bdy', 'select bdy']);
+        expect(result.diagnostics).toEqual([
+            {
+                messageText: 'column "bdy" does not exist (when `c` is truthy)',
+                ...at(source, 'bdy'),
+                code: Code.Database
+            },
+            {
+                messageText: 'column "bdy" does not exist (when `c` is falsy)',
+                start: source.lastIndexOf('bdy'),
+                length: 3,
+                code: Code.Database
+            }
+        ]);
+    });
+
+    it("takes a value's type from the variant that the earlier enumeration typed first", async () => {
+        // `v` is in the variants that take the second arm of either choice. Counting through every
+        // combination, as the mapper did, reached `a` falsy first; depth first, `b` falsy is first.
+        const source = src(
+            'const f = sql.fragment`v = ${v}`;\nsql`select 1 where ${a ? sql`p` : f} and ${b ? sql`q` : f}`;'
+        );
+        const typer = fakeTyper(text =>
+            text.includes('and q')
+                ? ok({}, ['number'])
+                : text.includes('where p')
+                  ? ok({}, ['string'])
+                  : ok({}, ['boolean', 'boolean'])
+        );
+        const result = await run(source, typer);
+        expect(typer.seen).toEqual([
+            'select 1 where p and q',
+            'select 1 where v = $1 and q',
+            'select 1 where p and v = $1',
+            'select 1 where v = $1 and v = $2'
+        ]);
+        expect(after(result.text)).toMatch(/^const f = sql\.fragment<\[number\]>`v = \$\{v\}`;/);
     });
 
     it('reports a column name that a row object would lose', async () => {

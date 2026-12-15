@@ -43,7 +43,6 @@ import type {
     Typer
 } from './typer.ts';
 import {
-    choicesOf,
     describePicks,
     toFile,
     utf16Offset,
@@ -179,10 +178,11 @@ export async function transform(
     };
 
     for (const root of scanned.roots) {
-        const count = 2 ** choicesOf(root).length;
-        if (count > options.maxVariants) {
+        // Counted before any is typed, and only up to one more than the limit
+        const all = variants(root, source, options.maxVariants);
+        if (all == null) {
             diagnostics.push({
-                messageText: `This statement has ${count} combinations of optional fragments, more than maxVariants (${options.maxVariants}) allows tssql to check.`,
+                messageText: `This statement has more than ${options.maxVariants} combinations of optional fragments, the most that maxVariants allows tssql to check.`,
                 ...tagRange(root),
                 code: Code.TooManyVariants,
                 kind: 'failure'
@@ -197,9 +197,7 @@ export async function transform(
         const params = new Map<ValueSlot, string>();
         const failures: Array<{ failure: StatementError; variant: Variant }> =
             [];
-        let total = 0;
-        for (const variant of variants(root, source)) {
-            total++;
+        for (const variant of all) {
             const result = await typer.statement(variant.text);
             if (!result.ok) {
                 failures.push({ failure: result, variant });
@@ -213,6 +211,7 @@ export async function transform(
             decodedBy = (decodedBy ?? drivers).filter(d =>
                 result.drivers.includes(d)
             );
+            // A value takes its type from the first variant that has it, in the order of `variants`
             variant.values.forEach((slot, i) => {
                 if (!params.has(slot)) {
                     params.set(slot, result.params.at(i) ?? 'unknown');
@@ -220,7 +219,9 @@ export async function transform(
             });
         }
         if (failures.length > 0) {
-            diagnostics.push(...placeFailures(failures, total, root, source));
+            diagnostics.push(
+                ...placeFailures(failures, all.length, root, source)
+            );
             untyped(root);
             continue;
         }
