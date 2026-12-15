@@ -148,8 +148,9 @@ export const suites: Suite[] = [
         cases: json,
         seed: join(here, 'json', 'seed.sql')
     },
-    // Keys that pin a row, and DEFERRABLE keys, which don't: each statement that pins one runs
-    // after a setup that breaks it, so that its cardinality is held against two rows.
+    // Keys that pin a row, and DEFERRABLE keys and keys dropped by name, which don't: each
+    // statement over one runs after a setup that breaks it, so that its cardinality is held
+    // against two rows.
     {
         name: 'keys',
         files: [join(here, 'keys', 'schema.sql')],

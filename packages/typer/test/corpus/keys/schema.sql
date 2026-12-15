@@ -1,5 +1,6 @@
 -- Keys that Postgres checks before each statement ends, and DEFERRABLE ones, which a transaction
--- may break until the commit: each way of declaring one, and each way a table gets one.
+-- may break until the commit: each way of declaring one, and each way a table gets one. Then keys
+-- that DROP CONSTRAINT drops by the name that Postgres gave them.
 
 -- A key of each kind on one table: immediate, deferrable, and initially deferred.
 create table items (
@@ -72,3 +73,123 @@ create unique index thirds_one_idx on thirds_one (id, part);
 create unique index thirds_idx on thirds (id, part);
 alter table thirds attach partition thirds_one for values in (1);
 alter table thirds_one add constraint thirds_one_key unique using index thirds_one_idx deferrable;
+
+-- Keys that a DROP CONSTRAINT drops by the name Postgres gave them. Each pinned a row before.
+-- LIKE names a copied key after its new table: duplicates_a_b_key, not duplicates_originals_...
+create table originals (id int, a int, b int, unique (a, b));
+create table duplicates (like originals including indexes);
+alter table duplicates drop constraint duplicates_a_b_key;
+
+-- A primary key that a UNIQUE constraint on its column merges into takes the constraint's name.
+create table merged (id int primary key, constraint merged_id unique (id));
+alter table merged drop constraint merged_id;
+
+-- A column's constraint by its own name; an index renamed, and its constraint with it.
+create table named (id int constraint named_id unique, ref int unique);
+alter table named drop constraint named_id;
+alter index named_ref_key rename to named_ref;
+alter table named drop constraint named_ref;
+
+-- A name a relation already has takes a number; one cut to 63 bytes.
+create table clash_id_key (x int);
+create table clash (id int unique);
+alter table clash drop constraint clash_id_key1;
+create table aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (id int unique);
+alter table aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    drop constraint aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_id_key;
+
+-- A key goes with its INCLUDE columns.
+create table included (id int, note text, unique (id) include (note));
+alter table included drop column note;
+
+-- A name that an index the typer leaves out may have taken: Postgres names the key
+-- unsure_id_key1, and the typer can't tell which name it took.
+create table unsure (id int);
+create index unsure_id_key on unsure (id) where id > 0;
+alter table unsure add unique (id);
+alter table unsure drop constraint unsure_id_key1;
+
+-- A partitioned table's key goes from its partitions with it, where it has the partition's name.
+create table regions (id int, region int, a int) partition by list (region);
+create table regions_one partition of regions for values in (1);
+alter table regions add unique (region, a);
+alter table regions drop constraint regions_region_a_key;
+
+-- An index ON ONLY a partitioned table, and a key that ALTER TABLE ONLY adds, make no key of a
+-- partition. Nor of the table: the index is invalid until each partition's is attached.
+create table zones (id int, zone int, a int) partition by list (zone);
+create table zones_one partition of zones for values in (1);
+create unique index on only zones (zone, a);
+alter table only zones add unique (zone, id);
+
+-- An index renamed by a name without a schema is the search path's: another schema's key of the
+-- name keeps it.
+create schema other;
+create table other.labels (id int unique);
+create table labels (id int unique);
+alter index labels_id_key rename to labels_id;
+alter table other.labels drop constraint labels_id_key;
+
+-- The same where the number cuts the name a byte shorter: a table has the first name, an index
+-- the typer leaves out the next, and Postgres names the key bbb..._id_idx2.
+create table bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_id_idx (x int);
+create table bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id int);
+create index on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id) where id > 0;
+create unique index on bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (id);
+drop index bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_id_idx2;
+
+-- A copy is named by the names that its index has for its columns, which RENAME COLUMN leaves:
+-- renamed_copy_a_key. A renamed INCLUDE column takes its key with it when dropped.
+create table renamed (a int unique);
+alter table renamed rename a to b;
+create table renamed_copy (like renamed including indexes);
+alter table renamed_copy drop constraint renamed_copy_a_key;
+create table kept (id int, note text, unique (id) include (note));
+alter table kept rename note to memo;
+alter table kept drop column memo;
+
+-- LIKE copies the indexes in the order they were made: an index that the typer leaves out takes
+-- mixed_copy_a_idx, and a constraint made of the first index takes places_copy_a_key.
+create table mixed (a int);
+create index on mixed (a);
+create unique index on mixed (a);
+create table mixed_copy (like mixed including indexes);
+drop index mixed_copy_a_idx1;
+create table places (a int);
+create unique index places_first on places (a);
+alter table places add unique (a);
+alter table places add constraint places_c unique using index places_first deferrable;
+create table places_copy (like places including indexes);
+alter table places_copy drop constraint places_copy_a_key1;
+
+-- An ALTER TABLE drops before it adds, whatever the order of its subcommands: the new key takes
+-- the name that the dropped one had, replaced_a_key, and goes with it.
+create table replaced (a int, unique (a));
+alter table replaced add unique (a), drop constraint replaced_a_key;
+alter table replaced drop constraint replaced_a_key;
+
+-- A constraint made deferrable of an index unsure of its name: the typer gives up on it, and the
+-- index may be the one that Postgres made deferrable.
+create table deferred_using (a int);
+create index on deferred_using ((a + 1));
+create unique index on deferred_using (a);
+alter table deferred_using add constraint deferred_using_c unique using index deferred_using_a_idx initially deferred;
+
+-- An index renamed by a name that an earlier schema of the path may have but needn't: Postgres
+-- renames the later schema's, which a drop by the new name then takes.
+create schema early;
+create table early.hidden (a int);
+create index on early.hidden ((a + 1));
+create table shown (a int);
+create unique index shown_a_idx on shown (a);
+set search_path = early, public;
+alter index shown_a_idx rename to shown_renamed;
+set search_path = public;
+drop index shown_renamed;
+
+-- An ALTER TABLE that the typer gives up on in one subcommand: Postgres ran it whole, so its
+-- other subcommands are followed. Here the DROP CONSTRAINT drops undone_a_key.
+create table undone (a int, b int, unique (a));
+create index on undone ((b + 1));
+create unique index on undone (b);
+alter table undone drop constraint undone_a_key, add constraint undone_c unique using index undone_b_idx;

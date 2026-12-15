@@ -5,7 +5,8 @@ import { q, type Case } from '../../case.ts';
  * can defer it to the commit, and until then a transaction may hold rows that break it. Each case
  * that pins one breaks it in `setup` first, so that a cardinality of `zero-or-one` fails when the
  * case is run. Each `setup` was run on PGlite, and the statement after it returned two rows, but
- * where a key that Postgres checks before the statement ends pins the row.
+ * where a key that Postgres checks before the statement ends pins the row. So do the setups of
+ * the cases over keys that the schema drops by the names Postgres gave them.
  */
 export const cases: Case[] = [
     // A key of each kind on one table
@@ -138,6 +139,138 @@ export const cases: Case[] = [
             [3, 1],
             `set constraints all deferred; insert into ${table} values (3, 1), (3, 1)`
         )
+    ),
+    // Keys dropped by the name Postgres gave them
+    run(
+        'select * from duplicates where a = $1 and b = $2',
+        [2, 2],
+        'insert into duplicates values (2, 2, 2), (3, 2, 2)',
+        ['id']
+    ),
+    run(
+        'select * from merged where id = $1',
+        [2],
+        'insert into merged values (2), (2)'
+    ),
+    run(
+        'select * from named where id = $1',
+        [2],
+        'insert into named values (2, 2), (2, 3)',
+        ['ref']
+    ),
+    run(
+        'select * from named where ref = $1',
+        [2],
+        'insert into named values (2, 2), (3, 2)',
+        ['id']
+    ),
+    run(
+        'select * from clash where id = $1',
+        [2],
+        'insert into clash values (2), (2)'
+    ),
+    run(
+        'select * from aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa where id = $1',
+        [2],
+        'insert into aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa values (2), (2)'
+    ),
+    run(
+        'select * from included where id = $1',
+        [2],
+        'insert into included values (2), (2)'
+    ),
+    run(
+        'select * from unsure where id = $1',
+        [2],
+        'insert into unsure values (2), (2)'
+    ),
+    run(
+        'select * from bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb where id = $1',
+        [2],
+        'insert into bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb values (2), (2)'
+    ),
+    // A partition's key that went with its table's, and keys that never reached a partition
+    run(
+        'select * from regions_one where region = $1 and a = $2',
+        [1, 2],
+        'insert into regions values (2, 1, 2), (3, 1, 2)',
+        ['id']
+    ),
+    run(
+        'select * from zones_one where zone = $1 and a = $2',
+        [1, 2],
+        'insert into zones_one values (2, 1, 2), (3, 1, 2)',
+        ['id']
+    ),
+    run(
+        'select * from zones_one where zone = $1 and id = $2',
+        [1, 2],
+        'insert into zones_one values (2, 1, 2), (2, 1, 3)',
+        ['a']
+    ),
+    run(
+        'select * from zones where zone = $1 and a = $2',
+        [1, 2],
+        'insert into zones values (2, 1, 2), (3, 1, 2)',
+        ['id']
+    ),
+    run(
+        'select * from zones where zone = $1 and id = $2',
+        [1, 2],
+        'insert into zones values (2, 1, 2), (2, 1, 3)',
+        ['a']
+    ),
+    // A key of another schema that kept its name when the search path's index was renamed
+    run(
+        'select * from other.labels where id = $1',
+        [2],
+        'insert into other.labels values (2), (2)'
+    ),
+    run('select * from labels where id = $1', [1]),
+    // Copies named by their index's own column names, and in the order the indexes were made
+    run(
+        'select * from renamed_copy where b = $1',
+        [2],
+        'insert into renamed_copy values (2), (2)'
+    ),
+    run(
+        'select * from kept where id = $1',
+        [2],
+        'insert into kept values (2), (2)'
+    ),
+    run(
+        'select * from mixed_copy where a = $1',
+        [2],
+        'insert into mixed_copy values (2), (2)'
+    ),
+    run(
+        'select * from places_copy where a = $1',
+        [2],
+        'set constraints all deferred; insert into places_copy values (2), (2)'
+    ),
+    // A key replaced in one ALTER TABLE, and dropped by its name. A key that USING INDEX may
+    // have made deferrable, and one that a rename from another schema's path may have reached.
+    run(
+        'select * from replaced where a = $1',
+        [2],
+        'insert into replaced values (2), (2)'
+    ),
+    run(
+        'select * from deferred_using where a = $1',
+        [2],
+        'insert into deferred_using values (2), (2)'
+    ),
+    run(
+        'select * from shown where a = $1',
+        [2],
+        'insert into shown values (2), (2)'
+    ),
+    // A key that an ALTER TABLE dropped, though the typer gave up on another of its subcommands
+    run(
+        'select * from undone where a = $1',
+        [2],
+        'insert into undone values (2, 2), (2, 3)',
+        ['b']
     )
 ];
 
