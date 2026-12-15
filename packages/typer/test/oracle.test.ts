@@ -2,7 +2,8 @@
 // parameter types and errors must agree, but for the differences known.ts lists; nullability
 // must match the hand-written truth; and where a suite has seed rows, the rows a statement
 // returns must fit the static answer. Postgres' answer gets its nullability from the analysis of
-// the described statement, which must call nullable every column that can be NULL.
+// the described statement, which must call nullable every column that can be NULL. A describer
+// that doesn't say whether a statement returns rows must get Postgres' answer all the same.
 import { beforeAll, describe, expect, it } from 'hypotes';
 import { columnType } from '../source/render.ts';
 import type { Typing } from '../source/typer.ts';
@@ -59,6 +60,9 @@ for (const suite of suites) {
                         `postgres: ${short(o.postgres)}`
                     ).toBe(c.syntax);
                 }
+                // Whether a statement returns rows is read from it where the describer doesn't
+                // say, and must be what Postgres says
+                expect(o.untold, 'by a describer that leaves out returnsRows').toEqual(o.postgres);
                 // The analysis of the described statement calls no column NOT NULL that can be
                 // NULL, but where known.ts says why.
                 const notNull = knownDescribed.get(c.sql);

@@ -4,7 +4,10 @@
 // which may call a column nullable that is not, but never the reverse.
 // Postgres describes a json column as json only, so the shape the static typer gives one is
 // checked by running the statement: every value that comes back must fit it.
+// Not every client says whether a statement returns rows, so each statement is typed once more
+// through a describer that leaves it out, which must get the same answer.
 import { readFileSync } from 'node:fs';
+import { DescribedTyper, type Describer } from '../source/describer.ts';
 import { compare, PgliteDescriber, type Difference } from '../source/pglite.ts';
 import {
     Schema,
@@ -19,6 +22,11 @@ export interface Outcome {
     case: Case;
     static: Typing;
     postgres: Typing;
+    /**
+     * Postgres' answer through a describer that doesn't say whether a statement returns rows,
+     * as postgres.js doesn't: the statement must tell.
+     */
+    untold: Typing;
     difference: Difference | undefined;
     /** Columns whose nullability differs from the hand-written truth. */
     wrongNulls: string[];
@@ -40,6 +48,20 @@ export interface Outcome {
     jsonChecked: number;
 }
 
+/** The describer, as a client that doesn't tell a statement without rows from rows without columns */
+function withoutReturnsRows(pg: PgliteDescriber): Describer {
+    return {
+        async describe(sql) {
+            const described = await pg.describe(sql);
+            if (described.kind === 'described') {
+                delete described.returnsRows;
+            }
+            return described;
+        },
+        query: (text, values) => pg.query(text, values)
+    };
+}
+
 export interface SuiteRun {
     schema: Schema;
     outcomes: Outcome[];
@@ -54,6 +76,7 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
         if (suite.seed != null) {
             await pg.exec(readFileSync(suite.seed, 'utf8'));
         }
+        const untold = new DescribedTyper(withoutReturnsRows(pg));
         const outcomes: Outcome[] = [];
         for (const c of suite.cases) {
             const own = schema.type(c.sql);
@@ -70,6 +93,7 @@ export async function runSuite(suite: Suite): Promise<SuiteRun> {
                 case: c,
                 static: own,
                 postgres,
+                untold: await untold.type(c.sql),
                 difference,
                 wrongNulls: wrongNulls(c, own),
                 describedNotNull: describedNotNull(

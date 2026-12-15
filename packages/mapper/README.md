@@ -323,9 +323,9 @@ cardinality, and the shape of JSON that the statement builds.
 
 - Only the static typer works out that a statement returns one row, or at most
   one. Postgres says only whether a statement returns rows, so a statement that
-  Postgres types returns `"many"`, or `"none"`. Over a database that
-  `DATABASE_URL` names, it is always `"many"`: postgres.js doesn't tell a
-  statement without rows from rows without columns.
+  Postgres types returns `"many"`, or `"none"`. That leaves the adapters' `one`
+  and `oneOrNull` out for it, since they take only a query that returns at most
+  one row.
 - Only the static typer works out the shape of JSON that a statement builds.
   Postgres describes such a column as json, which is `unknown`.
 

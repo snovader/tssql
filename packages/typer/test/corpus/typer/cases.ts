@@ -50,7 +50,20 @@ export const cases: Case[] = [
         'select id from posts where (id, author_id) in (select id from users)',
         false
     ),
-    syntaxError('select id from users; select id from posts', false)
+    syntaxError('select id from users; select id from posts', false),
+    // Described with no columns: of these, only a SELECT returns rows, which a describer that
+    // doesn't say so has to read from the statement
+    ...[
+        'select from users',
+        'select from users where id = $1 for update',
+        'select',
+        'with x as (select id from users) select from x',
+        'with gone as (delete from posts where id = $1 returning id) select from gone',
+        '(select from users) union all (select from posts)',
+        'with x as (select id from users) delete from posts where author_id in (select id from x)',
+        'insert into users (name, email) select name, email from users where id = $1',
+        'delete from posts where id = $1'
+    ].map(sql => q(sql, undefined, 'described with no columns'))
 ];
 
 /** A statement that Postgres refuses, and whether its parser does */
