@@ -2,14 +2,15 @@
 // processes, and a typer that answers what a test says
 import { execFile } from 'node:child_process';
 import {
-    existsSync,
     mkdirSync,
     readFileSync,
+    readlinkSync,
+    realpathSync,
     statSync,
     symlinkSync
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { drivers } from '../source/drivers.ts';
 import type {
     Cardinality,
@@ -36,18 +37,16 @@ export const tscBin = bin('typescript', 'tsc');
 export const tsrsBin = bin('tsrs', 'tsrs');
 
 /**
- * Links the package into fixtures/node_modules. tsc finds "@tssql/mapper" in the
- * workspace's node_modules too, but the language server loads a content mapper
- * only from a node_modules inside an open workspace folder
- * (microsoft/TypeScript#64837), and its tests open the fixtures folder.
+ * Links the package into fixtures/node_modules, where the fixtures' tsconfigs
+ * find it as "@tssql/mapper". Nothing else provides it: the workspace installs
+ * with Yarn's pnpm linker, which links the mapper into the node_modules of the
+ * packages that depend on it, and none is above the fixtures. The language
+ * server also loads a content mapper only from a node_modules inside an open
+ * workspace folder (microsoft/TypeScript#64837), and its tests open the
+ * fixtures folder.
  */
 export function linkMapper(): void {
-    const link = join(fixtures, 'node_modules', '@tssql', 'mapper');
-    if (existsSync(link)) {
-        return;
-    }
-    mkdirSync(dirname(link), { recursive: true });
-    symlinkSync('../../../..', link);
+    linkIntoFixtures('@tssql/mapper', packageDir);
 }
 
 /**
@@ -56,12 +55,52 @@ export function linkMapper(): void {
  * finds it as "tssql-failing-mapper"
  */
 export function linkFailingMapper(): void {
-    const link = join(fixtures, 'node_modules', 'tssql-failing-mapper');
-    if (existsSync(link)) {
-        return;
-    }
+    linkIntoFixtures(
+        'tssql-failing-mapper',
+        join(fixtures, 'failing', 'mapper')
+    );
+}
+
+/**
+ * Links a package into fixtures/node_modules, by a relative link, so that a
+ * moved checkout keeps it. Test files run in processes of their own, at once,
+ * so it creates the link and takes EEXIST for another's, rather than checking
+ * first. An existing entry must resolve to the target: it throws, and leaves
+ * the entry as it is, when the entry is dangling or resolves elsewhere.
+ */
+function linkIntoFixtures(name: string, target: string): void {
+    const link = join(fixtures, 'node_modules', name);
     mkdirSync(dirname(link), { recursive: true });
-    symlinkSync('../failing/mapper', link);
+    try {
+        symlinkSync(relative(dirname(link), target), link);
+        return;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+            throw error;
+        }
+    }
+
+    const resolved = resolveLink(link);
+    if (resolved !== realpathSync(target)) {
+        throw new Error(
+            `${link} resolves to ${resolved}, not to ${target}. Remove it to have the tests link it.`
+        );
+    }
+}
+
+/** Where an existing entry resolves to, or an error that says it is dangling */
+function resolveLink(link: string): string {
+    try {
+        return realpathSync(link);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error;
+        }
+        throw new Error(
+            `${link} links to ${readlinkSync(link)}, which does not exist. Remove it to have the tests link it.`,
+            { cause: error }
+        );
+    }
 }
 
 export interface Tsc {
