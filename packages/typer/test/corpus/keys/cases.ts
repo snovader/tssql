@@ -248,6 +248,15 @@ export const cases: Case[] = [
         [2],
         'set constraints all deferred; insert into places_copy values (2), (2)'
     ),
+    // Keys named as the foreign keys that went with what they referenced, and dropped by name
+    ...['d', 'e', 'f'].map(column =>
+        run(
+            `select * from links where ${column} = $1`,
+            [2],
+            'insert into links values (null, null, null, 2, 2, 2), (null, null, null, 2, 2, 2)',
+            ['a', 'b', 'c', 'd', 'e', 'f'].filter(n => n !== column)
+        )
+    ),
     // A key replaced in one ALTER TABLE, and dropped by its name. A key that USING INDEX may
     // have made deferrable, and one that a rename from another schema's path may have reached.
     run(
@@ -265,12 +274,51 @@ export const cases: Case[] = [
         [2],
         'insert into shown values (2), (2)'
     ),
+    // Keys named as a unique index that a DROP CONSTRAINT left, and as foreign keys that went
+    // with an INCLUDE column's key and with a renamed table's own key
+    run(
+        'select * from fk_index where b = $1',
+        [2],
+        'insert into fk_index values (2, 2), (3, 2)'
+    ),
+    run(
+        'select * from inc_ref where b = $1',
+        [2],
+        'insert into inc_ref values (null, 2), (null, 2)',
+        ['a']
+    ),
+    run(
+        'select * from self_new where b = $1',
+        [2],
+        'insert into self_new values (2, null, 2), (3, null, 2)',
+        ['parent']
+    ),
     // A key that an ALTER TABLE dropped, though the typer gave up on another of its subcommands
     run(
         'select * from undone where a = $1',
         [2],
         'insert into undone values (2, 2), (2, 3)',
         ['b']
+    ),
+    // Keys named as an index of a schema off the path, which DROP INDEX left, and as foreign
+    // keys that went with a moved table's key and with the key of the table they reference
+    run(
+        'select * from off_path.off_path where b = $1',
+        [2],
+        'insert into off_path.off_path values (2, 2), (3, 2)',
+        ['a']
+    ),
+    run(
+        'select * from moved_to.moved where b = $1',
+        [2],
+        'insert into moved_to.moved values (2, null, 2), (3, null, 2)',
+        ['parent']
+    ),
+    run(
+        'select * from twin where b = $1',
+        [2],
+        'insert into twin values (2, null, 2), (3, null, 2)',
+        ['p']
     )
 ];
 

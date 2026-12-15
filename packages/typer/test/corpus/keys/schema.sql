@@ -162,6 +162,25 @@ alter table places add constraint places_c unique using index places_first defer
 create table places_copy (like places including indexes);
 alter table places_copy drop constraint places_copy_a_key1;
 
+-- A foreign key goes with the column, the key or the table that it references, and a key made
+-- after takes the name it had: links_e_key, not links_e_key1.
+create table targets (id int primary key, code int unique);
+create table links (a int, b int, c int, d int, e int, f int,
+    constraint links_d_key foreign key (a) references targets,
+    constraint links_e_key foreign key (b) references targets (code));
+alter table targets drop column code cascade;
+alter table links add unique (e);
+alter table links drop constraint links_e_key;
+alter table targets drop constraint targets_pkey cascade;
+alter table links add unique (d);
+alter table links drop constraint links_d_key;
+create table gone (id int primary key);
+alter table links add constraint links_f_key foreign key (c) references gone;
+alter table gone rename to left_behind;
+drop table left_behind cascade;
+alter table links add unique (f);
+alter table links drop constraint links_f_key;
+
 -- An ALTER TABLE drops before it adds, whatever the order of its subcommands: the new key takes
 -- the name that the dropped one had, replaced_a_key, and goes with it.
 create table replaced (a int, unique (a));
@@ -187,9 +206,66 @@ alter index shown_a_idx rename to shown_renamed;
 set search_path = public;
 drop index shown_renamed;
 
+-- DROP CONSTRAINT drops a foreign key, and never a unique index of the same name, which keeps
+-- the name: the key made next is named fk_index_b_key1.
+create table fk_target (id int primary key);
+create table fk_index (a int, b int);
+create unique index fk_index_b_key on fk_index (a);
+alter table fk_index add constraint fk_index_b_key foreign key (b) references fk_target;
+alter table fk_index drop constraint fk_index_b_key;
+alter table fk_index add unique (b);
+alter table fk_index drop constraint fk_index_b_key1;
+
+-- A foreign key goes with the key that dropping an INCLUDE column drops, and with the key of a
+-- table that references itself under its new name: the keys made next take their names.
+create table inc_target (id int, note int, unique (id) include (note));
+create table inc_ref (a int, b int,
+    constraint inc_ref_b_key foreign key (a) references inc_target (id));
+alter table inc_target drop column note cascade;
+alter table inc_ref add unique (b);
+alter table inc_ref drop constraint inc_ref_b_key;
+create table self_old (id int primary key, parent int, b int,
+    constraint self_new_b_key foreign key (parent) references self_old);
+alter table self_old rename to self_new;
+alter table self_new drop constraint self_old_pkey cascade;
+alter table self_new add unique (b);
+alter table self_new drop constraint self_new_b_key;
+
 -- An ALTER TABLE that the typer gives up on in one subcommand: Postgres ran it whole, so its
 -- other subcommands are followed. Here the DROP CONSTRAINT drops undone_a_key.
 create table undone (a int, b int, unique (a));
 create index on undone ((b + 1));
 create unique index on undone (b);
 alter table undone drop constraint undone_a_key, add constraint undone_c unique using index undone_b_idx;
+
+-- DROP INDEX without a schema drops an index of the search path's: another schema's keeps its
+-- name, so the key made next there is named off_path_b_idx1.
+create schema off_path;
+create table off_path.kept (a int, b int);
+create unique index off_path_b_idx on off_path.kept (a);
+drop index if exists off_path_b_idx;
+create table off_path.off_path (a int, b int);
+create unique index on off_path.off_path (b);
+drop index off_path.off_path_b_idx1;
+
+-- A table's own foreign keys go with it to another schema, and a CASCADE drop of its key there
+-- drops them: the key made next takes the name one of them had.
+create schema moved_to;
+create table moved (id int primary key, parent int, b int,
+    constraint moved_b_key foreign key (parent) references moved);
+alter table moved set schema moved_to;
+alter table moved_to.moved drop constraint moved_pkey cascade;
+alter table moved_to.moved add unique (b);
+alter table moved_to.moved drop constraint moved_b_key;
+
+-- A foreign key references the table of its name that the search path finds first, though the
+-- table it is on has the name too: dropping that table's key drops it.
+create schema near;
+set search_path = near, public;
+create table near.twin (id int primary key);
+create table public.twin (id int primary key, p int, b int,
+    constraint twin_b_key foreign key (p) references twin);
+set search_path = public;
+alter table near.twin drop constraint twin_pkey cascade;
+alter table twin add unique (b);
+alter table twin drop constraint twin_b_key;

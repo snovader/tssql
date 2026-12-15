@@ -1,6 +1,6 @@
 // What the static catalog makes of DDL: views typed at CREATE, migrations replayed in order,
 // domains, generated columns, extensions and the search path, and the names Postgres gives keys
-// where it can't tell them.
+// and foreign keys where it can't tell them.
 import { describe, expect, it } from 'hypotes';
 import { SchemaError } from '../source/ddl.ts';
 import { Schema } from '../source/typer.ts';
@@ -164,7 +164,7 @@ describe('the static catalog', () => {
     });
 });
 
-describe('the names Postgres gives keys', () => {
+describe('the names Postgres gives keys and foreign keys', () => {
     // The names below were measured on PGlite 0.6.3 (Postgres 19). A key that its statement
     // names not takes the first free name of the table, its columns and a label, as
     // test/corpus/ddl/scenarios.ts checks against PGlite. Where an index or a sequence that the
@@ -218,6 +218,28 @@ describe('the names Postgres gives keys', () => {
         ]);
     });
 
+    it('is unsure of a foreign key name that a CHECK constraint may have, not an index', async () => {
+        // Postgres names the foreign keys t_a_fkey1, after the CHECK constraint, and u_a_fkey,
+        // since it numbers a foreign key's name only against constraints. Each is renamed to the
+        // name its table's key on b would take, which then takes t_b_key1 and u_b_key1.
+        const schema = await schemaOf(`
+            create table r (id int primary key);
+            create table t (a int references r, b int, constraint t_a_fkey check (a > 0));
+            create index u_a_fkey on r (id);
+            create sequence u_a_fkey1;
+            create table u (a int references r, b int);
+            alter table t rename constraint t_a_fkey1 to t_b_key;
+            alter table u rename constraint u_a_fkey to u_b_key;
+            alter table t add unique (b);
+            alter table u add unique (b);`);
+        const conflict = (table: string, name: string): string =>
+            `insert into ${table} values (1) on conflict on constraint ${name} do nothing`;
+        expect(schema.type(conflict('t', 't_b_key1')).kind).toBe('gave-up');
+        expect(schema.type(conflict('u', 'u_b_key1')).kind).toBe('typed');
+        expect(schema.type(conflict('u', 'u_b_key')).kind).toBe('error');
+        expect(schema.warnings).toEqual([]);
+    });
+
     it('follows the rest of an ALTER TABLE that it gives up on in one subcommand', async () => {
         // Postgres runs the statement whole, as PGlite shows: t_a_key goes, c comes, and t_b_idx
         // becomes the deferrable constraint t_u.
@@ -237,6 +259,28 @@ describe('the names Postgres gives keys', () => {
         });
         expect(typed(schema.type('select * from t where a = $1')).cardinality).toBe('many');
         expect(typed(schema.type('select * from t where b = $1')).cardinality).toBe('many');
+    });
+
+    it('lets go the keys that a DROP INDEX without a schema may drop, in each schema of the path', async () => {
+        // early's index over an expression may be named shown_a_idx, though Postgres named it
+        // hidden_expr_idx: the typer can't tell which schema's index went, so neither pins a row.
+        // A schema off the path keeps its key.
+        const schema = await schemaOf(`
+            create schema early;
+            create schema off;
+            create table early.hidden (a int);
+            create index on early.hidden ((a + 1));
+            create table shown (a int);
+            create unique index shown_a_idx on shown (a);
+            create table off.shown (a int);
+            create unique index shown_a_idx on off.shown (a);
+            set search_path = early, public;
+            drop index shown_a_idx;
+            set search_path = public;`);
+        expect(typed(schema.type('select * from shown where a = $1')).cardinality).toBe('many');
+        expect(typed(schema.type('select * from off.shown where a = $1')).cardinality).toBe(
+            'zero-or-one'
+        );
     });
 
     it('lets a key unsure of its name go, where a statement may rename it', async () => {

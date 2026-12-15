@@ -212,8 +212,16 @@ export interface Key {
 export interface ForeignKey {
     name: string;
     columns: string[];
+    /** The table it references, by its name now, and the schema that has it. */
     table: string;
+    tableSchema: string;
+    /** The columns it references, by their names now: a primary key's where it named none. */
     refColumns: string[];
+    /**
+     * Postgres chose the name, where something the catalog doesn't follow may have taken `name`
+     * first: the foreign key is named one of the stem's names that the catalog doesn't know taken.
+     */
+    unsure?: NameStem;
 }
 
 /** A write that triggers and rules are defined on. */

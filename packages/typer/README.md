@@ -11,14 +11,14 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,838 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,847 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 161 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 165 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
@@ -39,8 +39,8 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,838                   | 1,772       | 1           | 30           | 0          | 26      | 9               | 0 of 621 run     |
-| DDL scenarios | 161 scripts, 673 checks | 139 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| Statements    | 1,847                   | 1,781       | 1           | 30           | 0          | 26      | 9               | 0 of 630 run     |
+| DDL scenarios | 165 scripts, 716 checks | 143 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -383,28 +383,37 @@ the versions is read as Postgres 19 has it.
   triggers in its partitions. A trigger stays when DROP FUNCTION ... CASCADE
   drops its function, and an INSTEAD OF or BEFORE trigger on the wrong kind of
   relation is not refused.
-- **The names of keys** are Postgres': a key that its statement doesn't name
-  takes the table's name, its columns' and `pkey`, `key` or `idx`, cut to 63
-  bytes, and numbered (`t_a_key1`) where a relation of the schema, or a
-  constraint, has the name. DROP CONSTRAINT, DROP INDEX, RENAME and ON CONFLICT
-  ON CONSTRAINT find a key by that name. A key that LIKE or a partition copies
-  is named after the names that its index has for its columns, which RENAME
-  COLUMN leaves as they were. Postgres copies a table's indexes in the order
-  they were made, so where the table has an index that makes no key, a copied
-  unique index is unsure of its name. The catalog keeps the names of sequences,
-  of indexes that make no key, of CHECK and EXCLUDE constraints, and of domains'
+- **The names of keys and foreign keys** are Postgres': a key that its statement
+  doesn't name takes the table's name, its columns' and `pkey`, `key` or `idx`,
+  and a foreign key takes the table's, its referencing columns' and `fkey`. The
+  name is cut to 63 bytes. A key's takes a number (`t_a_key1`) where a relation
+  of the schema, or a constraint, has the name. A foreign key's takes one where
+  a constraint has it, and Postgres names it after the other constraints of its
+  statement. DROP CONSTRAINT, DROP INDEX, RENAME and ON CONFLICT ON CONSTRAINT
+  find a key by its name. A key that LIKE or a partition copies is named after
+  the names that its index has for its columns, which RENAME COLUMN leaves as
+  they were. Postgres copies a table's indexes in the order they were made, so
+  where the table has an index that makes no key, a copied unique index is
+  unsure of its name. The catalog keeps the names of sequences, of indexes that
+  make no key, of CHECK, EXCLUDE and trigger constraints, and of domains'
   constraints, though it doesn't follow them. Where one of those may have a
-  key's name, Postgres may have numbered it, and the catalog can't tell. A DROP
-  that may name that key drops it, a RENAME lets it go with a warning, and ON
-  CONFLICT ON CONSTRAINT by any of its names gives up. A RENAME of an index
-  without a schema lets go the keys of each schema of the search path that may
-  have the name, up to the first that surely has it: Postgres renames only one
-  of them. A deferrable constraint made USING INDEX of such a key is given up
-  on, and the key pins no row from then on. An ALTER TABLE drops before it adds,
-  as Postgres does, so that `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the
-  new key `t_a_key`. A key can still be numbered differently for a name that the
-  catalog never sees: an identity column's sequence named in its options, or an
-  index that `ALTER TABLE ... SET SCHEMA` moves into the schema.
+  default name, Postgres may have numbered it, and the catalog can't tell. A
+  DROP that may name that key drops it, a RENAME lets it go with a warning, and
+  ON CONFLICT ON CONSTRAINT by any of its names gives up. A RENAME lets such a
+  foreign key go too, which changes no type. A RENAME or a DROP INDEX of an
+  index without a schema finds it by the search path. Where several schemas of
+  the path may have the name, up to the first that surely has it, it lets go the
+  keys of the name in each: Postgres renames or drops only one of them. A
+  deferrable constraint made USING INDEX of such a key is given up on, and the
+  key pins no row from then on. An ALTER TABLE drops before it adds, as Postgres
+  does, so that `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key
+  `t_a_key`. DROP CONSTRAINT leaves a unique index that is no constraint,
+  whatever its name. A foreign key goes with the table, the column or the key
+  that it references, a key that goes with its INCLUDE column included, and its
+  name is free again. A name can still be numbered differently for one that the
+  catalog never sees: an identity column's sequence named in its options, an
+  index that `ALTER TABLE ... SET SCHEMA` moves into the schema, or the foreign
+  key that a partition in another schema takes from its partitioned table.
 - **The names of NOT NULL constraints** are Postgres' too, since DROP CONSTRAINT
   finds one by its name, and a column whose constraint Postgres dropped would
   stay NOT NULL here. One that its statement doesn't name takes the table's
