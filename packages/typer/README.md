@@ -126,6 +126,34 @@ Postgres describes types only, so what can be NULL in that answer is read from
 the statement by `describedNullability()`, and a statement that returns rows has
 the cardinality `many`.
 
+## A statement that a database describes
+
+`DescribedTyper` types statements by a Postgres that describes them: one that
+prepares a statement without running it, and says what types it has. It takes a
+`Describer`, which has two functions:
+
+- `describe(sql)` gives each column's name, type OID, table OID and column
+  number (0 for an expression), and the parameters' type OIDs, or the error that
+  Postgres reports.
+- `query(text, values)` gives a query's rows as objects. The typer reads the
+  catalog with it. Its queries take and return no arrays, so any client will do.
+
+`PgliteDescriber` of `@tssql/typer/pglite` is a describer over PGlite with the
+schema files in it. The mapper has one over postgres.js, for a database.
+
+Every describer gets the same answer for a statement, a `Typing` as the static
+typer's: the types as plain data, read from `pg_type`; what can be NULL, as
+described below; and the cardinality `many`, or `none` where the describer says
+that the statement returns no rows. The typer keeps the answers of the last
+1,000 statements by their text, as `CheckedTyper` does. It rejects where the
+describer does, as for a lost connection, and doesn't keep that.
+
+`PgliteDescriber.open(files, options)` starts PGlite and runs the schema files
+in it. It loads the extensions that the files create from PGlite's contrib
+bundles, where PGlite has them. Statements are described with the search_path
+that the files leave. Where they leave it empty, as pg_dump's files do, it is
+`public`, as the static typer has it. `options.searchPath` sets another.
+
 ## What can be NULL in a described statement
 
 A database's describe gives a statement's types, but not what can be NULL.
@@ -135,8 +163,8 @@ column's table OID and column number (0 for an expression), and the parameters'
 types. `catalog` is a `DatabaseCatalog`, which reads the database through a
 query function, `(text, values) => rows`, and caches what it read for its life.
 The answer says, for each column, whether it can be NULL, and for each
-parameter, whether it may be. The mapper uses it for a project that a database
-types, and `PgliteDescriber.type()` for its answers.
+parameter, whether it may be. `DescribedTyper` and `PgliteDescriber.type()` use
+it for their answers.
 
 It follows fewer of the static typer's rules, from the same knowledge:
 builtins.json, and the exceptions to strictness in `strictness.ts`. It may call

@@ -1,21 +1,25 @@
 // Postgres itself, through PGlite, behind the static typer: a describer that loads the same schema
-// files into an in-process Postgres, and reads what can be NULL from the statement next to its
-// catalog, a typer that has it confirm every error and give-up of the
+// files into an in-process Postgres, a typer that has it confirm every error and give-up of the
 // static typer before showing it, and a verify run that diffs the two over a list of statements.
-// A schema file that Postgres refuses is placed at a line, where Postgres gives no position, by
-// the statements it completed before the error. PGlite is an optional peer dependency: only this
-// module imports it, and only when first needed.
+// The describer only speaks to PGlite: what its answers become is describer.ts's, as for any
+// other Postgres. A schema file that Postgres refuses is placed at a line, where Postgres gives no
+// position, by the statements it completed before the error. PGlite is an optional peer
+// dependency: only this module imports it, and only when first needed.
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { Extension, PGlite } from '@electric-sql/pglite';
 import { parseSync } from 'libpg-query';
 import { DatabaseCatalog } from './database-catalog.ts';
 import { charPosition, utf16Position, SchemaError } from './ddl.ts';
-import { describedNullability, type ColumnOrigin } from './nullability.ts';
+import {
+    typeDescribed,
+    type Describer,
+    type Description
+} from './describer.ts';
+import { StatementCache } from './statement-cache.ts';
 import { isSyntaxError, type PostgresErrorFields } from './syntax-error.ts';
 import {
     Schema,
-    type ColumnType,
     type Failed,
     type LoadOptions,
     type SchemaSource,
@@ -25,65 +29,40 @@ import {
     type Typing
 } from './typer.ts';
 
-/** What Postgres says about a statement it prepares without running. */
-export type Description =
-    | {
-          kind: 'typed';
-          /** Every column nullable: describe says nothing of NULL. */
-          columns: ColumnType[];
-          /** Where each column comes from: a table's column, or an expression. */
-          origins: ColumnOrigin[];
-          params: SqlType[];
-          /** The parameters' types, as OIDs. */
-          paramOids: number[];
-          returnsRows: boolean;
-      }
-    | {
-          kind: 'error';
-          message: string;
-          syntax: boolean;
-          position?: number;
-          hint?: string;
-      };
-
-interface PgTypeRow {
-    oid: number;
-    name: string;
-    schema: string;
-    typtype: string;
-    category: string;
-    elem: number;
-    base: number;
-    labels: string[] | null;
-    subtype: number | null;
-}
-
-const kinds: Record<string, SqlType['kind']> = {
-    b: 'base',
-    c: 'composite',
-    d: 'domain',
-    e: 'enum',
-    p: 'pseudo',
-    r: 'range',
-    m: 'multirange'
-};
-
 export interface DescriberOptions extends LoadOptions {
-    /** The search_path statements are described with; what the schema files leave by default. */
+    /**
+     * The search_path statements are described with. By default what the schema files leave,
+     * or `public` where they leave it empty, as the static typer has it.
+     */
     searchPath?: string[];
 }
 
+/** What PGlite's protocol parser makes of an ErrorResponse */
+type ErrorMessage = {
+    message: string;
+    position?: string;
+    hint?: string;
+} & PostgresErrorFields;
+
+interface RowDescriptionMessage {
+    fields?: Array<{
+        name: string;
+        dataTypeID: number;
+        tableID: number;
+        columnID: number;
+    }>;
+}
+
 /** The schema files in an in-process Postgres, describing statements. */
-export class PgliteDescriber {
+export class PgliteDescriber implements Describer {
     readonly #pg: PGlite;
-    readonly #types = new Map<number, SqlType>();
     readonly #catalog: DatabaseCatalog;
     #queue: Promise<unknown> = Promise.resolve();
 
     private constructor(pg: PGlite) {
         this.#pg = pg;
         this.#catalog = new DatabaseCatalog((text, values) =>
-            this.#serial(async () => (await pg.query(text, values)).rows)
+            this.query(text, values)
         );
     }
 
@@ -107,27 +86,23 @@ export class PgliteDescriber {
         const { PGlite } = await import('@electric-sql/pglite');
         const extensions = await contribExtensions(files.map(f => f.sql));
         const pg = await PGlite.create({ extensions });
-        for (const { file, sql } of files) {
-            try {
+        try {
+            for (const { file, sql } of files) {
                 await runSchemaFile(pg, sql, file);
-            } catch (e) {
-                await pg.close().catch(() => undefined);
-                throw e;
             }
-        }
-        if (options.searchPath != null) {
-            // The static typer's search_path, so that both resolve names alike.
-            const path = options.searchPath
-                .map(n => `"${n.replaceAll('"', '""')}"`)
-                .join(', ');
-            // `||`: an empty path is written as '', which is how Postgres takes one
-            await pg.exec(`set search_path to ${path || "''"}`);
+            await setSearchPath(pg, options.searchPath);
+        } catch (e) {
+            await pg.close().catch(() => undefined);
+            throw e;
         }
         return new PgliteDescriber(pg);
     }
 
-    /** Parse, Describe and Sync: the types Postgres gives the statement, or its error. */
-    describe(sql: string): Promise<Description> {
+    /**
+     * Parse, Describe and Sync, written out: PGlite's own `describeQuery` drops the columns'
+     * tables, which say what can be NULL.
+     */
+    describe(sql: string): Promise<Description | Failed> {
         return this.#serial(async () => {
             const bytes = Buffer.concat([
                 message(
@@ -143,16 +118,11 @@ export class PgliteDescriber {
             ]);
             const { messages } = await this.#pg.execProtocol(
                 new Uint8Array(bytes),
-                {
-                    throwOnError: false
-                }
+                { throwOnError: false }
             );
+
             const error = messages.find(m => m.name === 'error') as
-                | ({
-                      message: string;
-                      position?: string;
-                      hint?: string;
-                  } & PostgresErrorFields)
+                | ErrorMessage
                 | undefined;
             if (error != null) {
                 return {
@@ -165,79 +135,42 @@ export class PgliteDescriber {
                     ...(error.hint != null && { hint: error.hint })
                 };
             }
-            const params =
-                (
-                    messages.find(m => m.name === 'parameterDescription') as
-                        | { dataTypeIDs?: number[] }
-                        | undefined
-                )?.dataTypeIDs ?? [];
+
+            const params = messages.find(
+                m => m.name === 'parameterDescription'
+            ) as { dataTypeIDs?: number[] } | undefined;
+            // NoData, rather than a RowDescription, for a statement that returns no rows
             const rows = messages.find(m => m.name === 'rowDescription') as
-                | {
-                      fields?: Array<{
-                          name: string;
-                          dataTypeID: number;
-                          tableID: number;
-                          columnID: number;
-                      }>;
-                  }
+                | RowDescriptionMessage
                 | undefined;
-            const fields = rows?.fields ?? [];
-            await this.#loadTypes([
-                ...params,
-                ...fields.map(f => f.dataTypeID)
-            ]);
             return {
-                kind: 'typed',
-                columns: fields.map(f => ({
+                kind: 'described',
+                columns: (rows?.fields ?? []).map(f => ({
                     name: f.name,
-                    type: this.#type(f.dataTypeID),
-                    nullable: true
-                })),
-                origins: fields.map(f => ({
+                    type: f.dataTypeID,
                     table: f.tableID,
                     attnum: f.columnID
                 })),
-                params: params.map(oid => this.#type(oid)),
-                paramOids: params,
+                params: params?.dataTypeIDs ?? [],
                 returnsRows: rows != null
             };
         });
     }
 
-    /**
-     * Runs work on the PGlite instance between the describer's own exchanges: for a caller that
-     * reads the catalog or describes a statement its own way.
-     */
-    use<T>(work: (pg: PGlite) => Promise<T>): Promise<T> {
-        return this.#serial(() => work(this.#pg));
+    /** The rows of a query as objects, for the catalog's queries. */
+    query(sql: string, values: unknown[] = []): Promise<unknown[]> {
+        return this.#serial(
+            async () => (await this.#pg.query(sql, values)).rows
+        );
     }
 
     /**
-     * The statement's types as a Typing, with the nullability that nullability.ts reads from the
-     * statement and the catalog; cardinality unknown.
+     * The statement's types as a Typing, as describer.ts gives them for any Postgres: with the
+     * nullability read from the statement and the catalog, and the cardinality `many`, or `none`.
+     * Nothing is kept: CheckedTyper keeps the answers it asks for.
      */
-    async type(sql: string): Promise<Typing> {
-        const d = await this.describe(sql);
-        if (d.kind === 'error') {
-            return d;
-        }
-        const nulls = await describedNullability(
-            sql,
-            { columns: d.origins, params: d.paramOids },
-            this.#catalog
-        );
-        return {
-            kind: 'typed',
-            columns: d.columns.map((c, i) => ({
-                ...c,
-                nullable: nulls.columns[i] ?? true
-            })),
-            params: d.params.map((type, i) => ({
-                type,
-                nullable: nulls.params[i] ?? false
-            })),
-            cardinality: d.returnsRows ? 'many' : 'none'
-        };
+    type(sql: string): Promise<Typing> {
+        return typeDescribed(sql, this, this.#catalog);
     }
 
     /**
@@ -245,7 +178,7 @@ export class PgliteDescriber {
      * returns. json and jsonb values come back as their text, so that a JSON null is not taken
      * for an SQL NULL.
      */
-    query(sql: string, params: unknown[] = []): Promise<unknown[][]> {
+    run(sql: string, params: unknown[] = []): Promise<unknown[][]> {
         return this.#serial(async () => {
             const text = (value: string): string => value;
             const result = await this.#pg.query<unknown[]>(sql, params, {
@@ -273,85 +206,33 @@ export class PgliteDescriber {
         this.#queue = run.catch(() => undefined);
         return run;
     }
+}
 
-    async #loadTypes(oids: number[]): Promise<void> {
-        let missing = [...new Set(oids)].filter(oid => !this.#types.has(oid));
-        const rows = new Map<number, PgTypeRow>();
-        while (missing.length > 0) {
-            const result = await this.#pg.query<PgTypeRow>(
-                `select t.oid::int as oid, t.typname::text as name, n.nspname::text as schema,
-                    t.typtype::text as typtype, t.typcategory::text as category,
-                    t.typelem::int as elem, t.typbasetype::int as base,
-                    (select array_agg(e.enumlabel::text order by e.enumsortorder)
-                        from pg_enum e where e.enumtypid = t.oid) as labels,
-                    coalesce(r.rngsubtype, m.rngtypid)::int as subtype
-                from pg_type t
-                join pg_namespace n on n.oid = t.typnamespace
-                left join pg_range r on r.rngtypid = t.oid
-                left join pg_range m on m.rngmultitypid = t.oid
-                where t.oid = any($1::oid[])`,
-                [missing]
-            );
-            for (const row of result.rows) {
-                rows.set(row.oid, row);
-            }
-            missing = result.rows
-                .flatMap(r => [r.elem, r.base, r.subtype ?? 0])
-                .filter(
-                    oid => oid !== 0 && !rows.has(oid) && !this.#types.has(oid)
-                );
-        }
-        const build = (oid: number, depth: number): SqlType => {
-            const known = this.#types.get(oid);
-            if (known != null) {
-                return known;
-            }
-            const row = rows.get(oid);
-            if (row == null || depth > 8) {
-                return {
-                    name: `oid:${oid}`,
-                    schema: '',
-                    kind: 'pseudo',
-                    category: 'X'
-                };
-            }
-            const isArray = row.category === 'A' && row.elem !== 0;
-            const t: SqlType = {
-                name: row.name,
-                schema: row.schema,
-                kind: isArray ? 'array' : (kinds[row.typtype] ?? 'base'),
-                category: row.category
-            };
-            if (isArray) {
-                t.element = build(row.elem, depth + 1);
-            }
-            if (row.typtype === 'd') {
-                t.base = build(row.base, depth + 1);
-            }
-            if (row.subtype !== null) {
-                t.subtype = build(row.subtype, depth + 1);
-            }
-            if (row.typtype === 'e') {
-                t.labels = row.labels ?? [];
-            }
-            this.#types.set(oid, t);
-            return t;
-        };
-        for (const oid of rows.keys()) {
-            build(oid, 0);
-        }
-    }
-
-    #type(oid: number): SqlType {
-        return (
-            this.#types.get(oid) ?? {
-                name: `oid:${oid}`,
-                schema: '',
-                kind: 'pseudo',
-                category: 'X'
-            }
+/**
+ * Sets the search_path that statements are described with: the one given, which is the static
+ * typer's where it read the same files, so that both resolve names alike. With none given, the
+ * files' own stands, but an empty one: pg_dump's files empty it for their own session, and the
+ * application's has a path, so statements are described with `public`, as Schema.load has it.
+ */
+async function setSearchPath(
+    pg: PGlite,
+    searchPath: string[] | undefined
+): Promise<void> {
+    let names = searchPath;
+    if (names == null) {
+        const { rows } = await pg.query<{ path: string }>(
+            "select current_setting('search_path') as path"
         );
+        const left = rows[0]?.path.trim();
+        // `set search_path = ''` reads back as `""`, and set_config's '' as nothing
+        if (left !== '' && left !== '""') {
+            return;
+        }
+        names = ['public'];
     }
+    const path = names.map(n => `"${n.replaceAll('"', '""')}"`).join(', ');
+    // `||`: an empty path is written as '', which is how Postgres takes one
+    await pg.exec(`set search_path to ${path || "''"}`);
 }
 
 /** PGlite's contrib bundles for the extensions the schema files create, where it has them. */
@@ -488,9 +369,6 @@ function cstring(s: string): Buffer {
     return Buffer.from(`${s}\0`, 'utf8');
 }
 
-/** Statements whose answers CheckedTyper keeps. */
-const cacheSize = 1000;
-
 export interface CheckedOptions extends LoadOptions {
     /**
      * Which static answers Postgres confirms: errors and give-ups only (the default), or every
@@ -511,7 +389,7 @@ export class CheckedTyper implements StatementTyper {
     readonly schema: Schema;
     readonly #start: () => Promise<Pick<PgliteDescriber, 'type' | 'close'>>;
     #describer: Promise<Pick<PgliteDescriber, 'type' | 'close'>> | undefined;
-    readonly #cache = new Map<string, Promise<Typing>>();
+    readonly #cache = new StatementCache();
     readonly #confirmAll: boolean;
     #closed = false;
 
@@ -549,21 +427,8 @@ export class CheckedTyper implements StatementTyper {
     }
 
     /** Each call gets its own copy of the answer, which it may change. */
-    async type(sql: string): Promise<Typing> {
-        let cached = this.#cache.get(sql);
-        if (cached == null) {
-            cached = this.#type(sql);
-            this.#cache.set(sql, cached);
-            if (this.#cache.size > cacheSize) {
-                const oldest = this.#cache.keys().next().value;
-                if (oldest != null) {
-                    this.#cache.delete(oldest);
-                }
-            }
-            // A failure to start or reach PGlite is not an answer about the statement.
-            cached.catch(() => this.#cache.delete(sql));
-        }
-        return structuredClone(await cached);
+    type(sql: string): Promise<Typing> {
+        return this.#cache.get(sql, () => this.#type(sql));
     }
 
     /**

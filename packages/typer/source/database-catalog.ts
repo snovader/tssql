@@ -1,8 +1,12 @@
-// What the analysis of a described statement (nullability.ts) reads from a database's catalog:
-// tables' columns, what may change the rows an UPDATE returns, and which functions and operators
-// the database defines beyond Postgres' own. Answers are cached for the life of the catalog, since
-// a project's statements are typed against one schema; a schema change made while it lives is not
-// seen.
+// What typing a described statement reads from a database's catalog: the types that the describe
+// names by OID, as the plain data that render.ts renders, and for the analysis of what can be NULL
+// (nullability.ts) tables' columns, what may change the rows an UPDATE returns, and which functions
+// and operators the database defines beyond Postgres' own. It is the one reader of pg_type: PGlite
+// and a database behind any client are read through the same queries, which take and return no
+// arrays, since not every client decodes one. Answers are cached for the life of the catalog,
+// since a project's statements are typed against one schema; a schema change made while it lives
+// is not seen.
+import type { SqlType } from './typer.ts';
 
 /** Runs a query and gives its rows as objects, whose shape the query decides. */
 export type Query = (text: string, values: unknown[]) => Promise<unknown[]>;
@@ -45,6 +49,39 @@ export interface UserDefined {
     strict: boolean;
 }
 
+const kinds: Record<string, SqlType['kind']> = {
+    b: 'base',
+    c: 'composite',
+    d: 'domain',
+    e: 'enum',
+    p: 'pseudo',
+    r: 'range',
+    m: 'multirange'
+};
+
+/** pg_type.typtype as the kind of an SqlType; an array is told by its category instead. */
+export const sqlTypeKind = (typtype: string): SqlType['kind'] =>
+    kinds[typtype] ?? 'base';
+
+/** How deep a type is followed into its elements and bases: a guard against a cycle in the data. */
+const maxDepth = 8;
+
+interface TypeRow {
+    oid: number;
+    name: string;
+    schema: string;
+    kind: string;
+    category: string;
+    /** An array's element type, else 0. */
+    elem: number;
+    /** A domain's base type, else 0. */
+    base: number;
+    /** A range's subtype or a multirange's range, else 0. */
+    subtype: number;
+    /** An enum's labels, in order. */
+    labels: string[];
+}
+
 interface ColumnRow {
     oid: number;
     relname: string;
@@ -61,7 +98,8 @@ export class DatabaseCatalog {
     readonly #tables = new Map<number, Table | undefined>();
     readonly #names = new Map<string, number | undefined>();
     readonly #userDefined = new Map<string, UserDefined | undefined>();
-    readonly #baseTypes = new Map<number, BaseType | undefined>();
+    readonly #types = new Map<number, TypeRow | undefined>();
+    readonly #sqlTypes = new Map<number, SqlType>();
 
     constructor(query: Query) {
         this.#query = query;
@@ -134,35 +172,84 @@ export class DatabaseCatalog {
         return this.table(oid);
     }
 
-    /** Loads the types' base types; `baseType()` answers for them afterwards. */
+    /**
+     * Loads the types and everything they refer to: elements, domains' bases, ranges' subtypes,
+     * multiranges' ranges and enums' labels. `sqlType()` and `baseType()` answer for them
+     * afterwards.
+     *
+     * The types are published together, once everything they refer to is read. Two statements
+     * are typed at once where two files are, and one that found an array without its element
+     * would get a type that is cut short, which `sqlType()` would keep.
+     */
     async loadTypes(oids: Iterable<number>): Promise<void> {
-        const wanted = [...new Set(oids)].filter(
-            oid => oid !== 0 && !this.#baseTypes.has(oid)
-        );
-        if (wanted.length === 0) {
-            return;
-        }
-        const rows = (await this.#query(
-            `with recursive d(oid, base) as (
-                select t.oid, t.oid from pg_type t where t.oid = any($1::int[])
-                union all
-                select d.oid, t.typbasetype from d join pg_type t on t.oid = d.base where t.typtype = 'd'
-            )
-            select d.oid::int as oid, t.oid::int as base, t.typtype::text as kind, t.typcategory::text as category
-            from d join pg_type t on t.oid = d.base where t.typtype <> 'd'`,
-            [oidList(wanted)]
-        )) as Array<{ oid: number } & Omit<BaseType, 'oid'> & { base: number }>;
-        for (const oid of wanted) {
-            const row = rows.find(r => r.oid === oid);
-            this.#baseTypes.set(
-                oid,
-                row && { oid: row.base, kind: row.kind, category: row.category }
+        const loaded = new Map<number, TypeRow | undefined>();
+        const missing = (oid: number): boolean =>
+            oid !== 0 && !this.#types.has(oid) && !loaded.has(oid);
+
+        let wanted = [...new Set(oids)].filter(missing);
+        while (wanted.length > 0) {
+            const rows = (await this.#query(
+                `select t.oid::int as oid, t.typname::text as name, n.nspname::text as schema,
+                    t.typtype::text as kind, t.typcategory::text as category,
+                    t.typelem::int as elem, t.typbasetype::int as base,
+                    coalesce(r.rngsubtype, 0)::int as subtype
+                from pg_type t
+                join pg_namespace n on n.oid = t.typnamespace
+                left join pg_range r on r.rngtypid = t.oid
+                where t.oid = any($1::int[])`,
+                [oidList(wanted)]
+            )) as Array<Omit<TypeRow, 'labels'>>;
+            const labels = await this.#enumLabels(
+                rows.filter(r => r.kind === 'e').map(r => r.oid)
             );
+            const ranges = await this.#multirangeRanges(
+                rows.filter(r => r.kind === 'm').map(r => r.oid)
+            );
+
+            for (const row of rows) {
+                loaded.set(row.oid, {
+                    ...row,
+                    subtype: ranges.get(row.oid) ?? row.subtype,
+                    labels: labels.get(row.oid) ?? []
+                });
+            }
+            // An OID that the catalog doesn't have would be asked for again with each statement
+            for (const oid of wanted) {
+                if (!loaded.has(oid)) {
+                    loaded.set(oid, undefined);
+                }
+            }
+
+            const referred = rows.flatMap(r => [r.elem, r.base, r.subtype]);
+            wanted = [...new Set([...referred, ...ranges.values()])].filter(
+                missing
+            );
+        }
+
+        // No await from here: a type and what it refers to appear in the same step. One that
+        // another call published meanwhile is the same row.
+        for (const [oid, row] of loaded) {
+            this.#types.set(oid, row);
         }
     }
 
+    /**
+     * A loaded type as plain data, with the types it refers to. A type that the catalog doesn't
+     * have is a pseudo-type named for its OID, which renders as the text that Postgres sends.
+     */
+    sqlType(oid: number): SqlType {
+        return this.#sqlType(oid, 0);
+    }
+
+    /** A loaded type, or for a domain the type under it, through domains. */
     baseType(oid: number): BaseType | undefined {
-        return this.#baseTypes.get(oid);
+        let row = this.#types.get(oid);
+        for (let depth = 0; row?.kind === 'd' && depth < maxDepth; depth++) {
+            row = this.#types.get(row.base);
+        }
+        return row == null || row.kind === 'd'
+            ? undefined
+            : { oid: row.oid, kind: row.kind, category: row.category };
     }
 
     /**
@@ -202,6 +289,85 @@ export class DatabaseCatalog {
             }
         }
         return out;
+    }
+
+    #sqlType(oid: number, depth: number): SqlType {
+        const known = this.#sqlTypes.get(oid);
+        if (known != null) {
+            return known;
+        }
+        const row = this.#types.get(oid);
+        if (row == null || depth > maxDepth) {
+            return {
+                name: `oid:${oid}`,
+                schema: '',
+                kind: 'pseudo',
+                category: 'X'
+            };
+        }
+
+        const isArray = row.category === 'A' && row.elem !== 0;
+        const type: SqlType = {
+            name: row.name,
+            schema: row.schema,
+            kind: isArray ? 'array' : sqlTypeKind(row.kind),
+            category: row.category
+        };
+        if (isArray) {
+            type.element = this.#sqlType(row.elem, depth + 1);
+        }
+        if (row.kind === 'd') {
+            type.base = this.#sqlType(row.base, depth + 1);
+        }
+        if (row.subtype !== 0) {
+            type.subtype = this.#sqlType(row.subtype, depth + 1);
+        }
+        if (row.kind === 'e') {
+            type.labels = row.labels;
+        }
+        // Only a whole type is kept: one cut short by the depth would stay cut short
+        if (depth === 0) {
+            this.#sqlTypes.set(oid, type);
+        }
+        return type;
+    }
+
+    /** Each enum's labels, in the enum's order. */
+    async #enumLabels(oids: number[]): Promise<Map<number, string[]>> {
+        const labels = new Map<number, string[]>();
+        if (oids.length === 0) {
+            return labels;
+        }
+        const rows = (await this.#query(
+            `select enumtypid::int as oid, enumlabel::text as label from pg_enum
+            where enumtypid = any($1::int[]) order by enumtypid, enumsortorder`,
+            [oidList(oids)]
+        )) as Array<{ oid: number; label: string }>;
+        for (const row of rows) {
+            const own = labels.get(row.oid);
+            if (own == null) {
+                labels.set(row.oid, [row.label]);
+            } else {
+                own.push(row.label);
+            }
+        }
+        return labels;
+    }
+
+    /**
+     * Each multirange's range type. pg_range.rngmultitypid came with multiranges, in Postgres 14,
+     * so only a catalog that has a multirange is asked for it: Postgres 13 has neither.
+     */
+    async #multirangeRanges(oids: number[]): Promise<Map<number, number>> {
+        if (oids.length === 0) {
+            return new Map();
+        }
+        const rows = (await this.#query(
+            `select rngmultitypid::int as oid, rngtypid::int as range from pg_range
+            where rngmultitypid = any($1::int[])`,
+            [oidList(oids)]
+        )) as Array<{ oid: number; range: number }>;
+        return new Map(rows.map(r => [r.oid, r.range]));
     }
 
     /** The tables with a BEFORE UPDATE row trigger on them or on a table that inherits from them. */

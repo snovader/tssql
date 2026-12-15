@@ -17,8 +17,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, globSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import type { Describer } from '@tssql/typer';
 import { parseDotenv, parseOptions, type Options } from './config.ts';
-import type { Describer } from './describe/types.ts';
+import type { OpenDescriber } from './postgres/postgres-describer.ts';
 import {
     Code,
     type OpenProjectParams,
@@ -232,13 +233,13 @@ function schemaSource(files: string[], root: string, options: Options): Source {
     };
 
     const pglite = async (): Promise<Typer> => {
-        const [{ openPglite }, { SchemaError }] = await Promise.all([
-            import('./describe/pglite.ts'),
+        const [{ PgliteDescriber }, { SchemaError }] = await Promise.all([
+            import('@tssql/typer/pglite'),
             import('@tssql/typer')
         ]);
         let db: Describer;
         try {
-            db = await open(() => openPglite(files, root));
+            db = await open(() => PgliteDescriber.open(files, { root }));
         } catch (e) {
             // What each file's statements are told, once: the error names its place
             throw e instanceof SchemaError
@@ -337,11 +338,12 @@ async function openDatabase(root: string, options: Options): Promise<Opened> {
         };
     }
 
-    let db: Describer | undefined;
+    let db: OpenDescriber | undefined;
     try {
-        const { openPostgres } = await import('./describe/postgres.ts');
+        const { openPostgres } =
+            await import('./postgres/postgres-describer.ts');
         db = await openPostgres(url);
-        const [row] = (await db.query(fingerprintSql)) as Array<{
+        const [row] = (await db.query(fingerprintSql, [])) as Array<{
             fingerprint: string;
         }>;
         const typer = await postgresTyper(db, options.driver);

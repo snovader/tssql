@@ -305,15 +305,21 @@ in two modes:
   once.
 - With `schema` and `"typer": "pglite"`, the Postgres typer in
   `source/postgres/` over PGlite: Postgres checks and describes every statement,
-  and `@tssql/typer`'s `describedNullability()` works out what can be NULL from
-  the statement and the catalog, less precisely than the static typer does. A
-  schema file that the static typer refuses is typed this way too.
+  and `@tssql/typer`'s `DescribedTyper` types what it describes. It works out
+  what can be NULL from the statement and the catalog, less precisely than the
+  static typer does. A schema file that the static typer refuses is typed this
+  way too.
 - Without `schema`, the Postgres typer over the database that `DATABASE_URL`
-  names.
+  names, through postgres.js.
 
-All three render types with `@tssql/typer/render`, so a statement gets the same
-TypeScript from each, apart from NULL, cardinality, and the shape of JSON that
-the statement builds.
+The Postgres typer is one typer over two describers. PGlite is opened as it is
+behind the schema-file typer: with the extensions that the schema files create,
+where PGlite bundles them, and with the search_path `public` where the files
+leave it empty. The types, what can be NULL and the cardinality are decided in
+`@tssql/typer`, for every describer alike, and `source/statement-result.ts`
+writes every typer's answer as TypeScript, with `@tssql/typer/render`. So a
+statement gets the same TypeScript from each typer, apart from NULL,
+cardinality, and the shape of JSON that the statement builds.
 
 - Only the static typer works out that a statement returns one row, or at most
   one. Postgres says only whether a statement returns rows, so a statement that
