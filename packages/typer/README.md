@@ -18,7 +18,7 @@ typer refuses or gives up on.
   rows: every statement of theirs that both typers accept is also run, and a
   column the static typer calls NOT NULL must hold no NULL, the row count must
   fit the cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 143 schema scripts). Postgres and the
+- **DDL scenarios** (`test/corpus/ddl`, 161 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
@@ -40,7 +40,7 @@ and the counts.
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
 | Statements    | 1,838                   | 1,772       | 1           | 30           | 0          | 26      | 9               | 0 of 621 run     |
-| DDL scenarios | 143 scripts, 587 checks | 121 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| DDL scenarios | 161 scripts, 673 checks | 139 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -370,7 +370,8 @@ the versions is read as Postgres 19 has it.
   (psql) would keep what came before BEGIN.
 - **Not refused, though Postgres refuses the script:** a default of the wrong
   type; a SQL function whose body is wrong (bodies are not read); dropping a
-  function a view uses; dropping a CHECK constraint that does not exist; an
+  function a view uses; dropping a CHECK constraint that does not exist;
+  dropping or renaming a child's inherited NOT NULL constraint on its own; an
   extension Postgres does not have; rows that break a constraint.
 - **Dropping or retyping a column a view uses** is found by typing the view's
   query again. A view that reads the column only inside a subquery's `*` can be
@@ -391,23 +392,46 @@ the versions is read as Postgres 19 has it.
   COLUMN leaves as they were. Postgres copies a table's indexes in the order
   they were made, so where the table has an index that makes no key, a copied
   unique index is unsure of its name. The catalog keeps the names of sequences,
-  of indexes that make no key, and of CHECK and EXCLUDE constraints, though it
-  doesn't follow them. Where one of those may have a key's name, Postgres may
-  have numbered it, and the catalog can't tell. A DROP that may name that key
-  drops it, a RENAME lets it go with a warning, and ON CONFLICT ON CONSTRAINT by
-  any of its names gives up. A RENAME of an index without a schema lets go the
-  keys of each schema of the search path that may have the name, up to the first
-  that surely has it: Postgres renames only one of them. A deferrable constraint
-  made USING INDEX of such a key is given up on, and the key pins no row from
-  then on. An ALTER TABLE drops before it adds, as Postgres does, so that
-  `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the new key `t_a_key`. A key
-  can still be numbered differently for a name that the catalog never sees: a
-  domain's constraint, a constraint trigger, an identity column's sequence named
-  in its options, or an index that `ALTER TABLE ... SET SCHEMA` moves into the
-  schema.
+  of indexes that make no key, of CHECK and EXCLUDE constraints, and of domains'
+  constraints, though it doesn't follow them. Where one of those may have a
+  key's name, Postgres may have numbered it, and the catalog can't tell. A DROP
+  that may name that key drops it, a RENAME lets it go with a warning, and ON
+  CONFLICT ON CONSTRAINT by any of its names gives up. A RENAME of an index
+  without a schema lets go the keys of each schema of the search path that may
+  have the name, up to the first that surely has it: Postgres renames only one
+  of them. A deferrable constraint made USING INDEX of such a key is given up
+  on, and the key pins no row from then on. An ALTER TABLE drops before it adds,
+  as Postgres does, so that `ADD UNIQUE (a), DROP CONSTRAINT t_a_key` names the
+  new key `t_a_key`. A key can still be numbered differently for a name that the
+  catalog never sees: an identity column's sequence named in its options, or an
+  index that `ALTER TABLE ... SET SCHEMA` moves into the schema.
+- **The names of NOT NULL constraints** are Postgres' too, since DROP CONSTRAINT
+  finds one by its name, and a column whose constraint Postgres dropped would
+  stay NOT NULL here. One that its statement doesn't name takes the table's
+  name, the column's and `not_null`, cut to 63 bytes, and numbered
+  (`t_a_not_null1`) where a constraint of the schema has the name. Where a name
+  that the catalog keeps may be a constraint's, the NOT NULL constraint is
+  unsure of its name. A DROP that may name it drops it, and it stays unsure
+  after a RENAME that may name it. LIKE copies a table's NOT NULL constraints
+  under their names, whatever its options. A child of INHERITS or PARTITION OF
+  has its parents' under theirs, but for those it declares itself, with a
+  column's NOT NULL, a table's, or a PRIMARY KEY, and an attached partition
+  keeps its own. `NOT NULL NO INHERIT` is the table's alone. Dropping a parent's
+  NOT NULL constraint drops the children's that are the parent's alone, and
+  renaming it renames theirs, but renaming a key doesn't. A child of two parents
+  keeps the constraint while either parent has it. Where the catalog can't tell,
+  it calls a column nullable that Postgres keeps NOT NULL:
+  - `ALTER COLUMN ... DROP NOT NULL` on one of two parents drops the child's
+    here, whatever the other parent has;
+  - `ALTER CONSTRAINT ... INHERIT` gives the children the constraint in
+    Postgres, and none here.
 - **A foreign key's default name** is not cut to 63 bytes, nor numbered.
 - **NOT NULL ... NOT VALID** leaves the column nullable, because old rows may
-  hold NULLs, though Postgres marks it NOT NULL.
+  hold NULLs, though Postgres marks it NOT NULL. Its name is taken all the same,
+  and SET NOT NULL validates it under that name. The catalog keeps the name
+  among those it doesn't follow, so a NOT NULL that would take it is unsure of
+  its name. LIKE and a child copy it as a valid NOT NULL constraint, which the
+  catalog leaves nullable.
 - **CREATE OPERATOR, CREATE CAST and CREATE AGGREGATE** are followed in their
   plain forms (the result of a user-defined operator or aggregate is always
   nullable). Ordered-set aggregates, the old aggregate syntax, an operator whose

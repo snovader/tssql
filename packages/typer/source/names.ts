@@ -2,9 +2,11 @@
 // indexcmds.c's ChooseIndexName and ChooseIndexColumnNames, and namespace.c's makeObjectName.
 // A name is the table's, then the index's columns, then a label (`pkey`, `key`, `idx`), cut to
 // 63 bytes. Where a relation of the schema, or for a constraint any constraint of it, already
-// has the name, ChooseRelationName appends 1, 2, ... to the label. This module makes the names a
-// stem stands for, and keeps the names of what the catalog doesn't follow; which name is free is
-// the catalog's to say, in ddl.ts.
+// has the name, ChooseRelationName appends 1, 2, ... to the label. A NOT NULL constraint's name
+// is made alike, by ChooseConstraintName, from the table, its column and `not_null`, but only a
+// constraint of the schema takes it. This module makes the names a stem stands for, and keeps
+// the names of what the catalog doesn't follow; which name is free is the catalog's to say, in
+// ddl.ts.
 import { Buffer } from 'node:buffer';
 
 /** Postgres' NAMEDATALEN: a name has at most 63 bytes. */
