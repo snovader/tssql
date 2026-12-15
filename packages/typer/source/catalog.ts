@@ -161,6 +161,19 @@ export interface Key {
     primary: boolean;
     /** A unique index that is no constraint: ON CONFLICT ON CONSTRAINT cannot name it. */
     index?: boolean;
+    /**
+     * DEFERRABLE, whether initially deferred or not: SET CONSTRAINTS can defer it to the commit,
+     * and until then a transaction may hold rows that break it. It pins no row, makes no column
+     * functionally dependent, and no foreign key can reference it.
+     */
+    deferrable?: boolean;
+    /**
+     * A partition's deferrable key stands in for this one, which is immediate itself: Postgres
+     * attaches the partition's index to it as it is. A transaction may hold rows of that
+     * partition that break it, so it pins no row. It is a key in every other way, and a foreign
+     * key can reference it.
+     */
+    partitionDeferrable?: boolean;
 }
 
 export interface ForeignKey {
@@ -200,7 +213,10 @@ export interface Relation {
     name: string;
     kind: 'table' | 'view' | 'matview' | 'composite';
     columns: Column[];
-    /** The primary key, then every UNIQUE constraint and unique index without a predicate. */
+    /**
+     * The primary key, then every UNIQUE constraint and unique index without a predicate,
+     * deferrable ones included.
+     */
     keys: Key[];
     foreignKeys: ForeignKey[];
     /** Relations a view or materialized view reads, as `schema.name`. */

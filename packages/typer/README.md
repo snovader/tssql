@@ -11,20 +11,20 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,776 statements in 16 suites). Column names,
+- **Statements** (`test/corpus`, 1,814 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
-  a syntax error) must agree with Postgres. Five suites, `review`,
-  `review-extra`, `triggers`, `nullability` and `json`, come with seed rows:
-  every statement of theirs that both typers accept is also run, and a column
-  the static typer calls NOT NULL must hold no NULL, the row count must fit the
-  cardinality, and every JSON value must fit its shape (218 values).
-- **DDL scenarios** (`test/corpus/ddl`, 125 schema scripts). Postgres and the
+  a syntax error) must agree with Postgres. Six suites, `review`,
+  `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
+  rows: every statement of theirs that both typers accept is also run, and a
+  column the static typer calls NOT NULL must hold no NULL, the row count must
+  fit the cardinality, and every JSON value must fit its shape (218 values).
+- **DDL scenarios** (`test/corpus/ddl`, 134 schema scripts). Postgres and the
   static catalog must refuse the same scripts, and after the others agree on
   every table and view: its columns, their types, and NOT NULL.
 - **What can be NULL in a described statement.** PGlite's answer to each
   statement gets its nullability from `describedNullability()`, described below.
   It must call nullable every column that can be NULL: by the hand-written truth
-  where a statement has one (136 statements), and otherwise by the static
+  where a statement has one (145 statements), and otherwise by the static
   typer's answer, where its types agree with Postgres'.
 - **Functions that keep a value.** Each function that the analysis calls NOT
   NULL over non-null arguments is called on PGlite with edge values of its
@@ -39,8 +39,8 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,785                   | 1,719       | 1           | 30           | 0          | 26      | 9               | 0 of 568 run     |
-| DDL scenarios | 125 scripts, 468 checks | 103 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
+| Statements    | 1,814                   | 1,748       | 1           | 30           | 0          | 26      | 9               | 0 of 597 run     |
+| DDL scenarios | 134 scripts, 494 checks | 112 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
 
@@ -64,6 +64,25 @@ it doesn't read the trigger's function.
 - A trigger enabled for REPLICA counts, since a session can be a replica's.
 - Row-level security changes no answer. A write that the policies refuse fails;
   it doesn't return fewer rows.
+
+A key pins a row only where Postgres checks it before the statement ends. A
+DEFERRABLE primary key or UNIQUE constraint doesn't, `INITIALLY IMMEDIATE` or
+not: `SET CONSTRAINTS` can defer it to the commit, and until then a transaction
+may hold rows that break it. So `select * from t where k = $1` over a deferrable
+key `k` is `many`.
+
+- The columns of a deferrable primary key are NOT NULL all the same, since no
+  transaction defers NOT NULL.
+- A deferrable primary key makes no column functionally dependent on it, so
+  GROUP BY its columns doesn't let a statement select the table's others.
+- ON CONFLICT on a deferrable key types, as Postgres describes it. Postgres
+  refuses it only when it plans the statement.
+- A partitioned table's immediate key pins no row either, where a partition has
+  a deferrable key over the same columns. Postgres attaches that partition's
+  index to the table's as it is, so a transaction may hold rows of the partition
+  that break the table's key. The typer goes by the columns alone, so it also
+  says `many` for a few tables where Postgres made the partition an index of its
+  own.
 
 What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The

@@ -468,6 +468,91 @@ export const scenarios: Scenario[] = [
             create table c (p int references p (x));`
     },
     {
+        name: 'a foreign key to a deferrable unique constraint is refused',
+        ddl: `
+            create table p (id int, x int unique deferrable);
+            create table c (p int references p (x));`
+    },
+    {
+        name: 'a foreign key to a deferrable primary key is refused',
+        ddl: `
+            create table p (id int primary key deferrable initially deferred);
+            create table c (p int references p);`
+    },
+    {
+        name: 'a foreign key to the columns of a deferrable primary key is refused',
+        ddl: `
+            create table p (id int, primary key (id) deferrable);
+            create table c (p int, foreign key (p) references p (id));`
+    },
+    {
+        name: 'a foreign key added to a deferrable key is refused',
+        ddl: `
+            create table p (id int, x int);
+            alter table p add constraint p_x unique (x) initially deferred;
+            create table c (p int);
+            alter table c add foreign key (p) references p (x);`
+    },
+    {
+        name: 'deferrable keys: NOT NULL, foreign keys, ON CONFLICT and GROUP BY',
+        ddl: `
+            create table t (
+                id int primary key deferrable,
+                a int unique deferrable initially deferred,
+                b int unique initially deferred,
+                c int
+            );
+            alter table t add constraint t_c unique (c) deferrable, add constraint t_c_now unique (c);
+            create table u (id int, x int, primary key (id) deferrable initially deferred);
+            alter table u alter column x set not null;
+            create table r (c int references t (c));
+            create table n (id int primary key, x int);`,
+        statements: [
+            'insert into t (id, a) values (1, 1) on conflict (a) do nothing',
+            'insert into t (id, a) values (1, 1) on conflict on constraint t_a_key do update set a = 2',
+            'insert into t (id) values (1) on conflict do nothing',
+            'insert into t (id, c) values (1, 1) on conflict (c) do nothing returning *',
+            'select id, a from t group by id',
+            'select id, x from u group by id',
+            'select id, x from n group by id',
+            'select id, b from t group by id, b'
+        ]
+    },
+    {
+        name: 'an unqualified foreign key to a table of the same name finds the search path first',
+        ddl: `
+            create schema a;
+            create schema b;
+            set search_path = a, b;
+            create table a.t (id int unique);
+            create table b.t (id int primary key deferrable, p int references t (id));
+            create table b.u (id int unique);
+            create table a.u (id int primary key, p int references b.u (id));`
+    },
+    {
+        name: 'a foreign key to a deferrable key of a table of the same name earlier on the path is refused',
+        ddl: `
+            create schema a;
+            create schema b;
+            set search_path = a, b;
+            create table a.t (id int unique deferrable);
+            create table b.t (id int primary key, p int references t (id));`
+    },
+    {
+        name: 'a foreign key may reference a key added later in the same ALTER TABLE',
+        ddl: `
+            create table t (a int unique deferrable, b int, x int);
+            alter table t add foreign key (x) references t (a), add constraint t_a unique (a);
+            alter table t add column y int references t (c), add column c int unique;
+            alter table t add foreign key (x) references t (b), add primary key (b);`
+    },
+    {
+        name: 'a foreign key to a deferrable key added in the same ALTER TABLE is refused',
+        ddl: `
+            create table t (a int, x int);
+            alter table t add foreign key (x) references t (a), add constraint t_a unique (a) deferrable;`
+    },
+    {
         name: 'altering a missing table is refused, unless if exists',
         ddl: `
             alter table if exists nope add column a int;
