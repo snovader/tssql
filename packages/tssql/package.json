@@ -53,7 +53,7 @@
   },
   "scripts": {
     "build": "rolldown -c && tsc -p tsconfig.dist.json",
-    "prepack": "node ../../scripts/require-yarn.ts && yarn build"
+    "prepack": "require-yarn && yarn build"
   },
   "peerDependencies": {
     "kysely": ">=0.27",
@@ -78,8 +78,9 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.3",
-    "@snovader/node-hooks": "^0.3.0",
-    "@snovader/tsconfig": "^0.1.0",
+    "@snovader/node-hooks": "^0.4.0",
+    "@snovader/pack": "^0.1.0",
+    "@snovader/tsconfig": "^0.2.0",
     "@tssql/mapper": "workspace:*",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
