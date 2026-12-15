@@ -359,6 +359,11 @@ it opens, to fingerprint them; they are parsed, and the SQL parser loads, with
 the first statement. A project on `DATABASE_URL` connects when it opens, to
 fingerprint the database's tables for TypeScript's incremental builds.
 
+Every statement is typed from the schema files as they were when the project
+opened, by the static typer and by PGlite alike. TypeScript watches the files
+and opens the project again when one changes, and the types change then. The
+project keeps the files' text in memory while it is open.
+
 ## Troubleshooting
 
 `tssql doctor`, the command of the `tssql` package, says what keeps the mapper
