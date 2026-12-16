@@ -11,6 +11,12 @@ meaning. Both were checked on 2026-12-16, with PGlite 0.6.3 and Node 26.15.0,
 with scratch scripts that are not part of the repository either. Section 2 says
 what the loader does about them.
 
+Review also found that a materialized view replayed from its columns was NOT
+NULL where a column's type is a NOT NULL domain. The static typer took the
+domain's NOT NULL for the column's, from schema files too. snovader/tssql#47
+fixed that apart from this proposal. Section 2's materialized views were checked
+again on 2026-12-16, on `main` at `c1d5ed5`, with PGlite 0.6.3.
+
 ## The question
 
 A project on `DATABASE_URL` is typed by `DescribedTyper`. Postgres' describe
@@ -173,6 +179,14 @@ What this keeps and what it loses:
 - Every column is nullable. In the corpus, 3 of the 416 statements over the shop
   schema read its materialized view, `product_sales`. Each loses NOT NULL on the
   columns it reads from it, and keeps its cardinality.
+- A column of a NOT NULL domain is nullable too, since snovader/tssql#47: the
+  static typer takes only a column's own NOT NULL. Before it, such a column was
+  NOT NULL, and the query returned NULL. On `main`, two such columns type as
+  nullable, and the shop schema's cost is still the same 3 statements.
+- Postgres accepts the replayed statement, since `with no data` doesn't run it.
+  A `REFRESH` of it fails where a column is of a NOT NULL domain, with
+  `domain d does not allow null values`. The replay goes only to `ddl.ts`, which
+  runs nothing.
 - Its unique indexes are still keys, since Postgres holds the rows to them.
   `select * from product_sales where product_id = $1` stays `zero-or-one`.
 - A JSON column read from a materialized view gets no shape, from its query or
