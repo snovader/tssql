@@ -5,6 +5,12 @@ postgres.js 4.3.0, `@electric-sql/pglite-socket` 0.3.3 and Node 26.13.1, on an
 Apple M2 Pro. The branch was `claude/described-none-cardinality`, at `c86adf9`.
 Every number comes from a scratch prototype that is not part of the repository.
 
+Review found two cases where the replay gives a wrong answer: an index that is
+not valid, and a materialized view whose rows predate its query's present
+meaning. Both were checked on 2026-12-16, with PGlite 0.6.3 and Node 26.15.0,
+with scratch scripts that are not part of the repository either. Section 2 says
+what the loader does about them.
+
 ## The question
 
 A project on `DATABASE_URL` is typed by `DescribedTyper`. Postgres' describe
@@ -28,6 +34,11 @@ a second loader.
   replayed catalog as from the schema files. The DDL scenarios, a set of tricky
   catalog cases and a synthetic schema with 249 relations agree too. No
   difference was a wrong answer.
+- The replay writes the catalog as it is now. Schema files say how it got there,
+  in order, and two things depend on that: whether an index is valid, and what a
+  materialized view's rows were computed from. The comparison can't show either,
+  since its schema files hold the history. Section 2 says how the loader avoids
+  both, at the cost of NOT NULL on a materialized view's columns.
 - `ddl.ts` stays the one place that decides what DDL means to the typer. The
   loader only writes DDL, using Postgres' own `pg_get_*def` functions.
 - The loader reads the whole catalog in one statement, in one round trip. On a
@@ -72,9 +83,10 @@ the same path, and the query needs no `SET` and no transaction.
 | Tables, columns, defaults, identity, generated columns, collations          | `pg_class`, `pg_attribute`, `pg_attrdef` with `format_type` and `pg_get_expr`                                                                                                                                                     |
 | NOT NULL                                                                    | `attnotnull`, except where a NOT NULL constraint is `NOT VALID` (`pg_constraint.convalidated`, Postgres 18 and later)                                                                                                             |
 | Primary keys, unique and exclusion constraints, foreign keys, checks        | `pg_constraint` with `pg_get_constraintdef`                                                                                                                                                                                       |
-| Unique indexes that are no constraint, partial and expression ones included | `pg_index` with `pg_get_indexdef`. `ddl.ts` keeps ignoring the partial and expression ones                                                                                                                                        |
+| Unique indexes that are no constraint, partial and expression ones included | `pg_index` with `pg_get_indexdef`, where `indisvalid`. `ddl.ts` keeps ignoring the partial and expression ones                                                                                                                    |
 | Enums, domains (NOT NULL, default, checks), composite types, ranges         | `pg_type`, `pg_enum` by `enumsortorder`, `pg_range`                                                                                                                                                                               |
-| Views and materialized views                                                | `pg_get_viewdef`, replayed as `create view`. `ddl.ts` infers the columns from the query again, as from a schema file                                                                                                              |
+| Views                                                                       | `pg_get_viewdef`, replayed as `create view`. `ddl.ts` infers the columns from the query again, as from a schema file                                                                                                              |
+| Materialized views                                                          | Their columns' names and types from `pg_attribute`, replayed as a query of typed NULLs, `with no data`. Not their query: see section 2                                                                                            |
 | Functions, window functions                                                 | `pg_get_functiondef`. `ddl.ts` reads only the signature                                                                                                                                                                           |
 | Aggregates                                                                  | `pg_aggregate`, written as `create aggregate`. Ordered-set ones give up, as in schema files                                                                                                                                       |
 | Operators and casts                                                         | `pg_operator` and `pg_cast`, written as `create operator` and `create cast`                                                                                                                                                       |
@@ -111,6 +123,63 @@ aggregate still returns one row.
 | Ordered-set aggregates, and aggregates whose final function isn't followed                                                                                       | The static typer gives up on a call of the name, as in schema files                                                                                                   |
 | Temporary tables                                                                                                                                                 | Another session's are invisible to the mapper's connection, which is right. A DDL scenario that creates one is the only difference that remains                       |
 | A schema changed while the project is open                                                                                                                       | Not seen, as now. See the identity below                                                                                                                              |
+| An index that isn't valid: a `CREATE INDEX CONCURRENTLY` that failed, or a partitioned index made `ON ONLY`                                                      | Left out, by `pg_index.indisvalid`. `pg_get_indexdef` writes it as if it were valid                                                                                   |
+| A materialized view's rows                                                                                                                                       | Computed at its last refresh, against the catalog of then. Every column is taken to be nullable                                                                       |
+
+The replay writes the catalog as it is now, and two things depend on how it got
+there.
+
+An index that failed to build is still in the catalog, and `pg_get_indexdef`
+doesn't say so. On PGlite, `create unique index concurrently t_c on t (c)`
+failed over two rows with `c = 1`. It left `t_c` with `indisvalid` false, and
+`pg_get_indexdef` wrote `CREATE UNIQUE INDEX t_c ON public.t USING btree (c)`.
+Replayed, that made `select * from t where c = 1` `zero-or-one`, and the query
+returned two rows. A third such row could be inserted too, as the index wasn't
+ready either. So the loader takes only an index with `indisvalid`. A
+constraint's index needs no check: Postgres refused
+`add constraint ... unique using index t_c` with `index "t_c" is not valid`. A
+partitioned index made `ON ONLY` isn't valid until every partition has one.
+`ddl.ts` takes no key from it now, and the same check leaves it out.
+
+A materialized view's rows are what its query returned at its last `REFRESH`.
+`pg_get_viewdef` gives the query, which the replay infers against the catalog of
+now. On PGlite, `select` from the materialized view was typed NOT NULL, and
+returned NULL, in two cases:
+
+- Its column `x` was NULL at the refresh. Then the table was updated, and
+  `alter table ... alter x set not null` added NOT NULL.
+- It read a view, `select null::int as a`, which was then replaced by
+  `select 1::int as a`.
+
+`CheckedTyper` with `confirm: 'all'` kept the NOT NULL in both, since a describe
+says nothing of NULL. Schema files, applied in order, typed both nullable:
+`ddl.ts` types a materialized view when it is created, and doesn't follow
+`REFRESH`.
+
+Postgres doesn't record when a materialized view was last refreshed, so the
+loader can't tell whether its rows match its query. It writes the columns as
+`pg_attribute` has them, and nothing of the query:
+
+```sql
+create materialized view public.mv as
+    select cast(null as integer) as x
+    with no data;
+```
+
+What this keeps and what it loses:
+
+- The columns' names and types are the materialized view's own, so they're those
+  of its rows.
+- Every column is nullable. In the corpus, 3 of the 416 statements over the shop
+  schema read its materialized view, `product_sales`. Each loses NOT NULL on the
+  columns it reads from it, and keeps its cardinality.
+- Its unique indexes are still keys, since Postgres holds the rows to them.
+  `select * from product_sales where product_id = $1` stays `zero-or-one`.
+- A JSON column read from a materialized view gets no shape, from its query or
+  from its columns, as one read from a table doesn't.
+
+Reading the rows for NULLs instead would scan every materialized view at open.
+The rows change at each refresh, which the project's identity doesn't see.
 
 Things that schema files can't follow, the database can. These are differences
 from the schema files, but Postgres confirms every one, by `compare` in
@@ -179,6 +248,13 @@ above:
 The comparison is the test to keep: `test/oracle.ts` already opens PGlite with
 each suite, so dumping and replaying there costs about 10 ms a suite.
 
+It found neither case of section 2, and the numbers above predate their fixes.
+Replaying materialized views from their columns changes 3 statements of the
+corpus, which lose NOT NULL. A DDL scenario that adds NOT NULL after a
+materialized view would let the comparison cover that case. A failed
+`CREATE INDEX CONCURRENTLY` can't be in a schema file that Postgres takes, so
+the loader needs a test of its own for it.
+
 The corpus has few of some objects. Its suites' schema files have 16 views, 17
 triggers and rules, 14 functions, aggregates, operators and casts, and 2 unique
 indexes. The scratch scenarios add more of each.
@@ -222,7 +298,9 @@ In `@tssql/typer`:
   should not import a module named for PGlite.
 - The corpus comparison above, in `test/oracle.ts` and `test/ddl.ts`: every
   suite and scenario typed from the replayed catalog must agree with the schema
-  files, but where `known.ts` lists the gains with their reasons.
+  files, but where `known.ts` lists the gains and the materialized views' lost
+  NOT NULL, with their reasons. A scenario adds NOT NULL after a materialized
+  view, and a test of the loader has an invalid unique index.
 - The README says what is followed on a database, and the gaps above.
 
 In the mapper, for a project on `DATABASE_URL`:
@@ -260,5 +338,8 @@ catalog query.
 - Postgres 14 to 18. Their deparse output and catalogs were not checked. The
   loader's catalog columns all exist from 14.
 - A schema of a real application beyond the corpus and the synthetic one.
+- The prototype with the fixes of section 2. The 3 statements were counted with
+  the schema files, each materialized view's statement replaced by the one that
+  the loader would write from PGlite's `pg_attribute`.
 - What libpg-query's grammar does with deparse output of a Postgres newer than
   PGlite's.
