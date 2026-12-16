@@ -25,3 +25,14 @@ create table moments (
   c circle not null,
   p path not null
 );
+-- A NOT NULL domain promises nothing of a column of its type: see CREATE DOMAIN's notes.
+create domain counted as int not null;
+create table tallies (
+  n counted,
+  m counted not null
+);
+create table tally_sources (n counted);
+create view tally_view as
+  select s.n from (values (1)) v (k) left join tally_sources s on true;
+create materialized view tally_snapshot as
+  select s.n from (values (1)) v (k) left join tally_sources s on true;

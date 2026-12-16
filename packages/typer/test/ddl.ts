@@ -39,11 +39,12 @@ export interface ScenarioRun {
 
 // Generated columns are left out of the NOT NULL comparison: Postgres records none for them, and
 // the static typer derives theirs from the expression.
+// A column's truth is its own NOT NULL: a NOT NULL domain lets a NULL of its type in unchecked.
 const relations = `
     select n.nspname, c.relname, c.relkind::text,
         coalesce(
-            (select json_agg(json_build_array(a.attname, a.attnotnull or coalesce(t.typnotnull, false)) order by a.attnum)
-            from pg_attribute a join pg_type t on t.oid = a.atttypid
+            (select json_agg(json_build_array(a.attname, a.attnotnull) order by a.attnum)
+            from pg_attribute a
             where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''),
             '[]'
         )::text
