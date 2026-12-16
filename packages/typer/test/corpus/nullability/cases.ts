@@ -125,5 +125,11 @@ export const cases: Case[] = [
     q('delete from derived where id = 2 returning (new).k', ['k']),
     // An alias's column names rename the table's columns: `id` is label, `name` is id
     q("select id || '' as v from items as x(name, id)", ['v']),
-    q('select name + 1 as v from items as x(name, id)', [])
+    q('select name + 1 as v from items as x(name, id)', []),
+    // A column of a NOT NULL domain, NULL in a table through an empty scalar sub-SELECT, and in a
+    // view or a materialized view through an outer join's null side. Only the column's own NOT
+    // NULL holds.
+    q('select n, m from tallies', ['n']),
+    q('select n from tally_view', ['n']),
+    q('select n from tally_snapshot', ['n'])
 ];

@@ -90,17 +90,43 @@ describe('the static catalog', () => {
         );
     });
 
-    it('makes a NOT NULL domain non-null, and a generated column of non-null inputs', async () => {
+    it('keeps a column of a NOT NULL domain nullable, but not a parameter written to it', async () => {
+        // Postgres' rule, checked on PGlite 0.6.3: a NULL of the domain's type gets into the
+        // column unchecked, but a NULL parameter is refused as it is converted to the domain.
+        const schema = `
+            create domain cents as int8 not null;
+            create domain later as int;
+            create domain loose as int not null;
+            create table t (price cents, own cents not null, a later, b loose);
+            alter domain later set not null;
+            alter domain loose drop not null;`;
+        expect(await typesOf(schema, 'select price, own, a, b from t')).toEqual({
+            price: 'int8?',
+            own: 'int8',
+            a: 'int4?',
+            b: 'int4?'
+        });
+        const insert = typed(
+            (await schemaOf(schema)).type(
+                'insert into t (price, own, a, b) values ($1, $2, $3, $4)'
+            )
+        );
+        expect(insert.params.map(p => p.nullable)).toEqual([false, false, false, true]);
+    });
+
+    it('makes a generated column of non-null inputs non-null', async () => {
         const schema = `
             create domain cents as int8 not null;
             create table t (
-                price cents, qty int not null,
+                price int8 not null, qty int not null, loose cents,
                 total int8 generated always as (price * qty) stored,
-                maybe int8 generated always as (price * nullif(qty, 0)) stored);`;
-        expect(await typesOf(schema, 'select price, total, maybe from t')).toEqual({
+                maybe int8 generated always as (price * nullif(qty, 0)) stored,
+                scaled int8 generated always as (loose * qty) stored);`;
+        expect(await typesOf(schema, 'select price, total, maybe, scaled from t')).toEqual({
             price: 'int8',
             total: 'int8',
-            maybe: 'int8?'
+            maybe: 'int8?',
+            scaled: 'int8?'
         });
     });
 

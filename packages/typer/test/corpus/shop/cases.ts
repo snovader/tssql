@@ -11,9 +11,10 @@ export const cases: Case[] = [
     ),
     q('select * from order_lines'),
     q('select * from audit.events', ['actor']),
+    // price is of a NOT NULL domain, which doesn't keep a NULL out of the column
     q(
         "select p.price, p.price + 1 as next, p.tags[1] as first_tag, p.attrs ->> 'color' as color, p.attrs -> 'size' as size from products p",
-        ['first_tag', 'color', 'size']
+        ['price', 'next', 'first_tag', 'color', 'size']
     ),
     // Joins: USING, NATURAL, FULL, chains.
     q(
@@ -194,7 +195,7 @@ export const cases: Case[] = [
     // Views.
     q('select * from order_summaries', ['total_cents', 'shipped_at']),
     q('select * from big_orders'),
-    q('select * from all_products', ['attrs']),
+    q('select * from all_products', ['price', 'attrs']),
     q('select * from customer_handles'),
     q('select * from product_sales where product_id = $1'),
     q('select * from activity', ['who']),

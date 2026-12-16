@@ -20,8 +20,11 @@ function j(
 /** A float or numeric: NaN and the infinities are strings in JSON. */
 const num = 'number | "NaN" | "Infinity" | "-Infinity"';
 
-/** A members row, as to_json writes it: its own column names, with their nullability. */
-const member = `{ id: number; team_id: number | null; name: string; nickname: string | null; rate: ${num} | null; ratio: ${num}; joined: string; birthday: string | null; avatar: string | null; priority: "low" | "high"; level: unknown; spot: { x: number | null; y: number | null } | null; tags: unknown[]; grid: unknown[] | null; rank: ${num} }`;
+/**
+ * A members row, as to_json writes it: its own column names, with their nullability. `rank` is of
+ * a NOT NULL domain, which doesn't keep a NULL out of the column.
+ */
+const member = `{ id: number; team_id: number | null; name: string; nickname: string | null; rate: ${num} | null; ratio: ${num}; joined: string; birthday: string | null; avatar: string | null; priority: "low" | "high"; level: unknown; spot: { x: number | null; y: number | null } | null; tags: unknown[]; grid: unknown[] | null; rank: ${num} | null }`;
 
 const team =
     '{ id: number; name: string; DisplayName: string | null; founded: string | null; settings: unknown; notes: unknown }';
@@ -38,7 +41,7 @@ export const cases: Case[] = [
     j(
         "select jsonb_build_object('level', m.level, 'spot', m.spot, 'tags', m.tags, 'grid', m.grid, 'rank', m.rank) as doc from members m",
         {
-            doc: `{ level: unknown; spot: { x: number | null; y: number | null } | null; tags: unknown[]; grid: unknown[] | null; rank: ${num} }`
+            doc: `{ level: unknown; spot: { x: number | null; y: number | null } | null; tags: unknown[]; grid: unknown[] | null; rank: ${num} | null }`
         },
         undefined,
         'an enum with a cast to json of its own is what the cast makes of it; an array may have any dimensions'

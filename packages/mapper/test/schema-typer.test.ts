@@ -80,9 +80,8 @@ const narrowed: Record<string, string[]> = {
     // A CTE and a set operation, which nullability.ts doesn't follow
     'with x as (select id from users) select id from x': ['id'],
     'select id from users union select id from posts': ['id'],
-    // A column whose domain is NOT NULL
-    'select * from things': ['score'],
-    'select * from things where id = $1': ['score'],
+    // A parameter of a NOT NULL domain, which Postgres refuses a NULL for. A column of one can
+    // hold NULL, so both typers call it nullable.
     'update things set big = $1, ratio = $2, cost = $3, at = $4, clock = $5, span = $6, during = $7, slots = $8, doc = $9, raw = $10, spot = $11, addr = $12, home = $13, homes = $14, score = $15, scores = $16, bigs = $17, stamps = $18, docs = $19, code = $20, bits = $21 where id = $22':
         ['$15'],
     // A view's columns: Postgres keeps no NOT NULL for them, the static typer types its query
@@ -158,7 +157,7 @@ describe('the schema-file typer against the PGlite typer', () => {
             mood: '"happy" | "sad" | null',
             moods: '("happy" | "sad")[]',
             email: 'string | null',
-            score: 'number',
+            score: 'number | null',
             scores: 'number[] | null',
             during: 'string | null',
             slots: 'string | null',

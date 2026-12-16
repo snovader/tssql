@@ -11,7 +11,7 @@ typer refuses or gives up on.
 
 `yarn test` runs the static typer against PGlite (Postgres 19) over a corpus:
 
-- **Statements** (`test/corpus`, 1,856 statements in 17 suites). Column names,
+- **Statements** (`test/corpus`, 1,859 statements in 17 suites). Column names,
   column types, parameter types and errors (message, position, and whether it is
   a syntax error) must agree with Postgres. Six suites, `review`,
   `review-extra`, `triggers`, `nullability`, `json` and `keys`, come with seed
@@ -39,7 +39,7 @@ and the counts.
 
 |               | checked                 | agree       | false error | missed error | wrong type | gave up | message differs | unsound when run |
 | ------------- | ----------------------- | ----------- | ----------- | ------------ | ---------- | ------- | --------------- | ---------------- |
-| Statements    | 1,856                   | 1,790       | 1           | 30           | 0          | 26      | 9               | 0 of 630 run     |
+| Statements    | 1,859                   | 1,793       | 1           | 30           | 0          | 26      | 9               | 0 of 633 run     |
 | DDL scenarios | 165 scripts, 716 checks | 143 scripts | 1           | 8            | 0          | 22      | 2               | 0                |
 
 ## What is guaranteed, and what is not
@@ -88,6 +88,16 @@ Nor does a key that `CREATE UNIQUE INDEX ON ONLY` or `ALTER TABLE ONLY` adds to
 a table that has partitions. Its index is invalid until an index of each
 partition is attached to it, which the typer doesn't follow, and it checks no
 row until then. The partitions get no key from it.
+
+A NOT NULL domain doesn't make a column NOT NULL. Postgres checks the domain's
+NOT NULL only where it converts a value to the domain. A NULL that is of the
+domain's type already gets in unchecked, as CREATE DOMAIN's notes say.
+
+- A column of a table, a view or a materialized view whose type is the domain is
+  nullable, unless the column is NOT NULL itself. A NULL from an empty scalar
+  sub-SELECT, or from an outer join's null side, is of the column's type.
+- A parameter that a write assigns to such a column is NOT NULL. Postgres
+  refuses a NULL for it as it converts the parameter's value.
 
 What it does not promise is to find every error. A statement it types may still
 be one Postgres refuses, and an error it reports may be worded differently. The

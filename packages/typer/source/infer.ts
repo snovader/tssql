@@ -7,11 +7,12 @@
 // functions, and INSERT/UPDATE/DELETE with RETURNING. Function and operator calls are resolved
 // against pg_proc and pg_operator with Postgres' own overload rules (resolve.ts).
 //
-// Nullability: a column is nullable unless NOT NULL (or of a NOT NULL domain), and nullable again
-// on the null side of an outer join unless a strict test in WHERE or an inner join's ON rules
-// those rows out. Expressions follow function strictness: a strict function or operator is NULL
-// only for a NULL input, except for a short list that also return NULL for some inputs (`->`,
-// array subscripts, regexp_match, ...), which strictness.ts shares with nullability.ts.
+// Nullability: a column is nullable unless NOT NULL itself, whatever its domain says, and
+// nullable again on the null side of an outer join unless a strict test in WHERE or an inner
+// join's ON rules those rows out. Expressions follow function strictness: a strict function or
+// operator is NULL only for a NULL input, except for a short list that also return NULL for some
+// inputs (`->`, array subscripts, regexp_match, ...), which strictness.ts shares with
+// nullability.ts.
 // Aggregates other than count are NULL over an empty input, which a query without GROUP BY can
 // have.
 //
@@ -1406,11 +1407,16 @@ export class Inferrer {
         return rename(cols, names);
     }
 
+    /**
+     * A relation's column, NULL unless it is NOT NULL itself. A NOT NULL domain promises nothing
+     * of a column's values, as CREATE DOMAIN's notes say: a NULL of the domain's type gets in
+     * without a check, from an outer join's null side or an empty scalar sub-SELECT.
+     */
     #columnOf(c: Column): Col {
         return {
             name: c.name,
             type: c.type,
-            nullable: !(c.notNull || this.#domainNotNull(c.type))
+            nullable: !c.notNull
         };
     }
 
@@ -3757,6 +3763,8 @@ export class Inferrer {
                           `column "${c.name}" can only be updated to DEFAULT`
                       );
             }
+            // A parameter takes the column's type, and Postgres refuses a NULL for a NOT NULL
+            // domain as it converts the parameter's value, whatever the column's values hold.
             const p = e.param == null ? undefined : this.#params[e.param - 1];
             if (p != null && !(c.notNull || this.#domainNotNull(c.type))) {
                 p.nullable = true;
