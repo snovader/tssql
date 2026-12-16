@@ -2,7 +2,7 @@
 // them is, and the variants that they render to
 import { describe, expect, it } from 'hypotes';
 import { scan, type Scan, type Slot, type Template } from '../source/scan.ts';
-import { choicesOf, render, variants, type Variant } from '../source/variants.ts';
+import { choicesOf, paths, render, type Variant } from '../source/variants.ts';
 import { independentChoices, nestedChoices } from './helpers.ts';
 
 const src = (body: string): string => `import { sql } from "tssql";\n${body}`;
@@ -28,11 +28,11 @@ function lastRoot(source: string): Template {
 }
 
 function variantsOf(root: Template, source: string, limit = 64): Variant[] {
-    const found = variants(root, source, limit);
+    const found = paths(root, limit);
     if (!found) {
         throw new Error(`more than ${limit} variants`);
     }
-    return found;
+    return found.map(path => render(root, source, path));
 }
 
 /** The variants' texts, whitespace collapsed */
@@ -184,7 +184,7 @@ it('renders every combination of choices, with a map back to the file', () => {
 });
 
 /**
- * The mapper's earlier enumeration, as the oracle of the order of `variants`: every combination
+ * The mapper's earlier enumeration, as the oracle of the order of `paths`: every combination
  * of every choice, the first of `choicesOf` the lowest bit, and each path where it first comes up
  */
 function everyCombination(root: Template, source: string): Variant[] {
@@ -224,15 +224,15 @@ describe('variants', () => {
     it('counts the combinations of choices that are all met', () => {
         expect(textsOf(src(independentChoices(6)))).toHaveLength(64);
         const seven = src(independentChoices(7));
-        expect(variants(lastRoot(seven), seven, 64)).toBeUndefined();
+        expect(paths(lastRoot(seven), 64)).toBeUndefined();
         expect(textsOf(seven, 128)).toHaveLength(128);
     });
 
     it('stops at the path after the limit', () => {
         const source = src(nestedChoices(6));
         expect(textsOf(source, 7)).toHaveLength(7);
-        expect(variants(lastRoot(source), source, 6)).toBeUndefined();
-        expect(variants(lastRoot(source), source, 1)).toBeUndefined();
+        expect(paths(lastRoot(source), 6)).toBeUndefined();
+        expect(paths(lastRoot(source), 1)).toBeUndefined();
         expect(textsOf(src('sql`select 1`;'), 1)).toEqual(['select 1']);
     });
 
@@ -249,6 +249,24 @@ describe('variants', () => {
             'select a, b',
             'select b, b'
         ]);
+    });
+
+    it('counts through a fragment used many times as through one use', () => {
+        // f24 uses f0, and its choice, 2 ** 24 times. A count that went through each use took 4 s
+        // for the first statement's 4 paths, on Node 26.15, and would take minutes for the
+        // second's. Rendering a variant still goes through every use.
+        const fragments = ['const f0 = sql.fragment`${c ? sql`a` : sql`b`}`;'];
+        for (let i = 1; i <= 24; i++) {
+            fragments.push(`const f${i} = sql.fragment\`\${f${i - 1}} \${f${i - 1}}\`;`);
+        }
+        const statement = (choices: string): string =>
+            src(`${fragments.join('\n')}\nsql\`select \${f24} ${choices}\`;`);
+
+        const one = statement('${d ? sql`d1` : sql`d2`}');
+        expect(paths(lastRoot(one), 64)).toHaveLength(4);
+        const many = statement(independentChoices(6).slice('sql`select 1 where true '.length, -2));
+        expect(paths(lastRoot(many), 64)).toBeUndefined();
+        expect(paths(lastRoot(many), 128)).toHaveLength(128);
     });
 
     it('keeps two paths whose SQL is the same, each mapped to its own arm', () => {

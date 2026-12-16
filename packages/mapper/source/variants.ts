@@ -8,8 +8,10 @@
 //
 // The paths are found by walking the statement, which branches only at a choice that the path meets
 // for the first time, and stops at the path after `limit`. So a statement with too many paths is
-// refused after `limit + 1` walks, which render no text, before any variant is rendered or typed.
-// The same walk renders each variant.
+// refused after `limit + 1` walks, before any variant is rendered or typed. Those walks render no
+// text, and go through a fragment that the statement uses many times once: its choices take the
+// same arms at each use, so it meets nothing new again. The same walk renders each variant, as
+// `transform` types it, through every use of each fragment.
 import type { ChoiceSlot, Template, ValueSlot } from './scan.ts';
 
 /** A run of the statement's text and where it came from in the file. */
@@ -34,6 +36,8 @@ export interface Variant {
 
 /** What a walk does at each piece of a statement that its path goes through */
 interface Visit {
+    /** Whether to go through a template, which a walk that only meets choices needs to once */
+    enter(t: Template): boolean;
     quasi(range: { start: number; end: number }): void;
     value(slot: ValueSlot): void;
     /** The arm that the path takes at a choice */
@@ -42,6 +46,9 @@ interface Visit {
 
 /** Goes through a template along one path, in the order of its text */
 function walk(t: Template, visit: Visit): void {
+    if (!visit.enter(t)) {
+        return;
+    }
     t.quasis.forEach((q, i) => {
         visit.quasi(q);
         const slot = t.slots.at(i);
@@ -63,7 +70,13 @@ const nothing = (): void => {};
  */
 function follow(root: Template, prefix: Path): Path {
     const path: Path = new Map(prefix);
+    const entered = new Set<Template>();
     walk(root, {
+        enter(t) {
+            const first = !entered.has(t);
+            entered.add(t);
+            return first;
+        },
         quasi: nothing,
         value: nothing,
         arm(choice) {
@@ -162,18 +175,6 @@ function byFirstCombination(root: Template, found: Path[]): Path[] {
     return found.sort((a, b) => Number(of(a) - of(b)));
 }
 
-/**
- * Each path through a statement's choices, rendered, or `undefined` where it has more than
- * `limit`, which renders none
- */
-export function variants(
-    root: Template,
-    source: string,
-    limit: number
-): Variant[] | undefined {
-    return paths(root, limit)?.map(path => render(root, source, path));
-}
-
 /** The variant along a path, which takes the first arm of each choice that the path doesn't name */
 export function render(root: Template, source: string, path: Path): Variant {
     let text = '';
@@ -194,6 +195,7 @@ export function render(root: Template, source: string, path: Path): Variant {
     };
 
     walk(root, {
+        enter: () => true,
         quasi(q) {
             unescapeTemplate(source.slice(q.start, q.end), q.start, push);
         },
