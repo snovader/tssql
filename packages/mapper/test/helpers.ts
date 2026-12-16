@@ -152,6 +152,28 @@ export function at(project: string, file: string, needle: string): string {
     return `${file}(${before.split('\n').length},${before.length - before.lastIndexOf('\n')})`;
 }
 
+/**
+ * A select of `n` choices, each in the first arm of the one before, whose second arms end in
+ * the literals `0` to `n - 1`, and whose last choice's first arm is `n`: `n + 1` paths, of
+ * `2 ** n` combinations
+ */
+export function nestedChoices(n: number): string {
+    const level = (i: number): string =>
+        i === n
+            ? `${n}`
+            : '${c' + i + ' ? sql`' + level(i + 1) + '` : sql`' + i + '`}';
+    return 'sql`select ' + level(0) + '`;';
+}
+
+/** A select of `n` choices one after the other, none inside another: `2 ** n` paths */
+export function independentChoices(n: number): string {
+    const choices = Array.from(
+        { length: n },
+        (_, i) => '${f' + i + ' ? sql`and a' + i + '` : sql``}'
+    );
+    return 'sql`select 1 where true ' + choices.join(' ') + '`;';
+}
+
 /** A typer that answers from a function of the statement's text, whitespace collapsed */
 export function fakeTyper(
     answer: (text: string) => StatementResult

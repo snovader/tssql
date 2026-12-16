@@ -102,7 +102,7 @@ export interface TransformResult {
 export const Code = {
     /** The database refused the statement */
     Database: 1001,
-    /** The statement has more combinations of optional fragments than `maxVariants` */
+    /** The statement has more variants than `maxVariants`: more paths through its choices */
     TooManyVariants: 1002,
     /** No schema and no database to type statements against */
     NoDatabase: 1003,

@@ -1,0 +1,11 @@
+// A value that several variants of a statement use takes a type that each of them accepts
+import { sql } from 'tssql';
+
+// An int on two of the three variants, and a text on the third: no value is both
+export const castEither = (x: string, a: boolean, b: boolean) =>
+    // @ts-expect-error -- a string is no int
+    sql`select ${x}::${a ? sql`${b ? sql`text` : sql`int`}` : sql`int`} as v`;
+
+// An int on every variant
+export const castInt = (x: number, a: boolean) =>
+    sql`select ${x}::${a ? sql`int` : sql`int4`} as v`;

@@ -1,8 +1,9 @@
 // What `scan` finds in a .tssql file: the sql`` templates, what each `${}` in
 // them is, and the variants that they render to
-import { expect, it } from 'hypotes';
-import { scan, type Scan, type Slot } from '../source/scan.ts';
-import { render, variants } from '../source/variants.ts';
+import { describe, expect, it } from 'hypotes';
+import { scan, type Scan, type Slot, type Template } from '../source/scan.ts';
+import { choicesOf, paths, render, type Variant } from '../source/variants.ts';
+import { independentChoices, nestedChoices } from './helpers.ts';
 
 const src = (body: string): string => `import { sql } from "tssql";\n${body}`;
 
@@ -16,6 +17,33 @@ function scanned(source: string, modules = ['tssql']): Scan {
 
 const kinds = (source: string, root = 0): Array<Slot['kind']> =>
     scanned(source).roots[root]?.slots.map(s => s.kind) ?? [];
+
+/** The last statement of a source, which the examples write after their fragments */
+function lastRoot(source: string): Template {
+    const root = scanned(source).roots.at(-1);
+    if (!root) {
+        throw new Error('no statement');
+    }
+    return root;
+}
+
+function variantsOf(root: Template, source: string, limit = 64): Variant[] {
+    const found = paths(root, limit);
+    if (!found) {
+        throw new Error(`more than ${limit} variants`);
+    }
+    return found.map(path => render(root, source, path));
+}
+
+/** The variants' texts, whitespace collapsed */
+const textsOf = (source: string, limit = 64): string[] =>
+    variantsOf(lastRoot(source), source, limit).map(v => v.text.replaceAll(/\s+/g, ' ').trim());
+
+/** "a=0 b=1" for a variant that meets the choices `a`, then `b`, and takes the first arm of `a` */
+const picksOf = (variant: Variant, source: string): string =>
+    [...variant.picks]
+        .map(([c, arm]) => `${source.slice(c.test.start, c.test.end)}=${arm}`)
+        .join(' ');
 
 it('finds nothing without an import of the tag', () => {
     expect(scanned('const q = sql`select 1`;').roots).toEqual([]);
@@ -125,7 +153,7 @@ it("doesn't take a query inline in a fragment for a statement", () => {
     if (!root) {
         throw new Error('no statement');
     }
-    expect([...variants(root, source)].map(v => v.text)).toEqual([
+    expect(variantsOf(root, source).map(v => v.text)).toEqual([
         'select id from users where exists (select 1 from posts p where p.author_id = users.id)'
     ]);
 });
@@ -142,7 +170,7 @@ it('renders every combination of choices, with a map back to the file', () => {
     if (!root) {
         throw new Error('no statement');
     }
-    const all = [...variants(root, source)];
+    const all = variantsOf(root, source);
     expect(all.map(v => v.text)).toEqual([
         'select * from t where a = $1 and b = $2 order by `id`',
         'select * from t where a = $1  order by `id`'
@@ -153,4 +181,149 @@ it('renders every combination of choices, with a map back to the file', () => {
     const orig = (segment?.orig ?? 0) + (index - (segment?.at ?? 0));
     expect(source.slice(orig, orig + 3)).toBe('b =');
     expect(v.values.map(s => source.slice(s.node.start, s.node.end)).join()).toBe('x,y');
+});
+
+/**
+ * The mapper's earlier enumeration, as the oracle of the order of `paths`: every combination
+ * of every choice, the first of `choicesOf` the lowest bit, and each path where it first comes up
+ */
+function everyCombination(root: Template, source: string): Variant[] {
+    const choices = choicesOf(root);
+    const seen = new Set<string>();
+    const out: Variant[] = [];
+    for (let n = 0; n < 2 ** choices.length; n++) {
+        const variant = render(
+            root,
+            source,
+            new Map(choices.map((c, i) => [c, ((n >> i) & 1) as 0 | 1]))
+        );
+        const path = picksOf(variant, source);
+        if (!seen.has(path)) {
+            seen.add(path);
+            out.push(variant);
+        }
+    }
+    return out;
+}
+
+describe('variants', () => {
+    it('meets only the choices in the arms that a path takes', () => {
+        expect(textsOf(src(nestedChoices(6)))).toEqual([
+            'select 6',
+            'select 0',
+            'select 1',
+            'select 2',
+            'select 3',
+            'select 4',
+            'select 5'
+        ]);
+        // 128 combinations, but 8 paths
+        expect(textsOf(src(nestedChoices(7)))).toHaveLength(8);
+    });
+
+    it('counts the combinations of choices that are all met', () => {
+        expect(textsOf(src(independentChoices(6)))).toHaveLength(64);
+        const seven = src(independentChoices(7));
+        expect(paths(lastRoot(seven), 64)).toBeUndefined();
+        expect(textsOf(seven, 128)).toHaveLength(128);
+    });
+
+    it('stops at the path after the limit', () => {
+        const source = src(nestedChoices(6));
+        expect(textsOf(source, 7)).toHaveLength(7);
+        expect(paths(lastRoot(source), 6)).toBeUndefined();
+        expect(paths(lastRoot(source), 1)).toBeUndefined();
+        expect(textsOf(src('sql`select 1`;'), 1)).toEqual(['select 1']);
+    });
+
+    it('takes one arm of a choice in a fragment used twice, and either arm of two choices written alike', () => {
+        const shared = src(
+            'const f = sql.fragment`${c ? sql`a` : sql`b`}`;\nsql`select ${f}, ${f}`;'
+        );
+        expect(textsOf(shared)).toEqual(['select a, a', 'select b, b']);
+
+        const alike = src('sql`select ${c ? sql`a` : sql`b`}, ${c ? sql`a` : sql`b`}`;');
+        expect(textsOf(alike)).toEqual([
+            'select a, a',
+            'select b, a',
+            'select a, b',
+            'select b, b'
+        ]);
+    });
+
+    it('counts through a fragment used many times as through one use', () => {
+        // f24 uses f0, and its choice, 2 ** 24 times. A count that went through each use took 4 s
+        // for the first statement's 4 paths, on Node 26.15, and would take minutes for the
+        // second's. Rendering a variant still goes through every use.
+        const fragments = ['const f0 = sql.fragment`${c ? sql`a` : sql`b`}`;'];
+        for (let i = 1; i <= 24; i++) {
+            fragments.push(`const f${i} = sql.fragment\`\${f${i - 1}} \${f${i - 1}}\`;`);
+        }
+        const statement = (choices: string): string =>
+            src(`${fragments.join('\n')}\nsql\`select \${f24} ${choices}\`;`);
+
+        const one = statement('${d ? sql`d1` : sql`d2`}');
+        expect(paths(lastRoot(one), 64)).toHaveLength(4);
+        const many = statement(independentChoices(6).slice('sql`select 1 where true '.length, -2));
+        expect(paths(lastRoot(many), 64)).toBeUndefined();
+        expect(paths(lastRoot(many), 128)).toHaveLength(128);
+    });
+
+    it('keeps two paths whose SQL is the same, each mapped to its own arm', () => {
+        const source = src('sql`select ${c ? sql`x` : sql`x`}`;');
+        const [first, second] = variantsOf(lastRoot(source), source);
+        expect([first?.text, second?.text]).toEqual(['select x', 'select x']);
+        const origin = (v: Variant | undefined): number => v?.segments.at(-1)?.orig ?? -1;
+        expect(origin(first)).toBe(source.indexOf('x'));
+        expect(origin(second)).toBe(source.lastIndexOf('x'));
+    });
+
+    it('names only the choices that a variant meets', () => {
+        const source = src(nestedChoices(2));
+        expect(variantsOf(lastRoot(source), source).map(v => picksOf(v, source))).toEqual([
+            'c0=0 c1=0',
+            'c0=1',
+            'c0=0 c1=1'
+        ]);
+    });
+
+    it('numbers the values of each path from $1, in the order of its text', () => {
+        const source = src(
+            'sql`select ${a} ${c ? sql`, ${b}` : sql``} ${d ? sql`, ${e}` : sql`, ${g}`}`;'
+        );
+        const written = variantsOf(lastRoot(source), source).map(v => [
+            v.text.replaceAll(/\s+/g, ' ').trim(),
+            v.values.map(s => source.slice(s.node.start, s.node.end)).join()
+        ]);
+        expect(written).toEqual([
+            ['select $1 , $2 , $3', 'a,b,e'],
+            ['select $1 , $2', 'a,e'],
+            ['select $1 , $2 , $3', 'a,b,g'],
+            ['select $1 , $2', 'a,g']
+        ]);
+    });
+
+    it('comes in the order in which the earlier enumeration first reached each path', () => {
+        const examples = [
+            nestedChoices(3),
+            independentChoices(3),
+            // Reached through either of two choices, which the earlier order put the other way
+            'const f = sql.fragment`v = ${v}`;\nsql`select 1 where ${a ? sql`p` : f} and ${b ? sql`q` : f}`;',
+            // A choice in a fragment that a choice's arm and a later choice share
+            'const g = sql.fragment`${c ? sql`c1` : sql`c2 ${d ? sql`d1` : sql`d2`}`}`;\n' +
+                'sql`select ${a ? g : sql`a2`} ${e ? sql`e1 ${g}` : sql`e2`}`;',
+            // Met first through a later slot than the one that choicesOf found it in
+            'const h = sql.fragment`${c ? sql`c1` : sql`c2`}`;\n' +
+                'sql`select ${a ? sql`a1` : h} ${h} ${b ? sql`b1 ${h}` : sql`b2`}`;'
+        ];
+        for (const body of examples) {
+            const source = src(body);
+            const root = lastRoot(source);
+            const described = (vs: Variant[]): string[] =>
+                vs.map(v => `${v.text} | ${picksOf(v, source)}`);
+            expect(described(variantsOf(root, source))).toEqual(
+                described(everyCombination(root, source))
+            );
+        }
+    });
 });

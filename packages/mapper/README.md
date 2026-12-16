@@ -199,8 +199,38 @@ only in `tsc`.
 | `databaseUrlEnv` | `"DATABASE_URL"` | The environment variable (or `.env` entry) with a connection string, when `schema` isn't set    |
 | `driver`         | `"pg"`           | The client that decodes rows: `"pg"`, `"postgres"` or `"pglite"`, which decides some types      |
 | `modules`        | `["tssql"]`      | The modules whose `sql` export is the tag                                                       |
-| `maxVariants`    | `64`             | How many combinations of optional fragments one statement may have                              |
+| `maxVariants`    | `64`             | How many variants one statement may have, as [Variants](#variants) counts them                  |
 | `sqlErrors`      | `"by-kind"`      | How a statement's errors reach TypeScript: `"by-kind"` or `"diagnostics"`, described below      |
+
+### Variants
+
+A ``${cond ? sql`…` : sql`…`}`` is a choice between two fragments, and a
+statement with choices is several statements: its variants. The mapper types
+each, and `maxVariants` caps how many there may be:
+
+- A variant takes one arm of each choice that it meets. A choice inside an arm
+  that it doesn't take makes no variants of its own. So a chain of 6 choices,
+  each in the first arm of the one before, makes 7 variants, not 64.
+- A choice in a `const` fragment that a statement uses twice takes the same arm
+  at both, as at run time. Two choices written alike are two choices, which make
+  4 variants.
+- Two arms that build the same SQL are two variants, each with its own errors.
+- 6 choices one after another make 64 variants, and 7 make 128, more than the
+  default allows.
+
+The mapper counts a statement's variants before it types any, and stops counting
+at one more than `maxVariants`. A statement with more is reported as tssql1002,
+and gets `any` for its row, as a statement with an error does.
+
+A value that several variants have takes a type that each of them accepts: the
+intersection of the types that they give it. So does a value in a fragment that
+several statements use. Where no value has every type, as where one variant
+casts the value to an `int` and another to a `text`, the type is `never`, and
+TypeScript reports the value:
+
+```text
+error TS2345: Argument of type 'string' is not assignable to parameter of type 'never'.
+```
 
 ## SQL errors and type errors
 
@@ -407,7 +437,7 @@ Once the mapper runs, its own errors have the code `tssql`:
 | Code      | Cause                                                                                                          |
 | --------- | -------------------------------------------------------------------------------------------------------------- |
 | tssql1001 | Postgres, or the static typer for it, refuses the statement, as [SQL errors](#sql-errors-and-type-errors) says |
-| tssql1002 | The statement has more combinations of optional fragments than `maxVariants`                                   |
+| tssql1002 | The statement has more [variants](#variants) than `maxVariants`                                                |
 | tssql1003 | Nothing to type the statement against: no `schema`, and no database URL                                        |
 | tssql1004 | The schema files couldn't be loaded, or the database couldn't be reached                                       |
 | tssql1005 | A bug in tssql                                                                                                 |

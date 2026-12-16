@@ -43,11 +43,11 @@ import type {
     Typer
 } from './typer.ts';
 import {
-    choicesOf,
     describePicks,
+    paths,
+    render,
     toFile,
     utf16Offset,
-    variants,
     type Variant
 } from './variants.ts';
 
@@ -178,11 +178,15 @@ export async function transform(
         return `{ [K in keyof ${name}]: ${name}[K] }`;
     };
 
+    // The types that the variants of the file's typed statements give each value, once each
+    const valueTypes = new Map<ValueSlot, string[]>();
+    const typed: TypedStatement[] = [];
     for (const root of scanned.roots) {
-        const count = 2 ** choicesOf(root).length;
-        if (count > options.maxVariants) {
+        // Counted before any is typed, and only up to one more than the limit
+        const found = paths(root, options.maxVariants);
+        if (found == null) {
             diagnostics.push({
-                messageText: `This statement has ${count} combinations of optional fragments, more than maxVariants (${options.maxVariants}) allows tssql to check.`,
+                messageText: `This statement has more than ${options.maxVariants} combinations of optional fragments, the most that maxVariants allows tssql to check.`,
                 ...tagRange(root),
                 code: Code.TooManyVariants,
                 kind: 'failure'
@@ -194,12 +198,12 @@ export async function transform(
         const rows: string[] = [];
         let cardinality: Cardinality | undefined;
         let decodedBy: Driver[] | undefined;
-        const params = new Map<ValueSlot, string>();
+        const params = new Map<ValueSlot, string[]>();
         const failures: Array<{ failure: StatementError; variant: Variant }> =
             [];
-        let total = 0;
-        for (const variant of variants(root, source)) {
-            total++;
+        for (const path of found) {
+            // Rendered as it is typed: only the variants that fail are kept
+            const variant = render(root, source, path);
             const result = await typer.statement(variant.text);
             if (!result.ok) {
                 failures.push({ failure: result, variant });
@@ -213,55 +217,66 @@ export async function transform(
             decodedBy = (decodedBy ?? drivers).filter(d =>
                 result.drivers.includes(d)
             );
-            variant.values.forEach((slot, i) => {
-                if (!params.has(slot)) {
-                    params.set(slot, result.params.at(i) ?? 'unknown');
-                }
-            });
+            variant.values.forEach((slot, i) =>
+                addType(params, slot, result.params.at(i) ?? 'unknown')
+            );
         }
         if (failures.length > 0) {
-            diagnostics.push(...placeFailures(failures, total, root, source));
+            diagnostics.push(
+                ...placeFailures(failures, found.length, root, source)
+            );
             untyped(root);
             continue;
         }
 
-        const row = rows.join(' | ');
+        for (const [slot, types] of params) {
+            for (const type of types) {
+                addType(valueTypes, slot, type);
+            }
+        }
         // A statement has at least one variant, which typed
-        const howMany = JSON.stringify(cardinality ?? 'many');
-        const typedFor = typedForArgument(decodedBy ?? drivers);
-        const assign = (t: Template, isRoot: boolean): void => {
-            // A fragment used by several statements takes its types from the first; a statement used
-            // as a subquery types itself.
-            if (assigned.has(t) || (!isRoot && roots.has(t))) {
-                return;
+        typed.push({
+            root,
+            row: rows.join(' | '),
+            rest: `${JSON.stringify(cardinality ?? 'many')}${typedForArgument(decodedBy ?? drivers)}`
+        });
+    }
+
+    // Each value is typed once every statement that has it is, since each of them may need
+    // another type of it
+    const assign = (t: Template, statement?: TypedStatement): void => {
+        // A statement used as a subquery types itself
+        if (assigned.has(t) || (!statement && roots.has(t))) {
+            return;
+        }
+        assigned.add(t);
+        const slots = t.slots.map(s =>
+            s.kind === 'value'
+                ? valueType(valueTypes.get(s))
+                : `ReturnType<typeof ${t.local}.fragment>`
+        );
+        if (!t.typed) {
+            insertions.push({
+                at: t.tagEnd,
+                text:
+                    t.tag === 'fragment'
+                        ? `<[${slots.join(', ')}]>`
+                        : statement
+                          ? `<${statement.row}, [${slots.join(', ')}], ${statement.rest}>`
+                          : `<never, [${slots.join(', ')}]>`
+            });
+        }
+        for (const s of t.slots) {
+            if (s.kind === 'fragment') {
+                assign(s.template);
             }
-            assigned.add(t);
-            const slots = t.slots.map(s =>
-                s.kind === 'value'
-                    ? (params.get(s) ?? 'unknown')
-                    : `ReturnType<typeof ${t.local}.fragment>`
-            );
-            if (!t.typed) {
-                insertions.push({
-                    at: t.tagEnd,
-                    text:
-                        t.tag === 'fragment'
-                            ? `<[${slots.join(', ')}]>`
-                            : isRoot
-                              ? `<${row}, [${slots.join(', ')}], ${howMany}${typedFor}>`
-                              : `<never, [${slots.join(', ')}]>`
-                });
+            if (s.kind === 'choice') {
+                s.arms.forEach(a => assign(a));
             }
-            for (const s of t.slots) {
-                if (s.kind === 'fragment') {
-                    assign(s.template, false);
-                }
-                if (s.kind === 'choice') {
-                    s.arms.forEach(a => assign(a, false));
-                }
-            }
-        };
-        assign(root, true);
+        }
+    };
+    for (const statement of typed) {
+        assign(statement.root, statement);
     }
 
     return report(
@@ -269,6 +284,40 @@ export async function transform(
         diagnostics,
         options.sqlErrors
     );
+}
+
+/** A statement whose variants all typed, with its type arguments but those of its values */
+interface TypedStatement {
+    root: Template;
+    row: string;
+    /** How many rows, and the drivers that decode the row so, as the arguments after the values */
+    rest: string;
+}
+
+function addType(
+    types: Map<ValueSlot, string[]>,
+    slot: ValueSlot,
+    type: string
+): void {
+    const known = types.get(slot);
+    if (!known) {
+        types.set(slot, [type]);
+    } else if (!known.includes(type)) {
+        known.push(type);
+    }
+}
+
+/**
+ * The type of a value that several variants have, or several statements, through a fragment
+ * that they share: one that each of them accepts. Where none does, as where one variant casts the
+ * value to an int and another to a text, the intersection is `never`, and TypeScript reports the
+ * value. A value that no typed variant has is a value of any type.
+ */
+function valueType(types: string[] | undefined): string {
+    if (!types) {
+        return 'unknown';
+    }
+    return types.length === 1 ? types[0] : types.map(t => `(${t})`).join(' & ');
 }
 
 /**
