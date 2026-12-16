@@ -53,6 +53,12 @@ describe('tsc', () => {
         expect(await tsc('drivers', [], noDatabase)).toEqual({ code: 0, output: '' });
     });
 
+    it('refuses a value that one variant of its statement takes as another type', async () => {
+        // queries.tssql has a `// @ts-expect-error` over a statement that casts a string value to
+        // an int in two of its variants and to a text in the third
+        expect(await tsc('variants', [], noDatabase)).toEqual({ code: 0, output: '' });
+    });
+
     it('writes the drivers and the types of SqlType into the declarations', async () => {
         const out = outDir('module');
         expect((await tsc('drivers', emit(out), noDatabase)).output).toBe('');

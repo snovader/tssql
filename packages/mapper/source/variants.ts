@@ -154,8 +154,9 @@ export function choicesOf(root: Template): ChoiceSlot[] {
  * The paths, sorted in place, in the order in which the mapper's earlier enumeration first reached
  * each. It counted through every combination of every choice, with the first of `choicesOf` for its
  * lowest bit and the second arm for 1, so a path first came up in the combination that takes the
- * first arm of each choice that the path doesn't meet. `transform` takes a value's type from the
- * first variant that has the value, so this order keeps the types that it gave before.
+ * first arm of each choice that the path doesn't meet. `transform` writes the union of the rows in
+ * the order of the variants, and names the first variant that has an error, so this order keeps
+ * what it wrote for a statement that it typed before.
  */
 function byFirstCombination(root: Template, found: Path[]): Path[] {
     const choices = choicesOf(root);

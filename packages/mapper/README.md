@@ -222,6 +222,16 @@ The mapper counts a statement's variants before it types any, and stops counting
 at one more than `maxVariants`. A statement with more is reported as tssql1002,
 and gets `any` for its row, as a statement with an error does.
 
+A value that several variants have takes a type that each of them accepts: the
+intersection of the types that they give it. So does a value in a fragment that
+several statements use. Where no value has every type, as where one variant
+casts the value to an `int` and another to a `text`, the type is `never`, and
+TypeScript reports the value:
+
+```text
+error TS2345: Argument of type 'string' is not assignable to parameter of type 'never'.
+```
+
 ## SQL errors and type errors
 
 TypeScript treats a content mapper's transform diagnostics as parse errors, and

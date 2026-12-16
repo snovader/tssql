@@ -331,9 +331,9 @@ describe('transform', () => {
         ]);
     });
 
-    it("takes a value's type from the variant that the earlier enumeration typed first", async () => {
-        // `v` is in the variants that take the second arm of either choice. Counting through every
-        // combination, as the mapper did, reached `a` falsy first; depth first, `b` falsy is first.
+    it('gives a value that several variants have a type that each of them accepts', async () => {
+        // `v` is in three variants, which give it three types, and the variant with both uses of
+        // it gives each the same type. Whichever variant comes first, `v` takes all three.
         const source = src(
             'const f = sql.fragment`v = ${v}`;\nsql`select 1 where ${a ? sql`p` : f} and ${b ? sql`q` : f}`;'
         );
@@ -351,7 +351,57 @@ describe('transform', () => {
             'select 1 where p and v = $1',
             'select 1 where v = $1 and v = $2'
         ]);
-        expect(after(result.text)).toMatch(/^const f = sql\.fragment<\[number\]>`v = \$\{v\}`;/);
+        expect(after(result.text)).toMatch(
+            /^const f = sql\.fragment<\[\(number\) & \(string\) & \(boolean\)\]>`v = \$\{v\}`;/
+        );
+    });
+
+    it('gives a value that no variant types alike a type that no value has', async () => {
+        // A text on one of three variants, an int on the others: the review's case on #44. The
+        // intersection is `never`, which TypeScript reports at the value, as the fixture
+        // `variants` checks with tsc.
+        const source = src(
+            'sql`select ${x}::${a ? sql`${b ? sql`text` : sql`int`}` : sql`int`} as v`;'
+        );
+        const typer = fakeTyper(text =>
+            ok({ v: 'number' }, [text.includes('::text') ? 'string' : 'number'])
+        );
+        const result = await run(source, typer);
+        expect(result.diagnostics).toBeUndefined();
+        expect(after(result.text)).toMatch(
+            /^sql<\{ v: number \}, \[\(string\) & \(number\), ReturnType<typeof sql\.fragment>\], "many">/
+        );
+    });
+
+    it('gives a value the one type that every variant gives it, as it is', async () => {
+        const source = src('sql`select ${x}::${a ? sql`int` : sql`int4`} as v`;');
+        const result = await run(
+            source,
+            fakeTyper(() => ok({ v: 'number' }, ['number | null']))
+        );
+        expect(after(result.text)).toMatch(
+            /^sql<\{ v: number \}, \[number \| null, ReturnType<typeof sql\.fragment>\], "many">/
+        );
+    });
+
+    it('gives a fragment that several statements use the types that each of them accepts', async () => {
+        // Typed by the first statement alone, `id` would take a string, which the second can't
+        // compare with an int. A statement with an error adds no type.
+        const source = src(
+            'const byId = sql.fragment`id = ${id}`;\n' +
+                'sql`select 1 from names where ${byId}`;\n' +
+                'sql`select 1 from numbers where ${byId}`;\n' +
+                'sql`select 1 from nowhere where ${byId}`;'
+        );
+        const typer = fakeTyper(text =>
+            text.includes('nowhere')
+                ? { ok: false, kind: 'semantic', message: 'relation "nowhere" does not exist' }
+                : ok({}, [text.includes('names') ? 'string' : 'number'])
+        );
+        const result = await run(source, typer);
+        expect(after(result.text)).toMatch(
+            /^const byId = sql\.fragment<\[\(string\) & \(number\)\]>`id = \$\{id\}`;/
+        );
     });
 
     it('reports a column name that a row object would lose', async () => {
