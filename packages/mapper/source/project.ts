@@ -12,6 +12,12 @@
 // protocol's diagnostics are all errors, and nothing is wrong with the project's types. Schema
 // files that Postgres refuses too make the project Unavailable, with the place of Postgres' error.
 //
+// A project on schema files reads them once, when it opens: their text makes its configIdentity,
+// and every typer types from that text, however long after the opening it starts. TypeScript
+// opens the project again when a watched file changes, and only then do the types change. The
+// project keeps its copy of the files' text until it is closed, the cost of PGlite starting
+// lazily on the same schema as the static typer.
+//
 // Opening a project never throws: what goes wrong makes it Unavailable, which each file reports
 // once, and an exception here would leave TypeScript with no project for the file.
 import { createHash } from 'node:crypto';
@@ -28,6 +34,7 @@ import {
     type TransformResult
 } from './protocol.ts';
 import { debug } from './rpc.ts';
+import type { SchemaText } from './schema/schema-typer.ts';
 import { transform, type Unavailable } from './transform.ts';
 import type { Typer } from './typer.ts';
 
@@ -158,7 +165,6 @@ function withoutPassword(url: string): string {
     }
 }
 
-/** The files (not folders) the patterns match, each pattern's in name order. */
 /** What a project opened on, and what its configIdentity is made of */
 interface Opened {
     source: Source | Unavailable;
@@ -173,8 +179,9 @@ const unavailable = (message: string): Unavailable => ({
 });
 
 /**
- * A project on schema files. The files are read here, for the identity. The typers that parse
- * them load with the first statement: an up-to-date check opens the project too.
+ * A project on schema files. The files are read here, for the identity and for every typer, each
+ * named by its path from the project's folder. The typers that parse them load with the first
+ * statement: an up-to-date check opens the project too.
  */
 function openSchemaFiles(
     root: string,
@@ -192,10 +199,13 @@ function openSchemaFiles(
         };
     }
 
-    const contents: string[] = [];
+    const texts: SchemaText[] = [];
     for (const file of files) {
         try {
-            contents.push(readFileSync(file, 'utf8'));
+            texts.push({
+                file: relative(root, file),
+                sql: readFileSync(file, 'utf8')
+            });
         } catch (error) {
             // Deleted or made unreadable since the glob matched it
             const message = `${relative(root, file)}: ${(error as Error).message}`;
@@ -208,17 +218,17 @@ function openSchemaFiles(
     }
 
     return {
-        source: schemaSource(files, root, options),
-        identity: [files, contents],
+        source: schemaSource(texts, options),
+        identity: [files, texts.map(t => t.sql)],
         watchedFiles: files
     };
 }
 
 /**
- * What types the statements of a project on schema files, loaded for the first statement. Once
- * the project is closed, nothing starts at all.
+ * What types the statements of a project on schema files, loaded for the first statement, from
+ * the files' text as the project read it. Once the project is closed, nothing starts at all.
  */
-function schemaSource(files: string[], root: string, options: Options): Source {
+function schemaSource(files: SchemaText[], options: Options): Source {
     let closed = false;
     const opened: Array<{ close(): Promise<void> }> = [];
     const open = async <T extends { close(): Promise<void> }>(
@@ -239,7 +249,7 @@ function schemaSource(files: string[], root: string, options: Options): Source {
         ]);
         let db: Describer;
         try {
-            db = await open(() => PgliteDescriber.open(files, { root }));
+            db = await open(() => PgliteDescriber.open(files));
         } catch (e) {
             // What each file's statements are told, once: the error names its place
             throw e instanceof SchemaError
@@ -265,7 +275,6 @@ function schemaSource(files: string[], root: string, options: Options): Source {
             return await open(() =>
                 SchemaTyper.open(
                     files,
-                    root,
                     options.driver,
                     options.typer === 'checked' ? 'all' : 'failures'
                 )
@@ -368,6 +377,7 @@ async function openDatabase(root: string, options: Options): Promise<Opened> {
     }
 }
 
+/** The files (not folders) the patterns match, each pattern's in name order. */
 function schemaFiles(
     root: string,
     patterns: string[],

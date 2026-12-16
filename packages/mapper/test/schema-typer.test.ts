@@ -19,6 +19,8 @@ import { schema, statements } from './statements.ts';
 const dir = mkdtempSync(join(tmpdir(), 'tssql-'));
 const file = join(dir, 'schema.sql');
 writeFileSync(file, schema);
+/** The schema file as a project reads it */
+const texts = [{ file: 'schema.sql', sql: schema }];
 
 const withoutNull = (type: string): string => type.replace(/ \| null$/, '');
 
@@ -109,7 +111,7 @@ async function compared(
     driver: Driver
 ): Promise<{ narrowed: Record<string, string[]>; shaped: Record<string, string[]> }> {
     const pglite = new PostgresTyper(db, driver);
-    const typer = await SchemaTyper.open([file], dir, driver);
+    const typer = await SchemaTyper.open(texts, driver);
     const differences: Record<string, string[]> = {};
     const shapes: Record<string, string[]> = {};
     for (const text of statements) {
@@ -148,7 +150,7 @@ describe('the schema-file typer against the PGlite typer', () => {
     }
 
     it('renders every kind of type', async () => {
-        const typer = await SchemaTyper.open([file], dir, 'postgres');
+        const typer = await SchemaTyper.open(texts, 'postgres');
         const result = await typer.statement(
             'select mood, moods, email, score, scores, during, slots, doc, meta, docs, home, homes, big, bigs, span, spot, raw, day from things, users'
         );
@@ -186,7 +188,7 @@ describe('the schema-file typer against the PGlite typer', () => {
 
 describe('PGlite behind the schema-file typer', () => {
     it("isn't started for statements that all type statically", async () => {
-        const typer = await SchemaTyper.open([file], dir, 'pg');
+        const typer = await SchemaTyper.open(texts, 'pg');
         const pglite = new PostgresTyper(db, 'pg');
         let typed = 0;
         for (const text of statements) {
@@ -201,7 +203,7 @@ describe('PGlite behind the schema-file typer', () => {
     });
 
     it("is started for an error, and reports it in Postgres' words, hint included", async () => {
-        const typer = await SchemaTyper.open([file], dir, 'pg');
+        const typer = await SchemaTyper.open(texts, 'pg');
         expect(await typer.statement('select nmae from users')).toEqual({
             ok: false,
             kind: 'semantic',
@@ -214,7 +216,7 @@ describe('PGlite behind the schema-file typer', () => {
     });
 
     it('types what the static typer gives up on, NULL as the PGlite typer has it', async () => {
-        const typer = await SchemaTyper.open([file], dir, 'pg');
+        const typer = await SchemaTyper.open(texts, 'pg');
         const pglite = new PostgresTyper(db, 'pg');
         const gaveUp = {
             'select json_array(select id from users) as ids': {
@@ -255,7 +257,7 @@ describe('the schema-file typer checking every statement', () => {
     const missed = 'select distinct doc from things';
 
     it('reports an error that only Postgres finds', async () => {
-        const typer = await SchemaTyper.open([file], dir, 'pg', 'all');
+        const typer = await SchemaTyper.open(texts, 'pg', 'all');
         expect(await typer.statement(missed)).toEqual({
             ok: false,
             kind: 'semantic',
@@ -264,14 +266,14 @@ describe('the schema-file typer checking every statement', () => {
             hint: 'Reported by Postgres (PGlite): the static typer typed the statement.'
         });
         await typer.close();
-        const unchecked = await SchemaTyper.open([file], dir, 'pg');
+        const unchecked = await SchemaTyper.open(texts, 'pg');
         expect((await unchecked.statement(missed)).ok).toBe(true);
         expect(unchecked.startedPostgres).toBe(false);
         await unchecked.close();
     });
 
     it("starts Postgres for the first statement, and keeps the static typer's nullability", async () => {
-        const typer = await SchemaTyper.open([file], dir, 'pg', 'all');
+        const typer = await SchemaTyper.open(texts, 'pg', 'all');
         const pglite = new PostgresTyper(db, 'pg');
         // A CTE, which the PGlite typer doesn't follow
         const text = 'with x as (select id from users) select id from x';
@@ -317,7 +319,10 @@ describe("the fixtures' .tssql files", () => {
         const pglite = await PgliteDescriber.open([basicSchema], { root: fixtures });
         const driver: Driver = 'pg';
         const postgres = new PostgresTyper(pglite, driver);
-        const typer = await SchemaTyper.open([basicSchema], fixtures, driver);
+        const typer = await SchemaTyper.open(
+            [{ file: 'schema.sql', sql: readFileSync(basicSchema, 'utf8') }],
+            driver
+        );
         const shaped: string[] = [];
         // The fixtures' statements, in the cardinality that Postgres gives them, and without the
         // JSON shapes that it doesn't give
