@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { afterAll, beforeAll, describe, expect, it } from 'hypotes';
-import { at, fixtures, linkFailingMapper, tsc, tsrsBin } from './helpers.ts';
+import { at, fixtures, linkFailingMapper, linkMapper, tsc, tsrsBin } from './helpers.ts';
 
 const noDatabase = { DATABASE_URL: undefined };
 
@@ -29,6 +29,8 @@ const emit = (out: string): string[] => [
     '--outDir',
     out
 ];
+
+beforeAll(linkMapper);
 
 afterAll(() => {
     for (const dir of outDirs) {
@@ -167,6 +169,16 @@ const syntaxError = (kind: string): string =>
 const noDatabaseError = `${at('mixed-errors/failure', 'src/queries.tssql', 'sql`')}: error tssql1003: tssql has nothing to type the statements against: set "schema" in the tssql entry of contentMappers in tsconfig.json, or TSSQL_FIXTURE_NEVER_SET in the environment or in .env.`;
 
 describe('tsrs', () => {
+    // The comparison below holds too when neither compiler loads the mapper,
+    // as each then reports TS18075 alike
+    it('passes a project whose statements all type, as tsc does, checking or not', async () => {
+        const passed = { code: 0, output: '' };
+        expect(await tsc('basic', [], noDatabase)).toEqual(passed);
+        expect(await tsc('basic', ['--noCheck'], noDatabase)).toEqual(passed);
+        expect(await tsc('basic', ['--fast'], noDatabase, tsrsBin)).toEqual(passed);
+        expect(await tsc('basic', ['--fast', '--noCheck'], noDatabase, tsrsBin)).toEqual(passed);
+    });
+
     it.each([
         'basic',
         'cardinality',
