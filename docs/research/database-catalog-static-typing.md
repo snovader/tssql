@@ -5,17 +5,14 @@ postgres.js 4.3.0, `@electric-sql/pglite-socket` 0.3.3 and Node 26.13.1, on an
 Apple M2 Pro. The branch was `claude/described-none-cardinality`, at `c86adf9`.
 Every number comes from a scratch prototype that is not part of the repository.
 
-Review found two cases where the replay gives a wrong answer: an index that is
-not valid, and a materialized view whose rows predate its query's present
-meaning. Both were checked on 2026-12-16, with PGlite 0.6.3 and Node 26.15.0,
-with scratch scripts that are not part of the repository either. Section 2 says
-what the loader does about them.
-
-Review also found that a materialized view replayed from its columns was NOT
-NULL where a column's type is a NOT NULL domain. The static typer took the
-domain's NOT NULL for the column's, from schema files too. snovader/tssql#47
-fixed that apart from this proposal. Section 2's materialized views were checked
-again on 2026-12-16, on `main` at `c1d5ed5`, with PGlite 0.6.3.
+Review found cases where the replay gives a wrong answer: an index or a key that
+isn't valid, and a materialized view whose rows predate its query's present
+meaning. It also found a bug of the static typer that the replay inherited: a
+column of a NOT NULL domain was taken to be NOT NULL, from schema files too.
+snovader/tssql#47 fixed that apart from this proposal. All were checked on
+2026-12-16, with PGlite 0.6.3 and Node 26.15.0, with scratch scripts that are
+not part of the repository either. The keys and materialized views were checked
+again on `main` at `c1d5ed5`. Section 2 says what the loader does about them.
 
 ## The question
 
@@ -45,6 +42,9 @@ a second loader.
   materialized view's rows were computed from. The comparison can't show either,
   since its schema files hold the history. Section 2 says how the loader avoids
   both, at the cost of NOT NULL on a materialized view's columns.
+- The static typer took a NOT NULL domain's NOT NULL for a column's, which
+  Postgres doesn't promise. That was wrong from schema files too, and
+  snovader/tssql#47 fixed it.
 - `ddl.ts` stays the one place that decides what DDL means to the typer. The
   loader only writes DDL, using Postgres' own `pg_get_*def` functions.
 - The loader reads the whole catalog in one statement, in one round trip. On a
@@ -88,11 +88,11 @@ the same path, and the query needs no `SET` and no transaction.
 | Schemas                                                                     | `pg_namespace`                                                                                                                                                                                                                    |
 | Tables, columns, defaults, identity, generated columns, collations          | `pg_class`, `pg_attribute`, `pg_attrdef` with `format_type` and `pg_get_expr`                                                                                                                                                     |
 | NOT NULL                                                                    | `attnotnull`, except where a NOT NULL constraint is `NOT VALID` (`pg_constraint.convalidated`, Postgres 18 and later)                                                                                                             |
-| Primary keys, unique and exclusion constraints, foreign keys, checks        | `pg_constraint` with `pg_get_constraintdef`                                                                                                                                                                                       |
+| Primary keys, unique and exclusion constraints, foreign keys, checks        | `pg_constraint` with `pg_get_constraintdef`. A primary key or unique constraint only where its index, `conindid`, has `indisvalid`                                                                                                |
 | Unique indexes that are no constraint, partial and expression ones included | `pg_index` with `pg_get_indexdef`, where `indisvalid`. `ddl.ts` keeps ignoring the partial and expression ones                                                                                                                    |
 | Enums, domains (NOT NULL, default, checks), composite types, ranges         | `pg_type`, `pg_enum` by `enumsortorder`, `pg_range`                                                                                                                                                                               |
 | Views                                                                       | `pg_get_viewdef`, replayed as `create view`. `ddl.ts` infers the columns from the query again, as from a schema file                                                                                                              |
-| Materialized views                                                          | Their columns' names and types from `pg_attribute`, replayed as a query of typed NULLs, `with no data`. Not their query: see section 2                                                                                            |
+| Materialized views                                                          | Their columns' names and types from `pg_attribute`, replayed as typed NULLs on the null side of an outer join, `with no data`. Not their query: see section 2                                                                     |
 | Functions, window functions                                                 | `pg_get_functiondef`. `ddl.ts` reads only the signature                                                                                                                                                                           |
 | Aggregates                                                                  | `pg_aggregate`, written as `create aggregate`. Ordered-set ones give up, as in schema files                                                                                                                                       |
 | Operators and casts                                                         | `pg_operator` and `pg_cast`, written as `create operator` and `create cast`                                                                                                                                                       |
@@ -129,8 +129,9 @@ aggregate still returns one row.
 | Ordered-set aggregates, and aggregates whose final function isn't followed                                                                                       | The static typer gives up on a call of the name, as in schema files                                                                                                   |
 | Temporary tables                                                                                                                                                 | Another session's are invisible to the mapper's connection, which is right. A DDL scenario that creates one is the only difference that remains                       |
 | A schema changed while the project is open                                                                                                                       | Not seen, as now. See the identity below                                                                                                                              |
-| An index that isn't valid: a `CREATE INDEX CONCURRENTLY` that failed, or a partitioned index made `ON ONLY`                                                      | Left out, by `pg_index.indisvalid`. `pg_get_indexdef` writes it as if it were valid                                                                                   |
+| An index or a key that isn't valid: a `CREATE INDEX CONCURRENTLY` that failed, or a partitioned table's index or key made with `ONLY`                            | Left out, by `pg_index.indisvalid`, through `conindid` for a key. `pg_get_indexdef` and `pg_get_constraintdef` write it as if it were valid                           |
 | A materialized view's rows                                                                                                                                       | Computed at its last refresh, against the catalog of then. Every column is taken to be nullable                                                                       |
+| A column of a NOT NULL domain                                                                                                                                    | It can hold NULL. Nullable unless the column is NOT NULL itself, from schema files too, since snovader/tssql#47                                                       |
 
 The replay writes the catalog as it is now, and two things depend on how it got
 there.
@@ -141,11 +142,26 @@ failed over two rows with `c = 1`. It left `t_c` with `indisvalid` false, and
 `pg_get_indexdef` wrote `CREATE UNIQUE INDEX t_c ON public.t USING btree (c)`.
 Replayed, that made `select * from t where c = 1` `zero-or-one`, and the query
 returned two rows. A third such row could be inserted too, as the index wasn't
-ready either. So the loader takes only an index with `indisvalid`. A
-constraint's index needs no check: Postgres refused
-`add constraint ... unique using index t_c` with `index "t_c" is not valid`. A
-partitioned index made `ON ONLY` isn't valid until every partition has one.
-`ddl.ts` takes no key from it now, and the same check leaves it out.
+ready either. So the loader takes only an index with `indisvalid`.
+
+A key's index can be invalid too. A primary key or unique constraint that
+`alter table only` adds to a partitioned table has an index that isn't valid
+until every partition has one. On PGlite, with two rows of `x = 1` in a
+partition, `alter table only p add constraint p_uk unique (x)` succeeded. The
+constraint had `convalidated` true, its index had `indisvalid` false, and
+`pg_get_constraintdef` wrote `UNIQUE (x)`. Created with its table, as the loader
+writes keys, it made `select * from p where x = 1` `zero-or-one`, and the query
+returned two rows. A primary key added so did the same. So the loader joins
+`pg_constraint.conindid` to `pg_index.indexrelid`, and takes a primary key or
+unique constraint only where that index has `indisvalid`. Left out, either key
+gave `many`. With one of the two rows deleted, and the same key added to the
+partition and attached with `alter index p_uk attach partition`, the index was
+valid, and the key held: a second row with `x = 1` was refused, and the replay
+gave `zero-or-one` rightly. Leaving an invalid key out agrees with Postgres,
+which refused a foreign key to `p (x)`, `on conflict (x)` and
+`on conflict on constraint p_uk` while the index was invalid. A partitioned
+index made `ON ONLY` is left out by the same check. From schema files, `ddl.ts`
+takes no key from `alter table only` or `on only` already.
 
 A materialized view's rows are what its query returned at its last `REFRESH`.
 `pg_get_viewdef` gives the query, which the replay infers against the catalog of
@@ -164,13 +180,23 @@ says nothing of NULL. Schema files, applied in order, typed both nullable:
 
 Postgres doesn't record when a materialized view was last refreshed, so the
 loader can't tell whether its rows match its query. It writes the columns as
-`pg_attribute` has them, and nothing of the query:
+`pg_attribute` has them, and nothing of the query. Each is a typed NULL on the
+null side of an outer join:
 
 ```sql
 create materialized view public.mv as
-    select cast(null as integer) as x
+    select c.*
+    from (values (0)) as one (n)
+    left join (select cast(null as integer) as x) as c on false
     with no data;
 ```
+
+The outer join makes each column nullable whatever its type. A bare
+`cast(null as d)` would rest on how the static typer types a cast to a NOT NULL
+domain, which Postgres runs as an error: `domain d does not allow null values`.
+Postgres takes the outer-join form, and a `REFRESH` of it too, as `on false`
+leaves the cast unrun. The replay goes only to `ddl.ts`, which runs nothing, but
+the statement is one that Postgres would run.
 
 What this keeps and what it loses:
 
@@ -179,14 +205,8 @@ What this keeps and what it loses:
 - Every column is nullable. In the corpus, 3 of the 416 statements over the shop
   schema read its materialized view, `product_sales`. Each loses NOT NULL on the
   columns it reads from it, and keeps its cardinality.
-- A column of a NOT NULL domain is nullable too, since snovader/tssql#47: the
-  static typer takes only a column's own NOT NULL. Before it, such a column was
-  NOT NULL, and the query returned NULL. On `main`, two such columns type as
-  nullable, and the shop schema's cost is still the same 3 statements.
-- Postgres accepts the replayed statement, since `with no data` doesn't run it.
-  A `REFRESH` of it fails where a column is of a NOT NULL domain, with
-  `domain d does not allow null values`. The replay goes only to `ddl.ts`, which
-  runs nothing.
+- A column of a NOT NULL domain is nullable too, since snovader/tssql#47. On
+  `main`, the shop schema's cost is still the same 3 statements.
 - Its unique indexes are still keys, since Postgres holds the rows to them.
   `select * from product_sales where product_id = $1` stays `zero-or-one`.
 - A JSON column read from a materialized view gets no shape, from its query or
@@ -194,6 +214,24 @@ What this keeps and what it loses:
 
 Reading the rows for NULLs instead would scan every materialized view at open.
 The rows change at each refresh, which the project's identity doesn't see.
+
+Before snovader/tssql#47, a column of a NOT NULL domain was NOT NULL to the
+static typer wherever it was read: `#columnOf` in `infer.ts` took the domain's
+NOT NULL for the column's. Postgres doesn't promise it, as the notes of its
+`CREATE DOMAIN` say. On PGlite, with `create domain d as int not null`, each of
+these was typed NOT NULL from schema files, and returned NULL:
+
+- a table's column of `d`, after
+  `insert into t (x) values ((select x from t where false))`;
+- a view's column of `d`, from the null side of a left join;
+- a materialized view's column of `d`, likewise.
+
+So a materialized view replayed from its columns got NOT NULL back from a
+domain, whatever query the loader wrote, and `confirm: 'all'` kept it. That was
+a bug of the static typer, apart from this design, as the `DEFERRABLE` key was.
+snovader/tssql#47 types such a column nullable unless the column is NOT NULL
+itself, a table's included. On `main`, the outer-join form types the review's
+materialized view nullable, as its rows are.
 
 Things that schema files can't follow, the database can. These are differences
 from the schema files, but Postgres confirms every one, by `compare` in
@@ -262,12 +300,13 @@ above:
 The comparison is the test to keep: `test/oracle.ts` already opens PGlite with
 each suite, so dumping and replaying there costs about 10 ms a suite.
 
-It found neither case of section 2, and the numbers above predate their fixes.
-Replaying materialized views from their columns changes 3 statements of the
-corpus, which lose NOT NULL. A DDL scenario that adds NOT NULL after a
-materialized view would let the comparison cover that case. A failed
-`CREATE INDEX CONCURRENTLY` can't be in a schema file that Postgres takes, so
-the loader needs a test of its own for it.
+It found none of the cases of section 2, and the numbers above predate their
+fixes. Replaying materialized views from their columns changes 3 statements of
+the corpus, which lose NOT NULL. DDL scenarios would let the comparison cover
+two of the cases: a key that `alter table only` adds to a partitioned table, and
+NOT NULL added after a materialized view. A failed `CREATE INDEX CONCURRENTLY`
+can't be in a schema file that Postgres takes, so the loader needs a test of its
+own for it. snovader/tssql#47 added the NOT NULL domain's cases to the corpus.
 
 The corpus has few of some objects. Its suites' schema files have 16 views, 17
 triggers and rules, 14 functions, aggregates, operators and casts, and 2 unique
@@ -313,8 +352,9 @@ In `@tssql/typer`:
 - The corpus comparison above, in `test/oracle.ts` and `test/ddl.ts`: every
   suite and scenario typed from the replayed catalog must agree with the schema
   files, but where `known.ts` lists the gains and the materialized views' lost
-  NOT NULL, with their reasons. A scenario adds NOT NULL after a materialized
-  view, and a test of the loader has an invalid unique index.
+  NOT NULL, with their reasons. Scenarios add a key with `alter table only` to a
+  partitioned table, and NOT NULL after a materialized view. A test of the
+  loader has a unique index whose build failed.
 - The README says what is followed on a database, and the gaps above.
 
 In the mapper, for a project on `DATABASE_URL`:
