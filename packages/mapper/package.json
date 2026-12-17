@@ -58,7 +58,7 @@
     "postgres": "4.3.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite-socket": "0.3.3",
+    "@electric-sql/pglite-socket": "0.3.4",
     "@snovader/pack": "^0.1.0",
     "@snovader/tsconfig": "^0.2.0",
     "kysely": "^0.29.9",
