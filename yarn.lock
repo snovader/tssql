@@ -5,9 +5,9 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
-"@electric-sql/pglite-socket@npm:0.3.3, @electric-sql/pglite-socket@npm:^0.3.3":
-  version: 0.3.3
-  resolution: "@electric-sql/pglite-socket@npm:0.3.3"
+"@electric-sql/pglite-socket@npm:0.3.4, @electric-sql/pglite-socket@npm:^0.3.4":
+  version: 0.3.4
+  resolution: "@electric-sql/pglite-socket@npm:0.3.4"
   peerDependencies:
     "@electric-sql/pglite": 0.6.3
     "@electric-sql/pglite-age": 0.1.3
@@ -19,7 +19,7 @@ __metadata:
     "@electric-sql/pglite-pgvector": 0.1.3
   bin:
     pglite-server: dist/scripts/server.js
-  checksum: 10c0/76ba8df7a076e2239b712d9f1d65a16d849fb1793794a5c974b4596bd6f40d8890325a10d84258c874aacc729d9411d32332a83e957880665864504e16d39ecb
+  checksum: 10c0/dd74d59409608a5d86f28dccf9452f2e243d63a74f3acb1e98ef0a19caf5b69de6c474fc0911d889a01e79d828778fe99a9158cd8ac150f0f8b2cbafac2d8e74
   languageName: node
   linkType: hard
 
@@ -1157,7 +1157,7 @@ __metadata:
   resolution: "@tssql/mapper@workspace:packages/mapper"
   dependencies:
     "@electric-sql/pglite": "npm:0.6.3"
-    "@electric-sql/pglite-socket": "npm:0.3.3"
+    "@electric-sql/pglite-socket": "npm:0.3.4"
     "@snovader/pack": "npm:^0.1.0"
     "@snovader/tsconfig": "npm:^0.2.0"
     "@tssql/typer": "workspace:*"
@@ -2487,7 +2487,7 @@ __metadata:
   resolution: "tssql@workspace:packages/tssql"
   dependencies:
     "@electric-sql/pglite": "npm:^0.6.3"
-    "@electric-sql/pglite-socket": "npm:^0.3.3"
+    "@electric-sql/pglite-socket": "npm:^0.3.4"
     "@snovader/node-hooks": "npm:^0.4.0"
     "@snovader/pack": "npm:^0.1.0"
     "@snovader/tsconfig": "npm:^0.2.0"
