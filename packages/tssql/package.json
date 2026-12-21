@@ -89,7 +89,7 @@
     "kysely": "^0.29.9",
     "pg": "^8.23.1",
     "postgres": "^4.3.0",
-    "rolldown": "^1.5.0",
+    "rolldown": "^1.5.1",
     "typescript": "7.1.1-rc",
     "vite": "^8.4.4"
   }
