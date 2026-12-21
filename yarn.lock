@@ -1139,7 +1139,7 @@ __metadata:
     "@tssql/mapper": "workspace:*"
     "@types/node": "npm:^26.6.12"
     hypotes: "npm:^0.3.1"
-    kysely: "npm:^0.29.9"
+    kysely: "npm:^0.29.10"
     tssql: "workspace:*"
     typescript: "npm:7.1.1-rc"
   languageName: unknown
@@ -1154,7 +1154,7 @@ __metadata:
     "@snovader/pack": "npm:^0.2.0"
     "@snovader/tsconfig": "npm:^0.2.0"
     "@tssql/typer": "workspace:*"
-    kysely: "npm:^0.29.9"
+    kysely: "npm:^0.29.10"
     libpg-query: "npm:18.3.0"
     oxc-parser: "npm:0.163.0"
     postgres: "npm:4.3.0"
@@ -1626,10 +1626,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"kysely@npm:^0.29.9":
-  version: 0.29.9
-  resolution: "kysely@npm:0.29.9"
-  checksum: 10c0/e8b3893bddf7035bb7db8b4e31f15cd1870551f525b4f69791e13ffc481e6f062cdb2f18c9c857da08f09277b62168a77e2d8b0f8e4388242adb4d1b88eae7ba
+"kysely@npm:^0.29.10":
+  version: 0.29.10
+  resolution: "kysely@npm:0.29.10"
+  checksum: 10c0/626beaea5ef352ae9f08d582cc43b1a9ab0c41718f777a03bd7d62692531efce9e95f36ecbcd76c7a09ef4b6de0ec70fed87f91194dce53a89c70c0b5fd60d9f
   languageName: node
   linkType: hard
 
@@ -2489,7 +2489,7 @@ __metadata:
     "@types/pg": "npm:^8.23.1"
     es-module-lexer: "npm:^3.0.6"
     esbuild: "npm:^0.28.2"
-    kysely: "npm:^0.29.9"
+    kysely: "npm:^0.29.10"
     pg: "npm:^8.23.1"
     postgres: "npm:^4.3.0"
     rolldown: "npm:^1.5.1"

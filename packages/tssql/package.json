@@ -86,7 +86,7 @@
     "@types/pg": "^8.23.1",
     "es-module-lexer": "^3.0.6",
     "esbuild": "^0.28.2",
-    "kysely": "^0.29.9",
+    "kysely": "^0.29.10",
     "pg": "^8.23.1",
     "postgres": "^4.3.0",
     "rolldown": "^1.5.1",
