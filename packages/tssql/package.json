@@ -79,7 +79,7 @@
     "@electric-sql/pglite": "^0.6.3",
     "@electric-sql/pglite-socket": "^0.3.4",
     "@snovader/node-hooks": "^0.4.0",
-    "@snovader/pack": "^0.1.0",
+    "@snovader/pack": "^0.2.0",
     "@snovader/tsconfig": "^0.2.0",
     "@tssql/mapper": "workspace:*",
     "@types/node": "^26.6.12",
