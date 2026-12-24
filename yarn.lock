@@ -23,10 +23,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@electric-sql/pglite@npm:0.6.3, @electric-sql/pglite@npm:^0.6.3":
-  version: 0.6.3
-  resolution: "@electric-sql/pglite@npm:0.6.3"
-  checksum: 10c0/e2f0f3d6eb04793d569008baa2704dc9098370aee9aaf53152c8de4e2407dec8b5693a9629e89104195984a6d13fb52191f701fc1a6e2f44dd41535763b6a1bc
+"@electric-sql/pglite@npm:0.6.4, @electric-sql/pglite@npm:^0.6.4":
+  version: 0.6.4
+  resolution: "@electric-sql/pglite@npm:0.6.4"
+  checksum: 10c0/98be612a794e53141af23a89afeb15543a7e81fa798112607866287798fc0a2a50e3fd3eb0f5129aa349847fef28fe9c65078e1d4fab8ad08dda4b01569373ca
   languageName: node
   linkType: hard
 
@@ -1135,7 +1135,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tssql/example-kysely@workspace:examples/kysely"
   dependencies:
-    "@electric-sql/pglite": "npm:^0.6.3"
+    "@electric-sql/pglite": "npm:^0.6.4"
     "@tssql/mapper": "workspace:*"
     "@types/node": "npm:^26.6.12"
     hypotes: "npm:^0.4.0"
@@ -1149,7 +1149,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tssql/mapper@workspace:packages/mapper"
   dependencies:
-    "@electric-sql/pglite": "npm:0.6.3"
+    "@electric-sql/pglite": "npm:0.6.4"
     "@electric-sql/pglite-socket": "npm:0.3.4"
     "@snovader/pack": "npm:^0.2.0"
     "@snovader/tsconfig": "npm:^0.2.0"
@@ -1168,14 +1168,14 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@tssql/typer@workspace:packages/typer"
   dependencies:
-    "@electric-sql/pglite": "npm:0.6.3"
+    "@electric-sql/pglite": "npm:0.6.4"
     "@snovader/pack": "npm:^0.2.0"
     "@snovader/tsconfig": "npm:^0.2.0"
     libpg-query: "npm:18.3.0"
     rolldown: "npm:^1.5.1"
     typescript: "npm:7.1.1-rc"
   peerDependencies:
-    "@electric-sql/pglite": 0.6.3
+    "@electric-sql/pglite": 0.6.4
   peerDependenciesMeta:
     "@electric-sql/pglite":
       optional: true
@@ -2479,7 +2479,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "tssql@workspace:packages/tssql"
   dependencies:
-    "@electric-sql/pglite": "npm:^0.6.3"
+    "@electric-sql/pglite": "npm:^0.6.4"
     "@electric-sql/pglite-socket": "npm:^0.3.4"
     "@snovader/node-hooks": "npm:^0.5.0"
     "@snovader/pack": "npm:^0.2.0"
