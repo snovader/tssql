@@ -38,14 +38,14 @@
     "libpg-query": "18.3.0"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite": "0.6.4",
     "@snovader/pack": "^0.2.0",
     "@snovader/tsconfig": "^0.2.0",
     "rolldown": "^1.5.1",
     "typescript": "7.1.1-rc"
   },
   "peerDependencies": {
-    "@electric-sql/pglite": "0.6.3"
+    "@electric-sql/pglite": "0.6.4"
   },
   "peerDependenciesMeta": {
     "@electric-sql/pglite": {
