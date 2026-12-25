@@ -64,6 +64,6 @@
     "kysely": "^0.29.10",
     "rolldown": "^1.5.1",
     "tssql": "workspace:*",
-    "typescript": "7.1.1-rc"
+    "typescript": "7.1.2"
   }
 }
