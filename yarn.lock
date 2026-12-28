@@ -5,21 +5,21 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
-"@electric-sql/pglite-socket@npm:0.3.4, @electric-sql/pglite-socket@npm:^0.3.4":
-  version: 0.3.4
-  resolution: "@electric-sql/pglite-socket@npm:0.3.4"
+"@electric-sql/pglite-socket@npm:0.3.5, @electric-sql/pglite-socket@npm:^0.3.5":
+  version: 0.3.5
+  resolution: "@electric-sql/pglite-socket@npm:0.3.5"
   peerDependencies:
-    "@electric-sql/pglite": 0.6.3
-    "@electric-sql/pglite-age": 0.1.3
-    "@electric-sql/pglite-pg_hashids": 0.1.3
-    "@electric-sql/pglite-pg_ivm": 0.1.3
-    "@electric-sql/pglite-pg_textsearch": 0.1.3
-    "@electric-sql/pglite-pg_uuidv7": 0.1.3
-    "@electric-sql/pglite-pgtap": 0.1.3
-    "@electric-sql/pglite-pgvector": 0.1.3
+    "@electric-sql/pglite": 0.6.4
+    "@electric-sql/pglite-age": 0.1.4
+    "@electric-sql/pglite-pg_hashids": 0.1.4
+    "@electric-sql/pglite-pg_ivm": 0.1.4
+    "@electric-sql/pglite-pg_textsearch": 0.1.4
+    "@electric-sql/pglite-pg_uuidv7": 0.1.4
+    "@electric-sql/pglite-pgtap": 0.1.4
+    "@electric-sql/pglite-pgvector": 0.2.0
   bin:
     pglite-server: dist/scripts/server.js
-  checksum: 10c0/dd74d59409608a5d86f28dccf9452f2e243d63a74f3acb1e98ef0a19caf5b69de6c474fc0911d889a01e79d828778fe99a9158cd8ac150f0f8b2cbafac2d8e74
+  checksum: 10c0/f489d482e59b13dc23a4e1550bad4f0b29e2a835aaf03866e6505192df758f8e45c862695f884eefda53b7609b5dc3256f29d2fe232ea578ae5c533e3a7503d7
   languageName: node
   linkType: hard
 
@@ -1036,7 +1036,7 @@ __metadata:
   resolution: "@tssql/mapper@workspace:packages/mapper"
   dependencies:
     "@electric-sql/pglite": "npm:0.6.4"
-    "@electric-sql/pglite-socket": "npm:0.3.4"
+    "@electric-sql/pglite-socket": "npm:0.3.5"
     "@snovader/pack": "npm:^0.2.0"
     "@snovader/tsconfig": "npm:^0.2.0"
     "@tssql/typer": "workspace:*"
@@ -2305,7 +2305,7 @@ __metadata:
   resolution: "tssql@workspace:packages/tssql"
   dependencies:
     "@electric-sql/pglite": "npm:^0.6.4"
-    "@electric-sql/pglite-socket": "npm:^0.3.4"
+    "@electric-sql/pglite-socket": "npm:^0.3.5"
     "@snovader/node-hooks": "npm:^0.5.0"
     "@snovader/pack": "npm:^0.2.0"
     "@snovader/tsconfig": "npm:^0.2.0"
