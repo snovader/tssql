@@ -55,7 +55,7 @@
     "@tssql/typer": "workspace:*",
     "libpg-query": "18.3.0",
     "oxc-parser": "0.164.0",
-    "postgres": "4.3.0"
+    "postgres": "4.4.0"
   },
   "devDependencies": {
     "@electric-sql/pglite-socket": "0.3.5",
